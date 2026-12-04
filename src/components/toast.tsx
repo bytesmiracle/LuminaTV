@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
 // —— Toast —— 替代旧版 3 秒/条串行队列，支持并行堆叠与自动过期；
@@ -50,6 +50,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const idRef = useRef(0);
   const timersRef = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
+
   const dismiss = useCallback((id: number) => {
     const timer = timersRef.current.get(id);
     if (timer) {
@@ -63,7 +71,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (message: string, type: ToastType = 'info', options?: ToastOptions) => {
       const id = ++idRef.current;
       const duration = options?.duration ?? (options?.action ? 6000 : 3000);
-      setItems((prev) => [...prev.slice(-3), { id, message, type, action: options?.action }]);
+      setItems((prev) => {
+        if (prev.length >= 4) {
+          for (const evicted of prev.slice(0, prev.length - 3)) {
+            const t = timersRef.current.get(evicted.id);
+            if (t) {
+              clearTimeout(t);
+              timersRef.current.delete(evicted.id);
+            }
+          }
+        }
+        return [...prev.slice(-3), { id, message, type, action: options?.action }];
+      });
       timersRef.current.set(
         id,
         setTimeout(() => {
@@ -78,7 +97,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-      <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] flex flex-col gap-2 items-center pointer-events-none">
+      <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] w-full max-w-md px-4 flex flex-col gap-2 items-center pointer-events-none">
         {items.map((t) => (
           <div
             key={t.id}

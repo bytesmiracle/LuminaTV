@@ -5,12 +5,12 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
-import { useAppStore, resolveSource } from '@/lib/store';
+import { useAppStore, resolveSource, isSourceDisabled, isInDisabledSubscription } from '@/lib/store';
 import { useToast } from './toast';
 import { Icon } from './icon';
 import { SmartImage } from './smart-image';
 import { EmptyState, LoadingState } from './states';
-import { useFocusTrap } from './use-focus-trap';
+import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 
 /**
  * 换源面板：跨源按标题搜索 → 匹配同名/同前缀资源 → 并发测速（详情接口耗时）→ 按速度排序展示。
@@ -47,13 +47,15 @@ export function SwitchSourceModal({
   const [imgFailed, setImgFailed] = useState<Record<string, boolean>>({});
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // 打开时把焦点移入弹窗、Tab 圈闭在弹窗内、关闭后归还焦点
-  useFocusTrap(true, panelRef);
+  // 打开时把焦点移入弹窗、Tab 圈闭在弹窗内、Esc 关闭并归还焦点，引用计数锁定背景滚动
+  useFocusTrap(true, panelRef, { onEscape: onClose });
+  useBodyScrollLock(true);
 
   const sources = useMemo(() => {
-    // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索/测速与 React key 撞车
+    // 过滤已停用源与关闭订阅下的源，并按 key 去重，与首页搜索口径保持一致
     const seen = new Set<string>();
     return store.selectedKeys
+      .filter((key) => !isSourceDisabled(store, key) && !isInDisabledSubscription(store, key))
       .map((key) => resolveSource(store, key))
       .filter((s): s is SourceConfig => {
         if (!s || seen.has(s.key)) return false;
@@ -63,23 +65,11 @@ export function SwitchSourceModal({
   }, [store]);
 
   useEffect(() => {
-    // 弹窗打开期间锁定背景滚动；Esc 关闭（与其它弹窗一致）
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.body.style.overflow = prev;
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
-
-  useEffect(() => {
+    if (sources.length === 0) {
+      setCandidates([]);
+      setPhase('done');
+      return;
+    }
     // 关闭弹窗时中止在途请求：否则 N 个源的搜索 + N 个详情测速会继续占用网络与后端
     const controller = new AbortController();
     let cancelled = false;

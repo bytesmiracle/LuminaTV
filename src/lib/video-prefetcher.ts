@@ -1,6 +1,7 @@
 import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
 import {
   buildSegmentCacheKey,
+  hasCachedSegment,
   loadCacheSettings,
   putCachedSegmentResilient,
   enforceQuota,
@@ -157,6 +158,8 @@ export class VideoPrefetcher {
   stop(): void {
     this.generation += 1;
     this.abort.abort();
+    const waiters = this.waiters.splice(0);
+    for (const w of waiters) w();
     this.setState({ state: 'idle', cached: 0, total: 0, bytes: 0 });
   }
 
@@ -191,12 +194,7 @@ export class VideoPrefetcher {
   private waitForResume(generation: number): Promise<void> {
     if (!this.throttled || generation !== this.generation) return Promise.resolve();
     return new Promise((resolve) => {
-      const check = setInterval(() => {
-        if (!this.throttled || generation !== this.generation) {
-          clearInterval(check);
-          resolve();
-        }
-      }, 500);
+      this.waiters.push(resolve);
     });
   }
 
@@ -269,6 +267,12 @@ export class VideoPrefetcher {
         const task = taskQueue[cursor++];
         if (!task) return;
         const key = buildSegmentCacheKey(task.url);
+        // 已缓存分片直接跳过，避免重复网络拉取
+        if (await hasCachedSegment(key)) {
+          cached += 1;
+          this.setState({ state: 'running', cached, total: taskQueue.length, bytes });
+          continue;
+        }
         const started = performance.now();
         try {
           const res = await fetch(task.url, { signal: this.abort.signal, headers: { Accept: '*/*' } });
@@ -288,7 +292,8 @@ export class VideoPrefetcher {
             this.setState({ state: 'running', cached, total: taskQueue.length, bytes });
           } else if (result === 'quota') {
             this.setState({ state: 'done', cached, total: taskQueue.length, bytes, message: '存储空间已满，已停止预取' });
-            this.generation += 1; // 终止其他 worker
+            this.generation += 1; // 终止其他 worker 并立即中止在途请求
+            this.abort.abort();
             return;
           }
         } catch {

@@ -380,22 +380,24 @@ export const useAppStore = create<AppState>()(
 
       removeSubscription: (url) => {
         const prefix = subKeyPrefix(url);
-        // 多归属：删除订阅只移除自己的引用；仍被其他订阅共享的直播源保留，
+        // 多归属：删除订阅只移除自己的引用；非本订阅与仍被其他订阅共享的直播源均保留，
         // 仅当没有任何订阅再引用时才移除条目（连同启用状态与最近观看，收藏始终保留）
-        const removedLive = get().liveSubscriptions
-          .filter((s) => s.fromSubscriptions.includes(url))
-          .map((s) => {
-            const rest = s.fromSubscriptions.filter((u) => u !== url);
-            return { entry: s, orphan: rest.length === 0, rest };
-          });
-        const orphanUrls = new Set(removedLive.filter((r) => r.orphan).map((r) => r.entry.url));
+        const nextLive: LiveSubscription[] = [];
+        const orphanUrls = new Set<string>();
+        for (const s of get().liveSubscriptions) {
+          if (!s.fromSubscriptions.includes(url)) {
+            nextLive.push(s);
+            continue;
+          }
+          const rest = s.fromSubscriptions.filter((u) => u !== url);
+          if (rest.length > 0) nextLive.push({ ...s, fromSubscriptions: rest });
+          else orphanUrls.add(s.url);
+        }
         set({
           subscriptions: get().subscriptions.filter((s) => s.url !== url),
           customAPIs: get().customAPIs.filter((a) => !keyBelongsToSubscription(a.key, prefix)),
           selectedKeys: get().selectedKeys.filter((k) => !keyBelongsToSubscription(k, prefix)),
-          liveSubscriptions: removedLive
-            .filter((r) => !r.orphan)
-            .map((r) => ({ ...r.entry, fromSubscriptions: r.rest })),
+          liveSubscriptions: nextLive,
           liveSelectedUrls: get().liveSelectedUrls.filter((u) => !orphanUrls.has(u)),
           // 收藏的频道是用户主动留下的，删除订阅时保留；其余残留状态一并清理
           liveRecent: get().liveRecent.filter((r) => !r.sourceUrl || !orphanUrls.has(r.sourceUrl)),
@@ -521,13 +523,15 @@ export const useAppStore = create<AppState>()(
       },
 
       setLiveEnvSources: (list) => {
-        // 预置直播源首次出现时自动启用；用户此后停用不会被反复勾回
+        // 预置直播源首次出现时自动启用；用户此后停用不会被反复勾回，且 seen 列表去重防无限增长
         const seen = new Set(get().liveEnvKeysSeen);
-        const freshUrls = list.filter((s) => !seen.has(s.key)).map((s) => s.url);
+        const fresh = list.filter((s) => !seen.has(s.key));
+        const freshKeys = fresh.map((s) => s.key);
+        const freshUrls = fresh.map((s) => s.url);
         set({
           liveEnvSources: list,
-          liveEnvKeysSeen: [...get().liveEnvKeysSeen, ...list.map((s) => s.key)],
-          liveSelectedUrls: [...get().liveSelectedUrls, ...freshUrls],
+          liveEnvKeysSeen: freshKeys.length > 0 ? [...get().liveEnvKeysSeen, ...freshKeys] : get().liveEnvKeysSeen,
+          liveSelectedUrls: freshUrls.length > 0 ? [...new Set([...get().liveSelectedUrls, ...freshUrls])] : get().liveSelectedUrls,
         });
       },
 
@@ -809,7 +813,13 @@ export async function hydrateLiveProbeResults(): Promise<void> {
   try {
     const now = Date.now();
     const stored = await loadLiveProbeResults();
-    const merged: Record<string, LiveProbeEntry> = { ...useAppStore.getState().liveProbeResults, ...stored };
+    // 内存中刚写入的新鲜测活结果优先于 IndexedDB 旧值，防止异步水合回写覆盖
+    const merged: Record<string, LiveProbeEntry> = { ...stored };
+    for (const [url, mem] of Object.entries(useAppStore.getState().liveProbeResults)) {
+      if (!merged[url] || mem.timestamp >= merged[url].timestamp) {
+        merged[url] = mem;
+      }
+    }
     const fresh: Record<string, LiveProbeEntry> = {};
     for (const [url, e] of Object.entries(merged)) {
       if (now - e.timestamp < LIVE_PROBE_TTL_MS) fresh[url] = e;

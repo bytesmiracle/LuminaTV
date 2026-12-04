@@ -11,7 +11,7 @@ import {
   runDownloadJob,
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
-import { detectSavingCapability, pickSaveTarget } from '@/lib/download-saver';
+import { detectSavingCapability, pickSaveTarget, type SaveTarget } from '@/lib/download-saver';
 
 /**
  * 全局下载管理器（UI 采用本站 Drawer 模式）：
@@ -45,10 +45,27 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const [tasks, setTasks] = useState<DownloadTaskEntry[]>([]);
   const [capability, setCapability] = useState<'fs-access' | 'memory'>('memory');
   const running = useRef(new Map<string, RunningHandle>());
+  const saveTargets = useRef(new Map<string, SaveTarget>());
 
   const refresh = useCallback(() => {
     void db.downloads.orderBy('createdAt').reverse().toArray().then(setTasks);
   }, []);
+
+  // 挂载时自愈：页面刷新后遗留的 downloading 任务已失去内存 handle 与保存目标，统一重置为 paused
+  useEffect(() => {
+    void (async () => {
+      const stale = await db.downloads.where('status').equals('downloading').toArray().catch(async () => {
+        const all = await db.downloads.toArray();
+        return all.filter((t) => t.status === 'downloading');
+      });
+      if (stale.length > 0) {
+        await Promise.all(
+          stale.map((t) => db.downloads.update(t.id, { status: 'paused', updatedAt: Date.now() }))
+        );
+        refresh();
+      }
+    })();
+  }, [refresh]);
 
   const updateEntry = useCallback(async (id: string, patch: Partial<DownloadTaskEntry>) => {
     await db.downloads.update(id, { ...patch, updatedAt: Date.now() });
@@ -72,6 +89,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         });
       };
 
+      const pickedTarget = saveTargets.current.get(entry.id);
       const job = runDownloadJob({
         taskId: entry.id,
         url: entry.url,
@@ -81,33 +99,34 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         pause,
         onProgress,
         // hasTarget=false（刷新恢复/排队恢复）时目标已在手势内由「继续」按钮选好
-        target: (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget?.id === entry.id
-          ? (globalThis as unknown as { __dlSaveTarget: { target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget.target
-          : {
-              // 目标已失效（页面刷新后句柄消亡）：显式报错引导用户点「继续」重选，
-              // 绝不能静默空写——否则任务会显示完成却产出空文件
-              kind: 'memory',
-              write: async () => {
-                throw new Error('保存位置已失效，请点击「继续」重新选择');
-              },
-              close: async () => {},
-              abort: async () => {},
-            },
+        target: pickedTarget ?? {
+          // 目标已失效（页面刷新后句柄消亡）：显式报错引导用户点「继续」重选，
+          // 绝不能静默空写——否则任务会显示完成却产出空文件
+          kind: 'memory',
+          write: async () => {
+            throw new Error('保存位置已失效，请点击「继续」重新选择');
+          },
+          close: async () => {},
+          abort: async () => {},
+        },
       });
 
       void job
         .then(async () => {
+          if (abort.signal.aborted) return;
           await updateEntry(entry.id, { status: 'completed' });
           void clearDownloadChunks(entry.id);
           toast(`《${entry.title}》下载完成`, 'success');
         })
         .catch(async (err: Error) => {
           if (abort.signal.aborted) return; // 用户取消：状态已在取消处理里写好
+          await pickedTarget?.abort().catch(() => {});
           await updateEntry(entry.id, { status: 'error' });
           toast(`《${entry.title}》下载失败：${err.message}`, 'error');
         })
         .finally(() => {
           running.current.delete(entry.id);
+          saveTargets.current.delete(entry.id);
           scheduleNext();
         });
     },
@@ -127,7 +146,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         // 队列恢复的任务没有保存目标：以内存目标启动（分片已在本地，写出快）
         void startTask(
           { ...entry, format: entry.format },
-          (globalThis as { __dlSaveTarget?: { id: string } }).__dlSaveTarget?.id === entry.id
+          saveTargets.current.has(entry.id)
         );
       }
     })();
@@ -158,10 +177,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         // 用户手势内预选保存目标（FS Access 弹窗必须在手势内）
         try {
           const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`);
-          (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
-            id,
-            target,
-          };
+          saveTargets.current.set(id, target);
         } catch (err) {
           if (err instanceof Error && err.message.includes('取消')) {
             toast('已取消下载', 'info');
@@ -196,14 +212,17 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       await updateEntry(entry.id, { status: 'paused' });
       return;
     }
+    // 仍在内存中的暂停任务：直接原地恢复，不重弹文件选择器
+    if (handle && entry.status === 'paused') {
+      handle.pause.resume();
+      await updateEntry(entry.id, { status: 'downloading' });
+      return;
+    }
     if (entry.status === 'paused' || entry.status === 'waiting' || entry.status === 'error') {
-      // 恢复：需要用户手势内重选保存目标（浏览器限制）
+      // 刷新后/异常恢复：需要用户手势内重选保存目标（浏览器限制）
       try {
         const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
-        (globalThis as unknown as { __dlSaveTarget?: { id: string; target: import('@/lib/download-saver').SaveTarget } }).__dlSaveTarget = {
-          id: entry.id,
-          target,
-        };
+        saveTargets.current.set(entry.id, target);
         if (running.current.has(entry.id)) return;
         await updateEntry(entry.id, { status: 'waiting' });
         scheduleNext();
@@ -212,12 +231,20 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       }
       return;
     }
-    void handle; // downloading 且无 handle：状态漂移，等待调度器自愈
   };
 
   const onCancel = async (entry: DownloadTaskEntry) => {
-    running.current.get(entry.id)?.abort.abort();
-    running.current.delete(entry.id);
+    const handle = running.current.get(entry.id);
+    if (handle) {
+      handle.abort.abort();
+      handle.pause.destroy();
+      running.current.delete(entry.id);
+    }
+    const target = saveTargets.current.get(entry.id);
+    if (target) {
+      saveTargets.current.delete(entry.id);
+      await target.abort().catch(() => {});
+    }
     await clearDownloadChunks(entry.id);
     await db.downloads.delete(entry.id);
     refresh();
@@ -238,12 +265,14 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     error: '失败',
   };
 
+  const activeCount = tasks.filter((t) => t.status === 'downloading').length;
+
   return (
     <Drawer open={isOpen} onClose={onClose} title="下载管理" width="max-w-lg">
       <div className="space-y-3">
         <p className="text-xs text-faint">
           保存能力：{capability === 'fs-access' ? '磁盘直写（边下边存）' : '内存聚合（完成后浏览器下载）'} ·
-          同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
+          同时进行 {Math.min(activeCount, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
         </p>
         {tasks.length === 0 && (
           <div className="py-10 text-center text-sm text-faint">
@@ -292,7 +321,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
             {(t.status === 'downloading' || t.status === 'paused' || t.status === 'completed') && t.total > 0 && (
               <div className="h-1.5 rounded-full bg-chip overflow-hidden">
                 <div
-                  className="h-full bg-accent transition-all"
+                  className="h-full bg-accent transition-[width]"
                   style={{ width: `${t.total > 0 ? Math.min(100, Math.round((t.finished / t.total) * 100)) : 0}%` }}
                 />
               </div>

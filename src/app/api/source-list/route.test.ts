@@ -17,7 +17,8 @@ const state = vi.hoisted(() => ({
   liveAllowed: true as boolean,
 }));
 
-vi.mock('@/lib/fetch-utils', () => ({
+vi.mock('@/lib/fetch-utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/fetch-utils')>()),
   fetchUpstream: vi.fn(
     async () =>
       new Response(state.rawText ?? JSON.stringify(state.body), {

@@ -56,13 +56,20 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
-async function searchSource(source: SourceConfig, wd: string): Promise<SourceSearchOutcome> {
+async function searchSource(
+  source: SourceConfig,
+  wd: string,
+  externalSignal?: AbortSignal
+): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
     ms: Date.now() - start,
   });
 
+  if (externalSignal?.aborted) {
+    return finish({ sourceKey: source.key, ok: false, list: [], error: '请求已取消' });
+  }
   if (!/^https?:\/\//.test(source.url || '')) {
     return finish({ sourceKey: source.key, ok: false, list: [], error: '无效的源地址' });
   }
@@ -72,8 +79,13 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
     return finish({ sourceKey: source.key, ok: false, list: [], error: verdict.reason });
   }
 
-  // 死线到点中断该源所有在途分页请求，避免后台继续空耗
+  // 死线到点或客户端断开时中断该源所有在途分页请求，避免后台继续空耗
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort(externalSignal.reason);
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<SourceSearchOutcome>((resolve) => {
     deadlineTimer = setTimeout(() => {
@@ -147,6 +159,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
     });
   } finally {
     if (deadlineTimer) clearTimeout(deadlineTimer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -224,11 +237,16 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd)));
+    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd, req.signal)));
     const payload = aggregateOutcomes(outcomes, wd, filterAdult);
     setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
   }
+
+  const streamAbort = new AbortController();
+  const onReqAbort = () => streamAbort.abort(req.signal.reason);
+  if (req.signal.aborted) streamAbort.abort(req.signal.reason);
+  else req.signal.addEventListener('abort', onReqAbort, { once: true });
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -240,26 +258,36 @@ export async function POST(req: Request) {
           controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
         } catch {
           closed = true; // 客户端已断开
+          streamAbort.abort();
         }
       };
 
-      // 逐源结算即推送；outcomes 按下标回填保证聚合顺序稳定
+      // 逐源结算即推送；流式推送前同样执行成人与相关性过滤，避免违规内容闪现
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);
       await Promise.all(
         sources.map(async (source, i) => {
-          const outcome = await searchSource(source, wd);
+          const outcome = await searchSource(source, wd, streamAbort.signal);
           outcomes[i] = outcome;
-          send({ type: 'source', ...outcome });
+          if (streamAbort.signal.aborted) return;
+          const filteredList = filterRelevantResults(filterAdultResults(outcome.list, filterAdult), wd);
+          send({ type: 'source', ...outcome, list: filteredList });
         })
       );
 
-      const payload = aggregateOutcomes(outcomes, wd, filterAdult);
-      setCache(cacheKey, payload, SEARCH_CACHE_TTL);
-      send({ type: 'done', list: payload.list, failures: payload.failures });
+      if (!streamAbort.signal.aborted) {
+        const payload = aggregateOutcomes(outcomes, wd, filterAdult);
+        setCache(cacheKey, payload, SEARCH_CACHE_TTL);
+        send({ type: 'done', list: payload.list, failures: payload.failures });
+      }
       closed = true;
+      req.signal.removeEventListener('abort', onReqAbort);
       try {
         controller.close();
       } catch { /* 已断开 */ }
+    },
+    cancel() {
+      streamAbort.abort();
+      req.signal.removeEventListener('abort', onReqAbort);
     },
   });
 

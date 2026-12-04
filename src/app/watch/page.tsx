@@ -48,7 +48,12 @@ function WatchContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const store = useAppStore();
-  const { verified } = useAuth();
+  const { checked, verified, openLogin } = useAuth();
+
+  // 未登录直达播放页时自动弹出登录框，避免卡死在静态等待页
+  useEffect(() => {
+    if (checked && !verified) openLogin();
+  }, [checked, verified, openLogin]);
 
   const sourceKey = searchParams.get('source') || '';
   const vodId = searchParams.get('id') || '';
@@ -174,8 +179,25 @@ function WatchContent() {
 
   if (!verified) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <p className="text-faint text-sm">等待访问验证...</p>
+      <div className="min-h-screen flex items-center justify-center px-4">
+        {!checked ? (
+          <div className="flex items-center gap-2 text-faint text-sm">
+            <Spinner size="sm" />
+            <span>正在验证访问权限…</span>
+          </div>
+        ) : (
+          <div className="text-center max-w-sm space-y-3">
+            <p className="text-sm text-muted">请先验证访问密码后继续观看</p>
+            <div className="flex items-center justify-center gap-2">
+              <button type="button" className="btn-primary btn-sm" onClick={openLogin}>
+                立即登录
+              </button>
+              <Link href="/" className="btn-ghost btn-sm">
+                返回首页
+              </Link>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -209,7 +231,9 @@ function WatchContent() {
           </div>
           <div className="ml-auto flex items-center gap-2">
             <button
+              type="button"
               className="btn-ghost btn-sm"
+              disabled={!currentUrl}
               onClick={() => {
                 if (!currentUrl) return;
                 enqueueDownload({
@@ -248,15 +272,34 @@ function WatchContent() {
                   onTimeUpdate={handleProgress}
                   onPause={handleProgress}
                   onEnded={handleEnded}
+                  onRequestSwitchSource={() => setSwitchOpen(true)}
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center">
+                <div className="w-full h-full flex items-center justify-center px-4">
                   {detailQuery.isLoading ? (
                     <Spinner size="lg" />
+                  ) : detailQuery.isError ? (
+                    <div className="text-center space-y-3" role="alert">
+                      <p className="text-faint text-sm">视频加载失败，请重试或尝试其他资源</p>
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20"
+                          onClick={() => void detailQuery.refetch()}
+                        >
+                          重试
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm !bg-white/10 !text-white !border-white/20"
+                          onClick={() => setSwitchOpen(true)}
+                        >
+                          切换资源
+                        </button>
+                      </div>
+                    </div>
                   ) : (
-                    <p className="text-faint text-sm">
-                      {detailQuery.isError ? '视频加载失败，请尝试其他资源' : '无可用播放地址'}
-                    </p>
+                    <p className="text-faint text-sm">无可用播放地址</p>
                   )}
                 </div>
               )}

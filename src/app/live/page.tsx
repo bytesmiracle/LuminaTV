@@ -48,7 +48,12 @@ function LiveContent() {
   const liveFavorites = useAppStore((s) => s.liveFavorites);
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
-  const { verified } = useAuth();
+  const { checked, verified, openLogin } = useAuth();
+
+  // 未登录直达直播页时自动弹出登录框，避免卡死在静态等待页
+  useEffect(() => {
+    if (checked && !verified) openLogin();
+  }, [checked, verified, openLogin]);
   const [copied, setCopied] = useState(false);
   // 移动端频道抽屉开合
   const [listOpen, setListOpen] = useState(false);
@@ -176,6 +181,8 @@ function LiveContent() {
   // 输入框/列表光标导航场景让位（列表聚焦时由列表内 ↑↓ 管理光标）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // 任意弹窗或抽屉打开时屏蔽全局切台快捷键
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       const isChannelKey = e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Backspace';
       if (!isChannelKey) return;
       if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -207,8 +214,20 @@ function LiveContent() {
     return (
       <div className="min-h-screen flex flex-col">
         <Header />
-        <div className="flex-1 flex items-center justify-center">
-          <p className="text-faint text-sm">等待访问验证...</p>
+        <div className="flex-1 flex items-center justify-center px-4">
+          {!checked ? (
+            <div className="flex items-center gap-2 text-faint text-sm">
+              <Spinner size="sm" />
+              <span>正在验证访问权限…</span>
+            </div>
+          ) : (
+            <div className="text-center max-w-sm space-y-3">
+              <p className="text-sm text-muted">请先验证访问密码后继续观看直播</p>
+              <button type="button" className="btn-primary btn-sm" onClick={openLogin}>
+                立即登录
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );

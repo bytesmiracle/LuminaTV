@@ -228,7 +228,7 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
       <button
         className={cn(
           'absolute right-2 top-2 p-2 rounded-full text-faint hover:text-danger',
-          'opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity'
+          'opacity-60 lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 transition-opacity'
         )}
         aria-label="删除记录"
         title="删除记录（可在提示中撤销）"

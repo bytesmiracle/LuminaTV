@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
 import { checkLiveUrlAllowed, isBlockedByDNS, isValidProxyUrl } from '@/lib/ssrf';
-import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
+import { BodyTooLargeError, fetchWithSafeRedirects, readTextWithLimit } from '@/lib/fetch-utils';
 import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
 
 /**
@@ -55,6 +55,16 @@ function looksLikeImageUrl(target: string): boolean {
     try { return new URL(target).hostname; } catch { return ''; }
   })();
   return isAnonymousImageHost(host);
+}
+
+/** 禁止代理内联渲染的活跃文档类型（防同源 XSS） */
+function isDangerousInlineContentType(ct: string): boolean {
+  const lower = ct.toLowerCase();
+  return (
+    lower.includes('text/html') ||
+    lower.includes('application/xhtml+xml') ||
+    lower.includes('image/svg+xml')
+  );
 }
 
 /** 解码路径段形式的代理目标（网关可能已把 %2F 解码为 /，失败时原样返回） */
@@ -114,13 +124,31 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   }
 
   const contentType = response.headers.get('content-type') || '';
+  // 未登录匿名图片通道：不仅校首跳域名，也必须校验最终响应为非 SVG 图片，防重定向/HTML 滥用
+  if (guarded) {
+    const ctLower = contentType.toLowerCase();
+    if (!ctLower.startsWith('image/') || ctLower.includes('svg')) {
+      try { await response.body?.cancel(); } catch { /* 忽略 */ }
+      return new NextResponse('仅允许代理非 SVG 图片资源', { status: 403 });
+    }
+  }
+
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
-    targetUrl.toLowerCase().endsWith('.m3u8');
+    targetUrl.toLowerCase().split('?')[0].endsWith('.m3u8') ||
+    finalUrl.toLowerCase().split('?')[0].endsWith('.m3u8');
 
   // m3u8 文本：重写为代理地址（以重定向后的最终 URL 为 base 解析相对地址）
   if (isM3u8) {
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await readTextWithLimit(response, 2 * 1024 * 1024);
+    } catch (err) {
+      return new NextResponse(
+        err instanceof BodyTooLargeError ? err.message : '读取 m3u8 失败',
+        { status: err instanceof BodyTooLargeError ? 413 : 502 }
+      );
+    }
     return new NextResponse(rewriteM3u8(text, finalUrl), {
       status: response.status,
       headers: {
@@ -137,11 +165,19 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
     const v = response.headers.get(name);
     if (v) outHeaders.set(name, v);
   }
+  if (isDangerousInlineContentType(contentType)) {
+    outHeaders.set('Content-Type', 'application/octet-stream');
+    outHeaders.set('Content-Disposition', 'attachment');
+  }
+  outHeaders.set('Content-Security-Policy', "sandbox; default-src 'none'");
+  outHeaders.set('X-Content-Type-Options', 'nosniff');
   // fetch 会自动解压，转发时必须去掉长度相关头避免浏览器二次解压
   // 图片基本不变：长缓存交给浏览器与边缘 CDN（分片 / key 仍保守 1 小时）
   outHeaders.set(
     'Cache-Control',
-    contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
+    contentType.startsWith('image/') && !contentType.toLowerCase().includes('svg')
+      ? 'public, max-age=2592000'
+      : 'public, max-age=3600'
   );
   outHeaders.set('Access-Control-Allow-Origin', '*');
 
@@ -218,7 +254,15 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
   // HLS manifest：重写变体/分片地址指向本路由，保证后续请求同源同鉴权。
   // 关键：以重定向后的最终 URL 为 base 解析相对地址（gslb 调度源 302 后路径会变）
   if (isM3u8) {
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await readTextWithLimit(response, 2 * 1024 * 1024);
+    } catch (err) {
+      return jsonError(
+        err instanceof BodyTooLargeError ? err.message : '读取直播 m3u8 失败',
+        err instanceof BodyTooLargeError ? 413 : 502
+      );
+    }
     return new NextResponse(rewriteM3u8(text, finalUrl, 0, LIVE_STREAM_BASE), {
       status: response.status,
       headers: {
@@ -230,8 +274,15 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
 
   // FLV / TS 等流媒体：纯流式透传（禁止缓冲与缓存）
   const outHeaders = new Headers();
-  const ct = contentType || 'video/mp2t';
+  const ct = isDangerousInlineContentType(contentType)
+    ? 'application/octet-stream'
+    : (contentType || 'video/mp2t');
   outHeaders.set('Content-Type', ct);
+  if (isDangerousInlineContentType(contentType)) {
+    outHeaders.set('Content-Disposition', 'attachment');
+  }
+  outHeaders.set('Content-Security-Policy', "sandbox; default-src 'none'");
+  outHeaders.set('X-Content-Type-Options', 'nosniff');
   outHeaders.set('Cache-Control', 'no-store, no-transform');
   outHeaders.set('X-Accel-Buffering', 'no');
 

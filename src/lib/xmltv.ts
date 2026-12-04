@@ -68,6 +68,8 @@ function extractAttrs(attrText: string): Record<string, string> {
   return attrs;
 }
 
+const MAX_XMLTV_DECOMPRESSED_BYTES = 100 * 1024 * 1024; // 100MB 上限，防 Gzip Bomb OOM
+
 /**
  * 解析 XMLTV 内容。string 直接入扫描；Buffer 自动识别 gzip（1f 8b 魔数）解压。
  * 只保留 `[now, now + windowMs]` 窗口内的节目，按频道分组并按开播时间排序。
@@ -81,7 +83,7 @@ export function parseXmltv(
   if (Buffer.isBuffer(content)) {
     text =
       content.length >= 2 && content[0] === 0x1f && content[1] === 0x8b
-        ? gunzipSync(content).toString('utf8')
+        ? gunzipSync(content, { maxOutputLength: MAX_XMLTV_DECOMPRESSED_BYTES }).toString('utf8')
         : content.toString('utf8');
   } else {
     text = content;

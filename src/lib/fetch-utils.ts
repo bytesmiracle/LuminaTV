@@ -76,6 +76,8 @@ export async function fetchWithSafeRedirects(
     if (!REDIRECT_STATUSES.has(res.status)) return { res, finalUrl: current };
     const location = res.headers.get('location');
     if (!location) return { res, finalUrl: current };
+    // 跟随跳转前释放旧响应体，避免占用 undici socket 连接池
+    try { await res.body?.cancel(); } catch { /* 忽略 */ }
     current = new URL(location, current).href;
   }
   throw new Error('重定向次数过多');
@@ -88,13 +90,13 @@ export async function fetchUpstream(url: string, options: FetchOptions = {}): Pr
 /** 同 fetchUpstream，额外返回重定向后的最终 URL */
 export async function fetchUpstreamWithMeta(url: string, options: FetchOptions = {}): Promise<FetchResult> {
   const { timeoutMs = 8000, retries = 0, safeRedirects = true, allowPrivate = false, ...init } = options;
-  // 外部 signal（调用方的总死线中断）与单次超时合并：任一触发即中断请求
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = init.signal
-    ? AbortSignal.any([init.signal, timeoutSignal])
-    : timeoutSignal;
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    // 每次重试单独分配超时预算（避免首次超时后复用已 aborted 的 signal 导致后续重试秒败）
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = init.signal
+      ? AbortSignal.any([init.signal, timeoutSignal])
+      : timeoutSignal;
     try {
       if (!safeRedirects) {
         const res = await fetch(url, {
@@ -108,9 +110,63 @@ export async function fetchUpstreamWithMeta(url: string, options: FetchOptions =
       return await fetchWithSafeRedirects(url, { ...init, signal }, { allowPrivate });
     } catch (err) {
       lastError = err;
+      if (init.signal?.aborted) break;
     }
   }
   throw lastError instanceof Error ? lastError : new Error('上游请求失败');
+}
+
+/** 流式读取超限时抛出，便于调用方区分 413/502 */
+export class BodyTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`响应体超过允许上限（${Math.round(maxBytes / 1024 / 1024)}MB）`);
+    this.name = 'BodyTooLargeError';
+  }
+}
+
+/** 带字节上限的流式 Buffer 读取：超限时立即 cancel 上游流，防 OOM */
+export async function readBufferWithLimit(
+  source: Pick<Response, 'body' | 'headers' | 'arrayBuffer'>,
+  maxBytes: number
+): Promise<Buffer> {
+  const cl = Number(source.headers.get('content-length') || '0');
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    try { await source.body?.cancel(); } catch { /* 忽略 */ }
+    throw new BodyTooLargeError(maxBytes);
+  }
+  if (!source.body) {
+    const ab = await source.arrayBuffer();
+    if (ab.byteLength > maxBytes) throw new BodyTooLargeError(maxBytes);
+    return Buffer.from(ab);
+  }
+  const reader = source.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* 忽略 */ }
+        throw new BodyTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+/** 带字节上限的流式 UTF-8 文本读取 */
+export async function readTextWithLimit(
+  source: Pick<Response, 'body' | 'headers' | 'arrayBuffer'>,
+  maxBytes: number
+): Promise<string> {
+  const buf = await readBufferWithLimit(source, maxBytes);
+  return buf.toString('utf8');
 }
 
 export async function fetchUpstreamJson<T = unknown>(url: string, options: FetchOptions = {}): Promise<T> {

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { checkLiveUrlAllowed, checkUpstreamAllowed, isValidProxyUrl } from '@/lib/ssrf';
-import { fetchUpstream } from '@/lib/fetch-utils';
+import { fetchUpstream, readTextWithLimit } from '@/lib/fetch-utils';
 import { describeParseStats, parseSubscriptionJson, parseSubscriptionPayload, withSkipped } from '@/lib/tvbox-parser';
 import type { SourceListPayload } from '@/lib/types';
 
@@ -36,8 +36,8 @@ export async function GET(req: Request) {
     if (!res.ok) {
       return NextResponse.json({ error: `订阅地址返回 HTTP ${res.status}` }, { status: 502 });
     }
-    // 读文本而非 res.json()：部分配置带注释/尾随逗号，需要宽容解析
-    const text = await res.text();
+    // 读文本而非 res.json()：部分配置带注释/尾随逗号，需要宽容解析；限 2MB 防 OOM
+    const text = await readTextWithLimit(res, 2 * 1024 * 1024);
 
     let parsed;
     try {

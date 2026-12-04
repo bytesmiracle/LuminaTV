@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import { Icon } from './icon';
+import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 
 /**
  * 通用右侧抽屉骨架：
@@ -14,10 +15,6 @@ import { Icon } from './icon';
 
 /** 退出过渡时长，需与下方 duration-200 保持一致 */
 const EXIT_MS = 200;
-
-/** 抽屉内可聚焦元素选择器 */
-const FOCUSABLE =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Drawer({
   open,
@@ -46,7 +43,6 @@ export function Drawer({
   const [entered, setEntered] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   // 切换面板时滚回顶部：新面板不应继承上一个面板的滚动位置
   useEffect(() => {
@@ -54,10 +50,9 @@ export function Drawer({
   }, [resetScrollKey]);
 
   // 进入：先挂载（保持 slide-out 初态）再于下一帧切换为进入态，触发过渡
-  // 退出：先回到初态，过渡结束后卸载并归还焦点
+  // 退出：先回到初态，过渡结束后卸载（焦点归还由 useFocusTrap 统一管理）
   useEffect(() => {
     if (open) {
-      restoreFocusRef.current = document.activeElement as HTMLElement | null;
       setMounted(true);
       const raf = requestAnimationFrame(() => requestAnimationFrame(() => setEntered(true)));
       return () => cancelAnimationFrame(raf);
@@ -65,69 +60,13 @@ export function Drawer({
     setEntered(false);
     const timer = setTimeout(() => {
       setMounted(false);
-      restoreFocusRef.current?.focus?.();
-      restoreFocusRef.current = null;
     }, EXIT_MS);
     return () => clearTimeout(timer);
   }, [open]);
 
-  // 打开期间锁定背景滚动（移动端可避免滚动穿透）
-  useEffect(() => {
-    if (!mounted) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [mounted]);
-
-  // 打开后把焦点移入抽屉，保证键盘用户不从背景页开始
-  useEffect(() => {
-    if (!mounted) return;
-    const panel = panelRef.current;
-    if (!panel) return;
-    const first = panel.querySelector<HTMLElement>(FOCUSABLE);
-    (first ?? panel).focus();
-  }, [mounted]);
-
-  // Esc 关闭 + Tab 循环（焦点不逃逸到背景页面）
-  useEffect(() => {
-    if (!mounted) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // 抽屉内若有确认弹窗等上层对话框（role=alertdialog），Esc 交给它处理，避免一并关闭抽屉
-        if (document.querySelector('[role="alertdialog"]')) return;
-        e.stopPropagation();
-        onClose();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const panel = panelRef.current;
-      if (!panel) return;
-      const nodes = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => el.getClientRects().length > 0 || el === document.activeElement
-      );
-      if (nodes.length === 0) {
-        e.preventDefault();
-        panel.focus();
-        return;
-      }
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey) {
-        if (active === first || !panel.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !panel.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [mounted, onClose]);
+  // 打开期间引用计数锁定背景滚动，并接入统一顶层焦点栈（避免劫持上层 ConfirmDialog / LoginModal）
+  useBodyScrollLock(mounted);
+  useFocusTrap(mounted, panelRef, { onEscape: onClose });
 
   if (!mounted) return null;
 
@@ -166,7 +105,7 @@ export function Drawer({
         </div>
         {subheader && <div className="shrink-0 px-4 py-2.5 border-b border-line bg-surface-raised">{subheader}</div>}
         {/* 唯一滚动区：内容再长也只在这一层滚动，避免与列表内滚形成嵌套滚动 */}
-        <div ref={contentRef} className="flex-1 min-h-0 overflow-y-auto scrollbar-thin px-4 pt-4 pb-6">
+        <div ref={contentRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-thin px-4 pt-4 pb-6">
           {children}
         </div>
       </div>

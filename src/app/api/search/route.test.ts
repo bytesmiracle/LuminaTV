@@ -2,6 +2,15 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { POST } from './route';
 import { SESSION_COOKIE, signSession } from '@/lib/auth';
 
+// 避免测试域名 cms-*.example.com 触发本机真实 DNS/NXDOMAIN 慢查询，同时保留完整 SSRF 校验链路
+vi.mock('node:dns/promises', () => ({
+  default: {
+    resolve4: vi.fn(async () => ['93.184.216.34']),
+    resolve6: vi.fn(async () => []),
+    lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+  },
+}));
+
 /**
  * 聚合搜索接口单测：跨源聚合、同源去重、精确命中置顶、成人内容过滤、
  * 失败源不影响整体、SSRF 字面量拒绝。上游一律 mock fetch，无真实网络。
@@ -114,11 +123,14 @@ describe('POST /api/search', () => {
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
-      .map((l) => JSON.parse(l) as { type: string; sourceKey?: string });
+      .map((l) => JSON.parse(l) as { type: string; sourceKey?: string; list?: Array<{ vodId: string }> });
     const sources = lines.filter((l) => l.type === 'source');
     const done = lines.filter((l) => l.type === 'done');
     // 每个源恰好一条 source 事件（含失败的源B），最后一条是 done
     expect(sources.map((l) => l.sourceKey).sort()).toEqual(['a', 'b']);
+    // 回归 BUG-005：流式 source 事件推送前即已过滤成人内容与无关结果
+    const sourceA = sources.find((l) => l.sourceKey === 'a');
+    expect(sourceA?.list?.some((i) => i.vodId === '3')).toBe(false);
     expect(done).toHaveLength(1);
     expect(lines[lines.length - 1].type).toBe('done');
   });

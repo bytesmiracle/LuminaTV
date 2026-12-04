@@ -11,9 +11,16 @@ describe('isPrivateIP', () => {
     ['172.32.0.1', false],
     ['169.254.169.254', true],
     ['100.64.0.1', true],
+    ['100.65.0.1', true],
+    ['100.127.255.254', true],
+    ['100.128.0.1', false],
+    ['0.0.0.1', true],
     ['::1', true],
     ['fe80::1', true],
+    ['fe90::1', true],
+    ['febf::1', true],
     ['fd00::1', true],
+    ['198.18.0.1', false], // fake-ip TUN 不误拦
     ['8.8.8.8', false],
     ['1.2.3.4', false],
     // URL.hostname 对 IPv6 会带方括号

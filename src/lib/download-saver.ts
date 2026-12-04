@@ -37,7 +37,7 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
   const flush = () => {
     if (done) return;
     done = true;
-    const blob = new Blob(chunks.map((c) => c.buffer as ArrayBuffer));
+    const blob = new Blob(chunks.map((c) => c.slice()));
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

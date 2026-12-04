@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
+import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 
 /**
  * 破坏性操作确认弹窗（分级确认中的「重操作」）：
@@ -29,34 +30,16 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const panelRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    // 危险操作默认聚焦「取消」，回车不会误触破坏性动作
-    (danger ? cancelRef : confirmRef).current?.focus();
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onCancel();
-      } else if (e.key === 'Enter' && !danger) {
-        e.preventDefault();
-        onConfirm();
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [open, danger, onCancel, onConfirm]);
-
-  useEffect(() => {
-    if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [open]);
+  // 危险操作默认聚焦「取消」；焦点在取消按钮上按原生回车安全取消，不再全局劫持 Enter
+  useFocusTrap(open, panelRef, {
+    initialFocusRef: danger ? cancelRef : confirmRef,
+    onEscape: onCancel,
+  });
+  useBodyScrollLock(open);
 
   if (!open) return null;
 
@@ -64,22 +47,27 @@ export function ConfirmDialog({
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/70 animate-fade-in" onClick={onCancel} aria-hidden />
       <div
+        ref={panelRef}
         role="alertdialog"
         aria-modal="true"
         aria-label={title}
-        className="relative bg-surface-raised rounded-xl w-full max-w-sm shadow-2xl p-5 animate-slide-up"
+        tabIndex={-1}
+        className="relative bg-surface-raised rounded-xl w-full max-w-sm shadow-2xl p-5 animate-slide-up overscroll-contain outline-none"
       >
         <h2 className="text-base font-semibold text-content mb-2">{title}</h2>
         {message && <div className="text-sm text-muted leading-relaxed">{message}</div>}
         <div className="flex gap-2 justify-end mt-5">
-          <button ref={cancelRef} className="btn-ghost text-sm" onClick={onCancel}>
+          <button type="button" ref={cancelRef} className="btn-ghost text-sm" onClick={onCancel}>
             {cancelLabel}
           </button>
           <button
+            type="button"
             ref={confirmRef}
             className={cn(
-              'btn text-sm text-white',
-              danger ? 'bg-danger hover:bg-danger-hover' : 'bg-accent hover:bg-accent-hover'
+              'btn text-sm',
+              danger
+                ? 'bg-danger-solid hover:bg-danger text-white'
+                : 'bg-accent hover:bg-accent-hover text-on-accent'
             )}
             onClick={onConfirm}
           >

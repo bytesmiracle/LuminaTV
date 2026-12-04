@@ -102,12 +102,18 @@ export const MAX_SEARCH_HISTORY = 10;
 export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
   const existing = await db.history.get(id);
+  const sameEpisode = existing?.episodeIndex === entry.episodeIndex;
   const merged: HistoryEntry = {
     ...existing,
     ...entry,
     id,
-    playbackPosition: entry.playbackPosition > 10 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
-    duration: entry.duration || existing?.duration || 0,
+    playbackPosition:
+      entry.playbackPosition > 10
+        ? entry.playbackPosition
+        : sameEpisode
+          ? (existing?.playbackPosition ?? 0)
+          : 0,
+    duration: entry.duration || (sameEpisode ? existing?.duration || 0 : 0),
     timestamp: Date.now(),
   };
   await db.history.put(merged);
@@ -243,18 +249,25 @@ export async function importConfig(content: string): Promise<void> {
   }
 
   if (typeof data['viewingHistory'] === 'string') {
-    // 兼容旧版历史结构（含全集 URL 列表），只迁移定位信息
-    const legacy = JSON.parse(data['viewingHistory']) as Record<string, unknown>[];
-    for (const item of legacy.slice(0, MAX_HISTORY)) {
-      const sourceKey = String(item.sourceCode || item.sourceName || '');
-      const vodId = String(item.vod_id || '');
+    // 同时兼容 v2 导出结构（sourceKey/vodId/totalEpisodes/sourceUrl/pic）与 v1 旧版结构
+    const entries = JSON.parse(data['viewingHistory']) as Record<string, unknown>[];
+    for (const item of entries.slice(0, MAX_HISTORY)) {
+      const sourceKey = String(item.sourceKey || item.sourceCode || item.sourceName || '');
+      const vodId = String(item.vodId || item.vod_id || '');
       const title = String(item.title || '未知视频');
       if (!sourceKey || !vodId) continue;
-      const totalEpisodes = Array.isArray(item.episodes) ? item.episodes.length : 0;
+      const totalEpisodes =
+        typeof item.totalEpisodes === 'number'
+          ? item.totalEpisodes
+          : Array.isArray(item.episodes)
+            ? item.episodes.length
+            : 0;
       await upsertHistory({
         sourceKey,
+        sourceUrl: typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
         vodId,
         title,
+        pic: typeof item.pic === 'string' ? item.pic : undefined,
         episodeIndex: typeof item.episodeIndex === 'number' ? item.episodeIndex : 0,
         totalEpisodes,
         playbackPosition: typeof item.playbackPosition === 'number' ? item.playbackPosition : 0,

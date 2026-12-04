@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchUpstream } from './fetch-utils';
+import { BodyTooLargeError, fetchUpstream, readTextWithLimit } from './fetch-utils';
 
 /**
  * 安全跳转测试：mock 全局 fetch，验证 302 跳转到内网地址会被拒绝，
@@ -53,5 +53,32 @@ describe('fetchUpstream 安全跳转', () => {
       new Response(null, { status: 302, headers: { location: url } })
     ));
     await expect(fetchUpstream(PUBLIC_URL)).rejects.toThrow(/重定向次数过多/);
+  });
+
+  it('每次重试分配独立超时信号（回归 BUG-015）', async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string | URL, init?: RequestInit) => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('timeout', 'TimeoutError')));
+          });
+        }
+        expect(init?.signal?.aborted).toBe(false);
+        return Promise.resolve(new Response('retry-ok', { status: 200 }));
+      })
+    );
+    const res = await fetchUpstream(PUBLIC_URL, { timeoutMs: 30, retries: 1 });
+    expect(calls).toBe(2);
+    expect(await res.text()).toBe('retry-ok');
+  });
+
+  it('readTextWithLimit 超限时抛 BodyTooLargeError（回归 SEC-005）', async () => {
+    const big = new Response('a'.repeat(200));
+    await expect(readTextWithLimit(big, 100)).rejects.toBeInstanceOf(BodyTooLargeError);
+    const ok = new Response('hello');
+    expect(await readTextWithLimit(ok, 100)).toBe('hello');
   });
 });

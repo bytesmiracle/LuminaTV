@@ -36,9 +36,18 @@ export class PauseResumeController {
     return this.paused;
   }
 
-  async waitIfPaused(): Promise<void> {
-    if (!this.paused) return;
-    await new Promise<void>((resolve) => this.waiters.push(resolve));
+  async waitIfPaused(signal?: AbortSignal): Promise<void> {
+    if (!this.paused || signal?.aborted) return;
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        signal?.removeEventListener('abort', done);
+        const idx = this.waiters.indexOf(done);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        resolve();
+      };
+      this.waiters.push(done);
+      signal?.addEventListener('abort', done, { once: true });
+    });
   }
 
   destroy(): void {
@@ -66,12 +75,58 @@ function dlChunkKey(taskId: string, index: number): string {
   return `${DL_CHUNK_ORIGIN}/${encodeURIComponent(taskId)}/${index}`;
 }
 
+/** 非 HTTPS 安全上下文（如局域网 HTTP）无 Cache Storage 时的内存降级桶 */
+const memoryFallbackChunks = new Map<string, ArrayBuffer>();
+
+interface ChunkStore {
+  has(key: string): Promise<boolean>;
+  get(key: string): Promise<ArrayBuffer | undefined>;
+  put(key: string, buf: ArrayBuffer): Promise<void>;
+}
+
+async function openChunkStore(): Promise<ChunkStore> {
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(DL_CACHE_NAME);
+      return {
+        async has(key) {
+          return Boolean(await cache.match(new Request(key)));
+        },
+        async get(key) {
+          const resp = await cache.match(new Request(key));
+          return resp ? resp.arrayBuffer() : undefined;
+        },
+        async put(key, buf) {
+          await cache.put(
+            new Request(key),
+            new Response(buf.slice(0), { headers: { 'Content-Type': 'video/mp2t' } })
+          );
+        },
+      };
+    } catch { /* 安全上下文受限时降级内存桶 */ }
+  }
+  return {
+    async has(key) {
+      return memoryFallbackChunks.has(key);
+    },
+    async get(key) {
+      return memoryFallbackChunks.get(key)?.slice(0);
+    },
+    async put(key, buf) {
+      memoryFallbackChunks.set(key, buf.slice(0));
+    },
+  };
+}
+
 export async function clearDownloadChunks(taskId: string): Promise<void> {
+  const prefix = `${DL_CHUNK_ORIGIN}/${encodeURIComponent(taskId)}/`;
+  for (const k of Array.from(memoryFallbackChunks.keys())) {
+    if (k.startsWith(prefix)) memoryFallbackChunks.delete(k);
+  }
   try {
     if (typeof caches === 'undefined') return;
     const cache = await caches.open(DL_CACHE_NAME);
     const keys = await cache.keys();
-    const prefix = `${DL_CHUNK_ORIGIN}/${encodeURIComponent(taskId)}/`;
     await Promise.all(keys.filter((r) => r.url.startsWith(prefix)).map((r) => cache.delete(r)));
   } catch { /* 忽略 */ }
 }
@@ -173,26 +228,28 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     aesKey = await res.arrayBuffer();
   }
 
-  // —— 并发下载分片（Cache Storage 断点） ——
-  const cache = await caches.open(DL_CACHE_NAME);
+  // —— 并发下载分片（Cache Storage 断点，非 HTTPS 自动降级内存桶） ——
+  const store = await openChunkStore();
   const chunkKey = (index: number) => dlChunkKey(taskId, index);
   let cursor = 0;
   // 恢复：统计已有分片数作为起点
   let current = 0;
   for (let i = 1; i <= total; i++) {
-    if (await cache.match(new Request(chunkKey(i)))) current += 1;
+    if (await store.has(chunkKey(i))) current += 1;
   }
   report(current, total, 'downloading');
 
   const worker = async (): Promise<void> => {
     while (cursor < total) {
       if (signal.aborted) return;
-      await pause.waitIfPaused();
-      const index = ++cursor; // 1 基
+      await pause.waitIfPaused(signal);
       if (signal.aborted) return;
-      await pause.waitIfPaused();
-      const cached = await cache.match(new Request(chunkKey(index)));
-      if (cached) {
+      const index = ++cursor; // 1 基
+      if (index > total) return;
+      if (signal.aborted) return;
+      await pause.waitIfPaused(signal);
+      if (signal.aborted) return;
+      if (await store.has(chunkKey(index))) {
         // 已在恢复预统计里计入，不再累加——否则续传时进度重复计数超过 100%
         continue;
       }
@@ -211,16 +268,16 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
       if (!buffer) {
         throw new Error(`分片 ${index} 下载失败（已重试 ${MAX_SEGMENT_RETRIES} 次）`);
       }
-      await cache.put(
-        new Request(chunkKey(index)),
-        new Response(buffer.slice(0), { headers: { 'Content-Type': 'video/mp2t' } })
-      );
+      await store.put(chunkKey(index), buffer);
       current += 1;
       report(current, total, 'downloading');
     }
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
-  if (signal.aborted) return;
+  if (signal.aborted) {
+    await target.abort();
+    return;
+  }
 
   // —— 顺序写出（转封装 / 拼接） ——
   report(total, total, 'processing');
@@ -229,11 +286,17 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     // → 播放器显示 13:15:21），必须在写出 initSegment 前回填真实值
     const transmuxer = new StreamingTransmuxer(target, { durationSeconds: parsed.totalDuration });
     for (let i = 1; i <= total; i++) {
-      if (signal.aborted) return;
-      await pause.waitIfPaused();
-      const resp = await cache.match(new Request(chunkKey(i)));
-      if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
-      let data = await resp.arrayBuffer();
+      if (signal.aborted) {
+        await target.abort();
+        return;
+      }
+      await pause.waitIfPaused(signal);
+      if (signal.aborted) {
+        await target.abort();
+        return;
+      }
+      let data = await store.get(chunkKey(i));
+      if (!data) throw new Error(`分片 ${i} 缓存丢失，请重试`);
       if (aesKey && parsed.aesConf) {
         data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
       }
@@ -242,11 +305,17 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
     await transmuxer.finish();
   } else {
     for (let i = 1; i <= total; i++) {
-      if (signal.aborted) return;
-      await pause.waitIfPaused();
-      const resp = await cache.match(new Request(chunkKey(i)));
-      if (!resp) throw new Error(`分片 ${i} 缓存丢失，请重试`);
-      let data = await resp.arrayBuffer();
+      if (signal.aborted) {
+        await target.abort();
+        return;
+      }
+      await pause.waitIfPaused(signal);
+      if (signal.aborted) {
+        await target.abort();
+        return;
+      }
+      let data = await store.get(chunkKey(i));
+      if (!data) throw new Error(`分片 ${i} 缓存丢失，请重试`);
       if (aesKey && parsed.aesConf) {
         data = await decryptSegment(data, aesKey, parsed.aesConf.iv, parsed.mediaSequence, i - 1);
       }

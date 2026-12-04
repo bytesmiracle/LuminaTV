@@ -208,6 +208,21 @@ describe('订阅同步的 store 语义', () => {
     expect(store().liveSelectedUrls).toEqual([shared]);
     expect(store().liveFavorites).toContain(exclusive);
   });
+
+  it('删除订阅：手动直播源与其他订阅独占直播源必须完整保留（回归 BUG-001）', () => {
+    const manual = 'https://live.example.com/manual.m3u';
+    const subBOnly = 'https://live.example.com/b-only.m3u';
+    const subAOnly = 'https://live.example.com/a-only.m3u';
+    store().addLiveSubscription(manual, '手动源');
+    store().applySubscriptionLive('https://a.example.com/list.json', [{ name: 'A独占', url: subAOnly }]);
+    store().applySubscriptionLive('https://b.example.com/list.json', [{ name: 'B独占', url: subBOnly }]);
+
+    store().removeSubscription('https://a.example.com/list.json');
+    expect(store().liveSubscriptions.map((s) => s.url).sort()).toEqual([subBOnly, manual].sort());
+    expect(store().liveSelectedUrls).toContain(manual);
+    expect(store().liveSelectedUrls).toContain(subBOnly);
+    expect(store().liveSelectedUrls).not.toContain(subAOnly);
+  });
 });
 
 describe('可撤销删除与订阅同步状态', () => {

@@ -13,7 +13,7 @@ import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { useToast } from '@/components/toast';
-import { EmptyState } from '@/components/states';
+import { EmptyState, ErrorState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
 
@@ -90,8 +90,19 @@ function HomeContent() {
     [selectedKeys, sourceHealth, subscriptions]
   );
 
+  // 仅将用户主动变更的订阅停用状态纳入缓存键（绝不依赖搜中实时变化的 sourceHealth，避免搜中重启）
+  const disabledSubKey = useMemo(
+    () =>
+      subscriptions
+        .filter((s) => s.enabled === false)
+        .map((s) => s.url)
+        .sort()
+        .join('|'),
+    [subscriptions]
+  );
+
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, selectedKeys, yellowFilter],
+    queryKey: ['search', urlQuery, selectedKeys, yellowFilter, disabledSubKey],
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
     queryFn: ({ signal }) => {
       setStreamedOutcomes([]);
@@ -416,6 +427,11 @@ function HomeContent() {
               </>
             ) : isSearching ? (
               <ResultsSkeleton />
+            ) : searchQuery.isError ? (
+              <ErrorState
+                message={searchQuery.error instanceof Error ? searchQuery.error.message : '搜索请求失败，请检查网络后重试'}
+                onRetry={() => void searchQuery.refetch()}
+              />
             ) : (
               <EmptyState
                 icon="search"

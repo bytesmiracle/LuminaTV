@@ -33,6 +33,8 @@ function systemPrefersDark(): boolean {
 function apply(choice: ThemeChoice): 'light' | 'dark' {
   const resolved = choice === 'system' ? (systemPrefersDark() ? 'dark' : 'light') : choice;
   document.documentElement.classList.toggle('dark', resolved === 'dark');
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.content = resolved === 'dark' ? '#0b101a' : '#f6f7f9';
   return resolved;
 }
 
@@ -69,7 +71,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 export function ThemeToggle() {
   const { theme, resolved, setTheme } = useTheme();
   const next: ThemeChoice = theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light';
-  const label = theme === 'system' ? '跟随系统（当前深色）' : theme === 'dark' ? '深色' : '浅色';
+  const label =
+    theme === 'system'
+      ? `跟随系统（当前${resolved === 'dark' ? '深色' : '浅色'}）`
+      : theme === 'dark'
+        ? '深色'
+        : '浅色';
   const nextLabel = next === 'light' ? '浅色' : next === 'dark' ? '深色' : '跟随系统';
 
   return (

@@ -168,18 +168,21 @@ export function PlayerShell({
       // （Safari 系），而 ensure 是以「锚点未变」为前提复用 parsing 中的运行的——
       // 这里读到旧值会把窗口建在片头，且白等一次纠错重建。
       let prefetchAnchor = video.currentTime;
-      // 进度恢复（每集一次）：优先 URL position，其次 IndexedDB 记录
+      // 进度恢复（每集一次）：优先 URL position，其次 IndexedDB 记录；
+      // 若 MANIFEST_PARSED 时 duration 尚未就绪，留待 video:loadedmetadata 补做恢复
       if (!restoredRef.current) {
-        restoredRef.current = true;
-        try {
-          const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
-          const duration = artRef.current?.duration || 0;
-          if (saved > 10 && duration > 0 && saved < duration - 2) {
-            if (artRef.current) artRef.current.currentTime = saved;
-            prefetchAnchor = saved;
-            showHint(`已从 ${formatTime(saved)} 继续播放`);
-          }
-        } catch { /* 忽略恢复失败 */ }
+        const duration = artRef.current?.duration || 0;
+        if (duration > 0) {
+          restoredRef.current = true;
+          try {
+            const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
+            if (saved > 10 && saved < duration - 2) {
+              if (artRef.current) artRef.current.currentTime = saved;
+              prefetchAnchor = saved;
+              showHint(`已从 ${formatTime(saved)} 继续播放`);
+            }
+          } catch { /* 忽略恢复失败 */ }
+        }
       }
       // 新集立即预取（否则要等 timeupdate 的 30s 节流，起播初期无缓存）
       ensurePrefetch(mediaUrl, prefetchAnchor);
@@ -224,11 +227,11 @@ export function PlayerShell({
         }
         case 'switch-source': {
           // 覆盖播放开始后的场景：起播失败走 setError 遮罩；
-          // 播放中失败走回调弹换源面板（父级未提供回调时同样 setError）
+          // 播放中失败走回调弹换源面板（父级未提供回调时同样 setError 防止黑屏卡死）
           const message = `${describeHlsError(data.type, data.details)}：${decision.reason}`;
-          if (playbackStartedRef.current) {
+          if (playbackStartedRef.current && propsRef.current.onRequestSwitchSource) {
             showHint(message);
-            propsRef.current.onRequestSwitchSource?.(decision.reason);
+            propsRef.current.onRequestSwitchSource(decision.reason);
           } else {
             setError(`视频加载失败，${message}，请尝试其他视频源`);
           }
@@ -245,10 +248,13 @@ export function PlayerShell({
     playbackStartedRef.current = false;
     videoErrorRetryUsedRef.current = false;
     restoredRef.current = false;
+    endedRef.current = false;
     lastPrefetchEnsureRef.current = 0;
+    recoveryRef.current?.dispose();
     recoveryRef.current = new PlaybackRecovery();
-    // 换集时清掉上一集的预取窗口，避免带宽被旧集占用
+    // 换集时清掉上一集的预取窗口与下一集预取，避免带宽被旧集占用
     getVideoPrefetcher().stop();
+    getNextEpisodePrefetcher().stop();
     setError('');
     setShowPoster(true);
     const art = artRef.current;
@@ -301,12 +307,22 @@ export function PlayerShell({
       },
     });
     artRef.current = art;
-    art.on('video:loadedmetadata', () => {
+    art.on('video:loadedmetadata', async () => {
       // ArtPlayer 运行时支持 title 选项（类型定义未覆盖），用于界面标题展示
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (art as any).title = propsRef.current.title;
       } catch { /* 忽略 */ }
+      if (!restoredRef.current && art.duration > 0) {
+        restoredRef.current = true;
+        try {
+          const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
+          if (saved > 10 && saved < art.duration - 2) {
+            art.currentTime = saved;
+            showHint(`已从 ${formatTime(saved)} 继续播放`);
+          }
+        } catch { /* 忽略恢复失败 */ }
+      }
     });
 
     art.on('video:playing', () => {
@@ -366,6 +382,8 @@ export function PlayerShell({
 
     // —— 键盘快捷键（旧版 hotkey:false + 自定义逻辑的移植） ——
     const shortcuts = (e: KeyboardEvent) => {
+      // 任意弹窗或抽屉打开时屏蔽播放器快捷键，避免后台误播/误全屏
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       const target = e.target as HTMLElement;
       // 输入框或按钮获得焦点时不劫持按键：否则空格会吞掉按钮的默认激活
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('button')) return;
@@ -375,10 +393,18 @@ export function PlayerShell({
       if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); return; }
       switch (e.key) {
         case 'ArrowLeft':
-          if (current.currentTime > 5) { current.currentTime -= 5; showHint('快退 5s'); e.preventDefault(); }
+          if (current.currentTime > 0) {
+            current.currentTime = Math.max(0, current.currentTime - 5);
+            showHint('快退 5s');
+            e.preventDefault();
+          }
           break;
         case 'ArrowRight':
-          if (current.duration - current.currentTime > 5) { current.currentTime += 5; showHint('快进 5s'); e.preventDefault(); }
+          if (current.duration > 0 && current.currentTime < current.duration) {
+            current.currentTime = Math.min(current.duration, current.currentTime + 5);
+            showHint('快进 5s');
+            e.preventDefault();
+          }
           break;
         case 'ArrowUp':
           if (current.volume < 1) { current.volume = Math.min(1, current.volume + 0.1); showHint(`音量 ${Math.round(current.volume * 100)}%`); e.preventDefault(); }
@@ -456,6 +482,7 @@ export function PlayerShell({
       document.removeEventListener('keydown', shortcuts);
       document.removeEventListener('visibilitychange', saveOnHide);
       if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
+      if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
       el?.removeEventListener('touchstart', onTouchStart);
       el?.removeEventListener('touchend', onTouchEnd);
       el?.removeEventListener('touchcancel', onTouchEnd);
@@ -465,6 +492,7 @@ export function PlayerShell({
       hlsRef.current = null;
       recoveryRef.current?.dispose();
       getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
       art.destroy();
       artRef.current = null;
     };
@@ -506,11 +534,32 @@ export function PlayerShell({
         />
       )}
       {error && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80">
-          <p className="text-danger text-sm">{error}</p>
-          <button className="btn-ghost text-xs" onClick={() => location.reload()}>
-            重新加载
-          </button>
+        <div
+          role="alert"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-4"
+        >
+          <p className="text-danger text-sm text-center">{error}</p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-ghost text-xs !bg-white/10 !text-white !border-white/20"
+              onClick={() => {
+                setError('');
+                loadEpisode(propsRef.current.url);
+              }}
+            >
+              重试
+            </button>
+            {propsRef.current.onRequestSwitchSource && (
+              <button
+                type="button"
+                className="btn-ghost text-xs !bg-white/10 !text-white !border-white/20"
+                onClick={() => propsRef.current.onRequestSwitchSource?.('manual')}
+              >
+                切换资源
+              </button>
+            )}
+          </div>
         </div>
       )}
       {hint && (
