@@ -158,10 +158,35 @@ function HomeContent() {
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
-  // 分批渲染：新一次搜索（groups 变化）时重置回首批
+  // 年度过滤
+  const [selectedYear, setSelectedYear] = useState<string>('all');
+  // 从结果中动态统计年份列表
+  const availableYears = useMemo(() => {
+    const yearsSet = new Set<string>();
+    groups.forEach((g) => {
+      if (g.year && /^\d{4}$/.test(g.year)) {
+        yearsSet.add(g.year);
+      }
+    });
+    return Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
+  }, [groups]);
+
+  // 按选中年份过滤
+  const filteredGroups = useMemo(() => {
+    if (selectedYear === 'all') return groups;
+    if (selectedYear === 'other') return groups.filter((g) => !g.year || !/^\d{4}$/.test(g.year));
+    return groups.filter((g) => g.year === selectedYear);
+  }, [groups, selectedYear]);
+
+  // 当搜索关键词变化时，重置年份过滤器
+  useEffect(() => {
+    setSelectedYear('all');
+  }, [urlQuery]);
+
+  // 分批渲染：新一次搜索（filteredGroups 变化）时重置回首批
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
-  const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
+  const visibleGroups = useMemo(() => filteredGroups.slice(0, visibleCount), [filteredGroups, visibleCount]);
+  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [filteredGroups]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -326,6 +351,45 @@ function HomeContent() {
               </div>
             )}
 
+            {/* 年份快捷过滤器 */}
+            {availableYears.length > 0 && (
+              <div className="mb-4 flex flex-wrap items-center gap-1.5 p-2 bg-chip/40 rounded-xl border border-line/60">
+                <span className="text-xs text-faint mr-1 flex items-center gap-1">
+                  <Icon name="filter" className="w-3.5 h-3.5" /> 年份:
+                </span>
+                <button
+                  type="button"
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-xs transition-colors',
+                    selectedYear === 'all'
+                      ? 'bg-accent text-on-accent font-medium'
+                      : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                  )}
+                  onClick={() => setSelectedYear('all')}
+                >
+                  全部 ({groups.length})
+                </button>
+                {availableYears.slice(0, 10).map((y) => {
+                  const count = groups.filter((g) => g.year === y).length;
+                  return (
+                    <button
+                      key={y}
+                      type="button"
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs transition-colors',
+                        selectedYear === y
+                          ? 'bg-accent text-on-accent font-medium'
+                          : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                      )}
+                      onClick={() => setSelectedYear(y)}
+                    >
+                      {y} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {selectedSources.length === 0 ? (
               <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
             ) : list.length > 0 ? (
@@ -339,13 +403,13 @@ function HomeContent() {
                     />
                   ))}
                 </div>
-                {groups.length > visibleCount && (
+                {filteredGroups.length > visibleCount && (
                   <div className="flex justify-center mt-4">
                     <button
                       className="btn-ghost btn-sm"
                       onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
                     >
-                      加载更多（还有 {groups.length - visibleCount} 部）
+                      加载更多（还有 {filteredGroups.length - visibleCount} 部）
                     </button>
                   </div>
                 )}

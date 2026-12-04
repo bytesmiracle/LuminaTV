@@ -8,8 +8,14 @@ import { cn } from '@/lib/utils';
 import type { DoubanItem } from '@/lib/types';
 import { DoubanCard } from './video-card';
 
-const MOVIE_TAGS = ['热门', '最新', '经典', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本', '动画'];
+const MOVIE_TAGS = ['热门', '最新', '经典', '豆瓣高分', '冷门佳片', '华语', '欧美', '韩国', '日本', '动作', '喜剧', '科幻', '悬疑', '动画'];
 const TV_TAGS = ['热门', '美剧', '英剧', '韩剧', '日剧', '国产剧', '港剧', '日本动画', '综艺', '纪录片'];
+const SCORE_FILTERS = [
+  { label: '全部评分', value: '' },
+  { label: '7-10分 (精选)', value: '7,10' },
+  { label: '8-10分 (神作)', value: '8,10' },
+  { label: '8.5-10分 (顶尖)', value: '8.5,10' },
+];
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 /** 首页推荐区：数据源由设置决定（豆瓣热门 / Bangumi 新番放送 / 影视热榜），二选一展示 */
@@ -31,10 +37,11 @@ export function RecommendSection({ onPick }: { onPick: (title: string) => void }
 function DoubanView({ onPick }: { onPick: (title: string) => void }) {
   const [type, setType] = useState<'movie' | 'tv'>('movie');
   const [tag, setTag] = useState('热门');
+  const [scoreRange, setScoreRange] = useState('');
 
   const query = useQuery({
-    queryKey: ['douban', type, tag],
-    queryFn: ({ signal }) => api.douban(type, tag, 0, 50, signal),
+    queryKey: ['douban', type, tag, scoreRange],
+    queryFn: ({ signal }) => api.douban(type, tag, 0, 50, scoreRange || undefined, signal),
   });
 
   const tags = type === 'movie' ? MOVIE_TAGS : TV_TAGS;
@@ -48,7 +55,7 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
 
   return (
     <section aria-label="影视推荐">
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div className="flex items-center gap-2">
           <div className="flex bg-chip rounded-lg p-0.5">
             <TypeButton active={type === 'movie'} onClick={() => switchType('movie')}>
@@ -58,6 +65,27 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
               剧集
             </TypeButton>
           </div>
+        </div>
+
+        {/* 评分过滤快捷选项 */}
+        <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+          <span className="text-xs text-faint flex items-center gap-1 shrink-0 mr-1">
+            <span className="text-amber-500">★</span> 评分:
+          </span>
+          {SCORE_FILTERS.map((f) => (
+            <button
+              key={f.value}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-xs whitespace-nowrap transition-colors border',
+                scoreRange === f.value
+                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-500 font-medium'
+                  : 'bg-chip/60 border-line text-muted hover:text-content hover:bg-hover'
+              )}
+              onClick={() => setScoreRange(f.value)}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
       </div>
 

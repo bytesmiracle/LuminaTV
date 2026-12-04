@@ -52,15 +52,32 @@ export function isValidProxyUrl(urlString: string): boolean {
   }
 }
 
-/** DNS 解析后校验目标主机名是否解析到内网/保留地址 */
+/**
+ * DNS 解析后校验目标主机名是否解析到内网/保留地址。
+ *
+ * 用 dns.resolve4/resolve6 而非 dns.lookup：resolve* 直接查 DNS 服务器，
+ * 而 lookup 走 getaddrinfo——在装了 fake-ip TUN（如 mihomo/Nexa，DNS 指向
+ * 198.18.0.x）的机器上，getaddrinfo 会卡 11s+，把搜索/推荐的源级死线吃光。
+ * resolve* 在同一环境是毫秒级，解析结果一致（都拿 fake-ip）。
+ * 两者都失败时（纯 hosts / mDNS 等 resolve 不覆盖的场景）回退 lookup 兜底。
+ */
 export async function isBlockedByDNS(urlString: string): Promise<boolean> {
   try {
     const hostname = stripBrackets(new URL(urlString).hostname);
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
       return isPrivateIP(hostname);
     }
-    const result = await dns.lookup(hostname, { all: true });
-    return result.some((r) => isPrivateIP(r.address));
+    const [v4, v6] = await Promise.all([
+      dns.resolve4(hostname).catch(() => [] as string[]),
+      dns.resolve6(hostname).catch(() => [] as string[]),
+    ]);
+    let addresses = [...v4, ...v6];
+    if (addresses.length === 0) {
+      // resolve* 无结果：回退 getaddrinfo（hosts 文件 / 特殊解析器）
+      const result = await dns.lookup(hostname, { all: true }).catch(() => []);
+      addresses = result.map((r) => r.address);
+    }
+    return addresses.some((address) => isPrivateIP(address));
   } catch {
     return false; // 解析失败不阻断，交给后续请求处理
   }
