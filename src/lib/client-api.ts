@@ -152,6 +152,29 @@ export const api = {
     return request<DoubanResponse>(`/api/douban?${sp.toString()}`, { signal });
   },
 
+  /** 豆瓣多维片库筛选：大类 × 类型 × 年代 × 地区 × 排序 × 评分区间 + 分页 */
+  doubanDiscover: (
+    params: {
+      category: string;
+      genres?: string;
+      countries?: string;
+      yearRange?: string;
+      sort?: 'U' | 'T' | 'S' | 'R';
+      range?: string;
+      start?: number;
+    },
+    signal?: AbortSignal
+  ) => {
+    const sp = new URLSearchParams({ mode: 'discover', category: params.category });
+    if (params.genres) sp.set('genres', params.genres);
+    if (params.countries) sp.set('countries', params.countries);
+    if (params.yearRange) sp.set('yearRange', params.yearRange);
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.range) sp.set('range', params.range);
+    if (params.start) sp.set('start', String(params.start));
+    return request<DoubanResponse & { hasMore: boolean }>(`/api/douban?${sp.toString()}`, { signal });
+  },
+
   /** Bangumi 每日放送（免 key），首页推荐的另一数据源 */
   bangumiCalendar: (signal?: AbortSignal) => request<BangumiCalendarResponse>('/api/bangumi/calendar', { signal }),
 
