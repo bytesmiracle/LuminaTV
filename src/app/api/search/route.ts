@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, isRelevant, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
+import { cmsRequestHeaders, filterAdultResults, isRelevant, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
@@ -174,15 +174,19 @@ function aggregateOutcomes(outcomes: SourceSearchOutcome[], wd: string, filterAd
   });
 
   list = filterAdultResults(list, filterAdult);
-  // 部分源站做分词/OR 模糊搜索（搜「摔跤吧！爸爸」返回一堆「爸爸XXX」），按关键词过滤
-  list = filterRelevantResults(list, wd);
 
-  // 精确命中（忽略标点差异）排在最前，其余按名称（与旧版一致），名称相同按源名
+  // 三档相关性排序（保留模糊结果排在最后，不再整批丢弃）：
+  // 0 = 精确命中（忽略标点差异），1 = 包含完整搜索词，2 = 源站模糊/分词匹配
   const exact = normalizeTitle(wd);
+  const rankOf = (name: string) => {
+    const n = normalizeTitle(name);
+    if (n === exact) return 0;
+    if (isRelevant(name, wd)) return 1;
+    return 2;
+  };
   list.sort((a, b) => {
-    const aExact = normalizeTitle(a.name || '') === exact ? 0 : 1;
-    const bExact = normalizeTitle(b.name || '') === exact ? 0 : 1;
-    if (aExact !== bExact) return aExact - bExact;
+    const rankDiff = rankOf(a.name || '') - rankOf(b.name || '');
+    if (rankDiff !== 0) return rankDiff;
     const nameCompare = (a.name || '').localeCompare(b.name || '', 'zh-Hans-CN');
     if (nameCompare !== 0) return nameCompare;
     return (a.sourceName || '').localeCompare(b.sourceName || '', 'zh-Hans-CN');
@@ -269,10 +273,8 @@ export async function POST(req: Request) {
           const outcome = await searchSource(source, wd, streamAbort.signal);
           outcomes[i] = outcome;
           if (streamAbort.signal.aborted) return;
-          // 流式单源推送做严格相关性过滤（不触发单源空结果回退），避免模糊搜索源先闪现上百条无关片、搜完又突然消失
-          const filteredList = filterAdultResults(outcome.list, filterAdult).filter((item) =>
-            isRelevant(item.name || '', wd)
-          );
+          // 流式单源推送保留模糊结果（仅做成人过滤），与最终 done 汇总保持一致，不再出现闪现后消失
+          const filteredList = filterAdultResults(outcome.list, filterAdult);
           send({ type: 'source', ...outcome, list: filteredList });
         })
       );

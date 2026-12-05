@@ -12,6 +12,7 @@ import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
+import { isRelevant, normalizeTitle } from '@/lib/cms-parser';
 import { useToast } from '@/components/toast';
 import { EmptyState, ErrorState } from '@/components/states';
 import { Icon } from '@/components/icon';
@@ -152,11 +153,19 @@ function HomeContent() {
   };
 
   const isSearching = Boolean(urlQuery) && searchQuery.isFetching && !searchQuery.data;
-  // 聚合数据未就绪时，用已结算源的结果增量渲染（健康源不再等坏源超时）
-  const streamedList = useMemo(
-    () => streamedOutcomes.flatMap((o) => o.list),
-    [streamedOutcomes]
-  );
+  // 聚合数据未就绪时，用已结算源的结果增量渲染，并实时按三档相关性排序（精确 > 相关 > 模糊）
+  const streamedList = useMemo(() => {
+    const items = streamedOutcomes.flatMap((o) => o.list);
+    if (!urlQuery || items.length <= 1) return items;
+    const exact = normalizeTitle(urlQuery);
+    const rankOf = (name: string) => {
+      const n = normalizeTitle(name);
+      if (n === exact) return 0;
+      if (isRelevant(name, urlQuery)) return 1;
+      return 2;
+    };
+    return [...items].sort((a, b) => rankOf(a.name || '') - rankOf(b.name || ''));
+  }, [streamedOutcomes, urlQuery]);
   const list = useMemo(
     () => searchQuery.data?.list ?? (isSearching ? streamedList : []),
     [searchQuery.data, isSearching, streamedList]
