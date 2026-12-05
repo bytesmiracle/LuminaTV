@@ -3,11 +3,19 @@
 import { useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
-import { useAppStore } from '@/lib/store';
+import {
+  useAppStore,
+  resolveSource,
+  isSourceDisabled,
+  isInDisabledSubscription,
+} from '@/lib/store';
 import { cn } from '@/lib/utils';
-import type { DoubanItem } from '@/lib/types';
+import type { DoubanItem, SourceConfig } from '@/lib/types';
 import { DoubanCard } from './video-card';
+import { SmartImage } from './smart-image';
 import { ErrorState } from './states';
+
+const LATEST_CATEGORY = '__latest__';
 
 const CATEGORIES = [
   { label: '电影', value: '电影' },
@@ -15,6 +23,16 @@ const CATEGORIES = [
   { label: '动漫', value: '动漫' },
   { label: '综艺', value: '综艺' },
   { label: '纪录片', value: '纪录片' },
+  { label: '最新入库', value: LATEST_CATEGORY },
+];
+
+const LATEST_TYPE_FILTERS = [
+  { label: '全部', match: () => true },
+  { label: '电影', match: (t: string) => /电影|片/.test(t) && !/纪录/.test(t) },
+  { label: '剧集', match: (t: string) => /剧|连续/.test(t) },
+  { label: '动漫', match: (t: string) => /动漫|动画|番/.test(t) },
+  { label: '综艺', match: (t: string) => /综艺|真人秀|脱口秀/.test(t) },
+  { label: '纪录片', match: (t: string) => /纪录/.test(t) },
 ];
 
 const GENRE_OPTIONS = [
@@ -110,6 +128,7 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
       ),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length * 20 : undefined),
+    enabled: category !== LATEST_CATEGORY,
     staleTime: 5 * 60_000,
   });
 
@@ -154,7 +173,7 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
             </TypeButton>
           ))}
         </div>
-        {hasFilters && (
+        {category !== LATEST_CATEGORY && hasFilters && (
           <button
             type="button"
             onClick={resetFilters}
@@ -165,7 +184,11 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
         )}
       </div>
 
-      {/* 多维组合筛选面板 */}
+      {category === LATEST_CATEGORY ? (
+        <LatestSourcesView onPick={onPick} />
+      ) : (
+        <>
+          {/* 多维组合筛选面板 */}
       <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 divide-y divide-line/60 text-xs">
         {/* 类型 */}
         <FilterRow
@@ -286,7 +309,173 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
           )}
         </>
       )}
+        </>
+      )}
     </section>
+  );
+}
+
+/** 采集站「最新入库」视图：直接拉取已启用主力源站按 vod_time 倒序的最新更新，点开必有可播资源 */
+function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
+  const [typeFilter, setTypeFilter] = useState('全部');
+  const selectedKeys = useAppStore((s) => s.selectedKeys);
+  const customAPIs = useAppStore((s) => s.customAPIs);
+  const envSources = useAppStore((s) => s.envSources);
+  const sourceHealth = useAppStore((s) => s.sourceHealth);
+  const subscriptions = useAppStore((s) => s.subscriptions);
+  const yellowFilter = useAppStore((s) => s.yellowFilter);
+  const imageProxyMode = useAppStore((s) => s.imageProxyMode);
+  const customImageProxy = useAppStore((s) => s.customImageProxy);
+
+  const activeSources = useMemo(() => {
+    const seen = new Set<string>();
+    return selectedKeys
+      .filter(
+        (key) =>
+          !isSourceDisabled({ sourceHealth }, key) &&
+          !isInDisabledSubscription({ subscriptions }, key)
+      )
+      .map((key) => resolveSource({ customAPIs, envSources }, key))
+      .filter((s): s is SourceConfig => {
+        if (!s || seen.has(s.key)) return false;
+        if (yellowFilter && s.isAdult) return false;
+        seen.add(s.key);
+        return true;
+      });
+  }, [selectedKeys, customAPIs, envSources, sourceHealth, subscriptions, yellowFilter]);
+
+  const sourceKeySig = activeSources
+    .slice(0, 6)
+    .map((s) => s.key)
+    .join(',');
+
+  const query = useInfiniteQuery({
+    queryKey: ['latest-sources', sourceKeySig, yellowFilter],
+    queryFn: ({ pageParam, signal }) => api.latest(activeSources, pageParam, yellowFilter, signal),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length + 1 : undefined),
+    enabled: activeSources.length > 0,
+    staleTime: 3 * 60_000,
+  });
+
+  const allItems = useMemo(() => {
+    const seen = new Set<string>();
+    const list = [];
+    for (const page of query.data?.pages ?? []) {
+      for (const item of page.items) {
+        if (seen.has(item.title)) continue;
+        seen.add(item.title);
+        list.push(item);
+      }
+    }
+    return list;
+  }, [query.data]);
+
+  const items = useMemo(() => {
+    const matcher = LATEST_TYPE_FILTERS.find((f) => f.label === typeFilter)?.match ?? (() => true);
+    return allItems.filter((item) => matcher(item.typeName || ''));
+  }, [allItems, typeFilter]);
+
+  if (activeSources.length === 0) {
+    return (
+      <p className="text-center text-sm text-faint py-10">
+        暂无已启用的点播源，请先在右上角「设置 → 点播源」中勾选采集站
+      </p>
+    );
+  }
+
+  return (
+    <div>
+      <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-faint mr-1 shrink-0">分类：</span>
+          {LATEST_TYPE_FILTERS.map((f) => (
+            <FilterTag key={f.label} active={typeFilter === f.label} onClick={() => setTypeFilter(f.label)}>
+              {f.label}
+            </FilterTag>
+          ))}
+        </div>
+        <span className="text-[11px] text-faint">
+          按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 6)} 个主力源
+        </span>
+      </div>
+
+      {query.isError ? (
+        <ErrorState message="采集站最新入库拉取失败，请稍后重试" onRetry={() => void query.refetch()} />
+      ) : query.isLoading ? (
+        <GridSkeleton />
+      ) : items.length === 0 ? (
+        <p className="text-center text-sm text-faint py-10">当前分类暂无最新入库影片</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+            {items.map((item) => (
+              <div
+                key={item.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => onPick(item.title)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onPick(item.title);
+                  }
+                }}
+                className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                <div className="relative aspect-[2/3] bg-chip">
+                  {item.cover ? (
+                    <SmartImage
+                      url={item.cover}
+                      mode={imageProxyMode}
+                      customProxy={customImageProxy}
+                      alt={item.title}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-faint text-xs">
+                      暂无封面
+                    </div>
+                  )}
+                  {item.sourceCount > 1 && (
+                    <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent font-medium">
+                      {item.sourceCount}源
+                    </span>
+                  )}
+                  {item.remarks && (
+                    <span className="absolute top-1.5 right-1.5 max-w-[75%] truncate tag bg-black/75 text-white font-medium">
+                      {item.remarks}
+                    </span>
+                  )}
+                </div>
+                <div className="p-2">
+                  <div className="text-xs font-medium text-content truncate" title={item.title}>
+                    {item.title}
+                  </div>
+                  {(item.year || item.typeName) && (
+                    <div className="text-[11px] text-faint truncate mt-0.5">
+                      {[item.year, item.typeName].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          {query.hasNextPage && (
+            <div className="flex justify-center mt-5">
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                disabled={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
+              >
+                {query.isFetchingNextPage ? '加载中…' : `加载更多（已显示 ${allItems.length} 部）`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

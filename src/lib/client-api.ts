@@ -175,6 +175,30 @@ export const api = {
     return request<DoubanResponse & { hasMore: boolean }>(`/api/douban?${sp.toString()}`, { signal });
   },
 
+  /** 采集站最新入库（按资源站 vod_time 倒序，点开必有可播源） */
+  latest: (sources: SourceConfig[], page: number, filterAdult: boolean, signal?: AbortSignal) =>
+    request<{
+      items: Array<{
+        id: string;
+        title: string;
+        cover: string;
+        remarks?: string;
+        typeName?: string;
+        year?: string;
+        area?: string;
+        updatedAt: number;
+        updatedText?: string;
+        sourceName: string;
+        sourceCount: number;
+      }>;
+      hasMore: boolean;
+    }>('/api/latest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sources, page, filterAdult }),
+      signal,
+    }),
+
   /** Bangumi 每日放送（免 key），首页推荐的另一数据源 */
   bangumiCalendar: (signal?: AbortSignal) => request<BangumiCalendarResponse>('/api/bangumi/calendar', { signal }),
 
