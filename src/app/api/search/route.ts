@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
+import { cmsRequestHeaders, filterAdultResults, filterRelevantResults, isRelevant, normalizeTitle, parseSearchList } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from '@/lib/types';
@@ -269,7 +269,10 @@ export async function POST(req: Request) {
           const outcome = await searchSource(source, wd, streamAbort.signal);
           outcomes[i] = outcome;
           if (streamAbort.signal.aborted) return;
-          const filteredList = filterRelevantResults(filterAdultResults(outcome.list, filterAdult), wd);
+          // 流式单源推送做严格相关性过滤（不触发单源空结果回退），避免模糊搜索源先闪现上百条无关片、搜完又突然消失
+          const filteredList = filterAdultResults(outcome.list, filterAdult).filter((item) =>
+            isRelevant(item.name || '', wd)
+          );
           send({ type: 'source', ...outcome, list: filteredList });
         })
       );
