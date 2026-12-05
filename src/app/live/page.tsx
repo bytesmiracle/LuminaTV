@@ -58,6 +58,38 @@ function LiveContent() {
   // 移动端频道抽屉开合
   const [listOpen, setListOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  // 桌面端右侧频道栏宽度（默认 360px，支持左边界拖拽调节并持久化）
+  const [sidebarWidth, setSidebarWidth] = useState<number>(360);
+
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem('libretv-live-sidebar-width'));
+      if (Number.isFinite(saved) && saved >= 280 && saved <= 560) setSidebarWidth(saved);
+    } catch { /* 忽略 */ }
+  }, []);
+
+  const startResizeSidebar = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    let latestW = startW;
+    const onMove = (ev: PointerEvent) => {
+      // 侧栏在右侧：向左拖（clientX 减小）宽度增大
+      latestW = Math.round(Math.min(560, Math.max(280, startW + (startX - ev.clientX))));
+      setSidebarWidth(latestW);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      try {
+        localStorage.setItem('libretv-live-sidebar-width', String(latestW));
+      } catch { /* 忽略 */ }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, [sidebarWidth]);
   /** 侧栏上报的筛选排序结果（键盘换台沿此列表顺序）；ref 存储，不触发重渲染 */
   const filteredRef = useRef<LiveChannelItem[]>([]);
   /** 当前频道镜像：selectChannel 内读取最近一次播放的频道，用于记录"上一个频道" */
@@ -240,9 +272,12 @@ function LiveContent() {
     <div className="min-h-screen flex flex-col">
       <Header showSearch />
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-4">
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
+        <div
+          className="flex flex-col lg:flex-row lg:items-start gap-4 lg:gap-0"
+          style={{ ['--live-sidebar-w' as string]: `${sidebarWidth}px` }}
+        >
           {/* 主栏：播放器 + 信息条 + 节目单 */}
-          <div className="min-w-0">
+          <div className="flex-1 min-w-0">
             <div className="aspect-video bg-black rounded-lg overflow-hidden">
               {currentUrl ? (
                 <LivePlayer
@@ -415,13 +450,31 @@ function LiveContent() {
             />
           )}
 
-          {/* 侧栏：桌面常驻 sticky；移动端底部抽屉 */}
+          {/* 桌面端左右边界拖拽条（调节右侧频道栏宽度，双击复位 360px） */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="拖拽调节频道栏宽度（双击复位）"
+            title="左右拖拽调节右侧频道栏宽度（双击复位）"
+            onPointerDown={startResizeSidebar}
+            onDoubleClick={() => {
+              setSidebarWidth(360);
+              try {
+                localStorage.setItem('libretv-live-sidebar-width', '360');
+              } catch { /* 忽略 */ }
+            }}
+            className="hidden lg:flex lg:sticky lg:top-20 lg:h-[calc(100vh-6.5rem)] w-3.5 shrink-0 items-center justify-center cursor-col-resize touch-none select-none group/col"
+          >
+            <span className="h-12 w-1 rounded-full bg-line/70 group-hover/col:bg-accent transition-colors" />
+          </div>
+
+          {/* 侧栏：桌面常驻 sticky（宽度可拖拽）；移动端底部抽屉 */}
           <aside
             className={cn(
               'bg-surface-raised border border-line flex-col overflow-hidden',
               'fixed inset-x-0 bottom-0 z-40 h-[75vh] rounded-t-2xl shadow-2xl',
               listOpen ? 'flex' : 'hidden',
-              'lg:sticky lg:top-20 lg:flex lg:h-[calc(100vh-6.5rem)] lg:rounded-xl lg:shadow-none'
+              'lg:sticky lg:top-20 lg:flex lg:h-[calc(100vh-6.5rem)] lg:w-[var(--live-sidebar-w)] lg:shrink-0 lg:rounded-xl lg:shadow-none'
             )}
           >
             {/* 抽屉把手栏（仅移动端） */}

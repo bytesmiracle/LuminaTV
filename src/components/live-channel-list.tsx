@@ -82,6 +82,38 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
   const debouncedKeyword = useDebouncedValue(keyword, SEARCH_DEBOUNCE_MS);
   const [sortMode, setSortMode] = useState<LiveSortMode>('default');
   const [aliveFilter, setAliveFilter] = useState<AliveFilter>('off');
+  const [groupHeight, setGroupHeight] = useState<number>(160);
+  const groupBoxRef = useRef<HTMLDivElement>(null);
+
+  // 恢复用户上次拖拽调整的分组区高度
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem('libretv-live-group-height'));
+      if (Number.isFinite(saved) && saved >= 64 && saved <= 480) setGroupHeight(saved);
+    } catch { /* 忽略隐私模式 */ }
+  }, []);
+
+  const startResizeGroup = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = groupBoxRef.current?.getBoundingClientRect().height || groupHeight;
+    let latestH = startH;
+    const onMove = (ev: PointerEvent) => {
+      latestH = Math.round(Math.min(480, Math.max(64, startH + (ev.clientY - startY))));
+      setGroupHeight(latestH);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      try {
+        localStorage.setItem('libretv-live-group-height', String(latestH));
+      } catch { /* 忽略 */ }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, [groupHeight]);
   /** 键盘光标（filtered 的下标），与"正在播放"高亮独立 */
   const [cursor, setCursor] = useState(-1);
   const listRef = useRef<HTMLDivElement>(null);
@@ -341,14 +373,37 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
         )}
       </div>
 
-      {/* 分组标签条（自动换行；分组过多时纵向滚动，避免横向拖条） */}
+      {/* 分组标签条（自动换行；默认 160px，底部边界可上下拖拽调节高度，双击展开/还原） */}
       {view === 'all' && groups.length > 0 && (
-        <div className="px-3 pb-2 shrink-0">
-          <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto scrollbar-thin pb-1">
-            <GroupChip active={!group} label="全部分组" onClick={() => setGroup('')} />
-            {groups.map((g) => (
-              <GroupChip key={g} active={group === g} label={g} onClick={() => setGroup(g === group ? '' : g)} />
-            ))}
+        <div className="shrink-0">
+          <div className="px-3 pb-1">
+            <div
+              ref={groupBoxRef}
+              style={{ maxHeight: `${groupHeight}px` }}
+              className="flex flex-wrap gap-1.5 overflow-y-auto scrollbar-thin pb-1"
+            >
+              <GroupChip active={!group} label="全部分组" onClick={() => setGroup('')} />
+              {groups.map((g) => (
+                <GroupChip key={g} active={group === g} label={g} onClick={() => setGroup(g === group ? '' : g)} />
+              ))}
+            </div>
+          </div>
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="拖拽调节分组区高度（双击展开/还原）"
+            title="上下拖拽调节分组区高度（双击一键展开/还原）"
+            onPointerDown={startResizeGroup}
+            onDoubleClick={() => {
+              const next = groupHeight >= 280 ? 160 : 320;
+              setGroupHeight(next);
+              try {
+                localStorage.setItem('libretv-live-group-height', String(next));
+              } catch { /* 忽略 */ }
+            }}
+            className="group/drag h-3 flex items-center justify-center cursor-row-resize touch-none select-none border-b border-line/80 hover:bg-hover/70 transition-colors"
+          >
+            <span className="w-10 h-1 rounded-full bg-line group-hover/drag:bg-accent transition-colors" />
           </div>
         </div>
       )}
