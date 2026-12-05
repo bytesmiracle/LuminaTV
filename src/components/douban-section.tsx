@@ -127,7 +127,7 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
         signal
       ),
     initialPageParam: 0,
-    getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length * 20 : undefined),
+    getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length * 40 : undefined),
     enabled: category !== LATEST_CATEGORY,
     staleTime: 5 * 60_000,
   });

@@ -114,9 +114,55 @@ export async function fetchDoubanRecommend(
   return items;
 }
 
+/** 单次拉取豆瓣 new_search_subjects 的一页（固定 20 条） */
+async function fetchDoubanDiscoverPage(
+  baseParams: { category: string; sort: DoubanDiscoverSort; range: string; genres: string; countries: string; yearRange: string },
+  start: number
+): Promise<DoubanRawSubject[] | undefined> {
+  const sp = new URLSearchParams({
+    sort: baseParams.sort,
+    range: baseParams.range,
+    tags: baseParams.category,
+    start: String(start),
+  });
+  if (baseParams.genres) sp.set('genres', baseParams.genres);
+  if (baseParams.countries) sp.set('countries', baseParams.countries);
+  if (baseParams.yearRange) sp.set('year_range', baseParams.yearRange);
+
+  const target = `${DOUBAN_DISCOVER_API}?${sp.toString()}`;
+  try {
+    const res = await fetchUpstream(target, {
+      timeoutMs: 8000,
+      headers: { 'User-Agent': UA, Referer: 'https://movie.douban.com/', Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { data?: DoubanRawSubject[] };
+      if (Array.isArray(data.data)) return data.data;
+    }
+  } catch {
+    // 忽略，走降级
+  }
+
+  for (const proxy of fallbackProxies()) {
+    try {
+      const res = await fetchUpstream(proxy + encodeURIComponent(target), {
+        timeoutMs: 8000,
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { data?: DoubanRawSubject[] };
+        if (Array.isArray(data.data)) return data.data;
+      }
+    } catch {
+      // 继续尝试下一个
+    }
+  }
+  return undefined;
+}
+
 /**
  * 豆瓣多维组合筛选（movie.douban.com/j/new_search_subjects）：
- * 支持 大类 × 类型（单/多选）× 年代区间 × 地区 × 排序 × 评分区间 + 分页。
+ * 豆瓣单页固定 20 条，此处每次并发拉 2 页（start 与 start+20）合并去重，每页返回 40 部。
  */
 export async function fetchDoubanDiscover(params: DoubanDiscoverParams): Promise<DoubanDiscoverResult> {
   const category = params.category || '电影';
@@ -127,70 +173,36 @@ export async function fetchDoubanDiscover(params: DoubanDiscoverParams): Promise
   const countries = params.countries?.trim() || '';
   const yearRange = params.yearRange?.trim() || '';
 
-  const cacheKey = `douban:discover:${category}:${genres}:${countries}:${yearRange}:${sort}:${range}:${start}`;
+  const cacheKey = `douban:discover40:${category}:${genres}:${countries}:${yearRange}:${sort}:${range}:${start}`;
   const cached = getCache<DoubanDiscoverResult>(cacheKey);
   if (cached) return cached;
 
-  const sp = new URLSearchParams({
-    sort,
-    range,
-    tags: category,
-    start: String(start),
-  });
-  if (genres) sp.set('genres', genres);
-  if (countries) sp.set('countries', countries);
-  if (yearRange) sp.set('year_range', yearRange);
+  const base = { category, sort, range, genres, countries, yearRange };
+  const [page1, page2] = await Promise.all([
+    fetchDoubanDiscoverPage(base, start),
+    fetchDoubanDiscoverPage(base, start + 20),
+  ]);
 
-  const target = `${DOUBAN_DISCOVER_API}?${sp.toString()}`;
-  let raw: DoubanRawSubject[] | undefined;
-
-  // 1) 服务端直连
-  try {
-    const res = await fetchUpstream(target, {
-      timeoutMs: 8000,
-      headers: { 'User-Agent': UA, Referer: 'https://movie.douban.com/', Accept: 'application/json' },
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { data?: DoubanRawSubject[] };
-      raw = data.data;
-    }
-  } catch {
-    // 忽略，走降级
-  }
-
-  // 2) 降级：经 FALLBACK_CORS_PROXY
-  if (!raw) {
-    for (const proxy of fallbackProxies()) {
-      try {
-        const res = await fetchUpstream(proxy + encodeURIComponent(target), {
-          timeoutMs: 8000,
-          headers: { Accept: 'application/json' },
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { data?: DoubanRawSubject[] };
-          raw = data.data;
-          if (raw) break;
-        }
-      } catch {
-        // 继续尝试下一个
-      }
-    }
-  }
-
-  if (!raw) throw new Error('豆瓣片库筛选获取失败');
+  if (!page1 && !page2) throw new Error('豆瓣片库筛选获取失败');
 
   const isTv = category !== '电影';
-  const items: DoubanItem[] = raw.map((s) => ({
-    id: s.id,
-    title: s.title,
-    cover: s.cover,
-    rating: s.rate && s.rate !== '0' ? s.rate : undefined,
-    isTv,
-  }));
+  const seen = new Set<string>();
+  const items: DoubanItem[] = [];
+  for (const s of [...(page1 ?? []), ...(page2 ?? [])]) {
+    if (seen.has(s.id)) continue;
+    seen.add(s.id);
+    items.push({
+      id: s.id,
+      title: s.title,
+      cover: s.cover,
+      rating: s.rate && s.rate !== '0' ? s.rate : undefined,
+      isTv,
+    });
+  }
 
   const result: DoubanDiscoverResult = {
     items,
-    hasMore: items.length >= 20,
+    hasMore: (page2?.length ?? 0) >= 20,
   };
   setCache(cacheKey, result, CACHE_TTL);
   return result;
