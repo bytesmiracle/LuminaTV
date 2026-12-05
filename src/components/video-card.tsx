@@ -73,6 +73,7 @@ export function AggregatedCard({
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const sourceHealth = useAppStore((s) => s.sourceHealth);
   const [imgFailed, setImgFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const showImg = !!group.pic && !imgFailed;
@@ -164,35 +165,65 @@ export function AggregatedCard({
 
       {multi && expanded && (
         <div className="border-t border-line p-2.5 animate-fade-in">
-          <p className="text-[10px] text-faint mb-1.5">选择来源播放</p>
+          <div className="flex items-center justify-between mb-1.5">
+            <p className="text-[10px] text-faint">选择来源播放（已按速度排序）</p>
+          </div>
           <div className="flex flex-wrap gap-1.5">
-            {group.items.map((item) => (
-              <button
-                key={`${item.sourceKey}_${item.vodId}`}
-                className={cn(
-                  'group inline-flex items-center gap-1.5 max-w-full rounded-lg border px-2.5 py-1.5',
-                  'text-xs transition-all cursor-pointer',
-                  'border-line bg-chip hover:border-accent hover:bg-accent/10',
-                  item.isAdult && 'border-pink-500/30'
-                )}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(item);
-                }}
-                aria-label={`使用 ${item.sourceName} 播放`}
-              >
-                <span className="font-medium text-content truncate max-w-[9em]">{item.sourceName}</span>
-                <span className="text-faint truncate max-w-[7em]">{item.remarks || '暂无介绍'}</span>
-                <svg
-                  className="w-3.5 h-3.5 text-accent shrink-0 transition-transform group-hover:scale-110"
-                  fill="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden
-                >
-                  <path d="M8 5v14l11-7z" />
-                </svg>
-              </button>
-            ))}
+            {[...group.items]
+              .sort((a, b) => {
+                const ma = sourceHealth[a.sourceKey]?.ms ?? Number.POSITIVE_INFINITY;
+                const mb = sourceHealth[b.sourceKey]?.ms ?? Number.POSITIVE_INFINITY;
+                return ma - mb;
+              })
+              .map((item) => {
+                const ms = sourceHealth[item.sourceKey]?.ms;
+                const speedColor =
+                  ms == null
+                    ? ''
+                    : ms < 1000
+                      ? 'text-success bg-success/15'
+                      : ms < 2500
+                        ? 'text-warning bg-warning/15'
+                        : 'text-danger bg-danger/15';
+                return (
+                  <button
+                    key={`${item.sourceKey}_${item.vodId}`}
+                    className={cn(
+                      'group inline-flex items-center gap-1.5 max-w-full rounded-lg border px-2.5 py-1.5',
+                      'text-xs transition-colors cursor-pointer',
+                      'border-line bg-chip hover:border-accent hover:bg-accent/10',
+                      item.isAdult && 'border-pink-500/30'
+                    )}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpen(item);
+                    }}
+                    aria-label={`使用 ${item.sourceName} 播放`}
+                  >
+                    <span className="font-medium text-content truncate max-w-[9em]">{item.sourceName}</span>
+                    <span className="text-faint truncate max-w-[7em]">{item.remarks || '暂无介绍'}</span>
+                    {ms != null && (
+                      <span
+                        className={cn(
+                          'shrink-0 px-1 py-0.5 rounded text-[10px] font-mono tabular-nums leading-none',
+                          speedColor
+                        )}
+                        title={`最近搜索响应耗时 ${ms}ms`}
+                      >
+                        {ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`}
+                      </span>
+                    )}
+                    <svg
+                      className="w-3.5 h-3.5 text-accent shrink-0 transition-transform group-hover:scale-110"
+                      fill="currentColor"
+                      viewBox="0 0 24 24"
+                      aria-hidden
+                    >
+                      <path d="M8 5v14l11-7z" />
+                    </svg>
+                  </button>
+                );
+              })}
           </div>
         </div>
       )}
