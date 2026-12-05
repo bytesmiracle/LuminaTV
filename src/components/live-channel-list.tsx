@@ -308,9 +308,9 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
           className="btn-ghost btn-sm"
           disabled={isProbing || filtered.length === 0}
           onClick={() => void probe(filtered)}
-          title="探测当前列表频道是否可播（分片级校验；量大时自动分批排队跑完，结果 6 小时内有效）"
+          title="探测当前列表频道是否可播并测速（分片级校验 + 延迟/速率；量大时自动分批排队跑完，结果 6 小时内有效）"
         >
-          测活
+          测活/测速
         </button>
         {/* 同一操作位按时机切换：测活中=取消（保留已完成结果）；空闲且有结果=清除全部 */}
         {isProbing ? (
@@ -599,6 +599,38 @@ const ChannelRow = memo(function ChannelRow({
             <div className="text-[10px] text-faint truncate">{channel.group}</div>
           )}
         </div>
+        {/* 测速结果列：延迟 + 速率胶囊（绿=快且流畅，黄=慢/弱验证/超时，红=失效） */}
+        {probe && (
+          <div
+            title={probeTitle}
+            className={cn(
+              'shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums leading-tight text-right',
+              !probe.ok
+                ? probe.timedOut
+                  ? 'bg-warning/15 text-warning'
+                  : 'bg-danger/15 text-danger'
+                : slow || weakLevel || (probe.ms != null && probe.ms >= 1000)
+                  ? 'bg-warning/15 text-warning'
+                  : 'bg-success/15 text-success'
+            )}
+          >
+            {probe.ok ? (
+              <span className="inline-flex items-center gap-1">
+                {probe.ms != null && <span>{probe.ms}ms</span>}
+                {probe.kbps != null && probe.level === 'segment' && (
+                  <span className="opacity-85">
+                    {probe.kbps >= 1000 ? `${(probe.kbps / 1000).toFixed(1)}M` : `${probe.kbps}K`}
+                  </span>
+                )}
+                {probe.ms == null && probe.kbps == null && <span>可用</span>}
+              </span>
+            ) : probe.timedOut ? (
+              <span>超时</span>
+            ) : (
+              <span>失效</span>
+            )}
+          </div>
+        )}
         {/* 最近观看单条删除（仅最近视图；移动端常显） */}
         {onRemoveRecent && (
           <button
