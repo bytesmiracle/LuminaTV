@@ -19,6 +19,7 @@ import {
 import {
   classifyChannel,
   REGION_SUBCATEGORY_ORDER,
+  resolveChannelLogoUrl,
   type ClassifiedChannel,
   type LiveRegion,
 } from '@/lib/live-region';
@@ -544,6 +545,11 @@ const LiveChannelCard = memo(function LiveChannelCard({
   onToggleFav: (ch: LiveChannelItem) => void;
 }) {
   const { channel, region, subCategory } = item;
+  const [logoFailed, setLogoFailed] = useState(false);
+  const logoUrl = useMemo(() => resolveChannelLogoUrl(channel, region), [channel, region]);
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [logoUrl]);
   const speedText = probe?.ok ? formatSpeed(probe.kbps) : null;
   const isSlow = probe ? isSlowSource(probe) : false;
   const statusColor = !probe
@@ -576,13 +582,14 @@ const LiveChannelCard = memo(function LiveChannelCard({
       <div className="flex items-start gap-2.5 min-w-0">
         {/* 台标或首字徽标 */}
         <div className="w-10 h-10 rounded-xl bg-chip border border-line/70 shrink-0 flex items-center justify-center overflow-hidden">
-          {channel.logo ? (
+          {logoUrl && !logoFailed ? (
             <SmartImage
-              url={channel.logo}
+              url={logoUrl}
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={channel.name}
               className="w-full h-full object-contain p-1"
+              onExhausted={() => setLogoFailed(true)}
             />
           ) : (
             <span className="text-xs font-bold text-accent tracking-tight">{initials}</span>

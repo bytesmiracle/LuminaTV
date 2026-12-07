@@ -20,6 +20,7 @@ const LivePlayer = dynamic(() => import('@/components/live-player').then((m) => 
 import type { LiveChannelItem } from '@/components/live-channel-list';
 import { LivePortal } from '@/components/live-portal';
 import { LiveEpgPanel } from '@/components/live-epg-panel';
+import { resolveChannelLogoUrl } from '@/lib/live-region';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
 import { allLiveSources, useAppStore } from '@/lib/store';
@@ -230,7 +231,7 @@ function LiveContent() {
     );
   }
 
-  const logo = currentChannel?.logo;
+  const logo = currentChannel ? resolveChannelLogoUrl(currentChannel) : null;
   const isFavorite = currentChannel ? liveFavorites.includes(currentChannel.url) : false;
 
   return (

@@ -123,6 +123,53 @@ export function classifyChannel(ch: LiveChannelItem): ClassifiedChannel {
   return { channel: ch, region, subCategory, isSports };
 }
 
+const TV_LOGO_CDN = 'https://cdn.jsdelivr.net/gh/fanmingming/live@main/tv';
+
+/**
+ * 为缺失 tvg-logo 的电视频道推导公开台标地址（来源：GitHub 开源项目 fanmingming/live，走 jsDelivr CDN）：
+ * - 优先保留 M3U 自带 logo
+ * - 国内/港澳台频道按标准台名归一化（如 "CCTV-13" → "CCTV13"、"东方卫视4K" → "东方卫视"）
+ * - 加载失败时由组件自动回退到双字徽标，不会出现破图
+ */
+export function resolveChannelLogoUrl(ch: LiveChannelItem, region?: LiveRegion): string | null {
+  if (ch.logo && /^https?:\/\//i.test(ch.logo)) return ch.logo;
+
+  const r = region ?? classifyLiveRegion(ch);
+  // fanmingming/live 覆盖国内央视/卫视/主要地方台及港澳台频道
+  if (r === 'international') return null;
+
+  let name = (ch.name || '').trim();
+  if (!name) return null;
+
+  // 去掉括号备注与清晰度后缀（4K/HD/高清/超清/备用等）
+  name = name
+    .replace(/[\[(（【][^\]）)】]*[\])）】]/g, '')
+    .replace(/\s*(4K|8K|UHD|FHD|HD|SD|1080P|720P|高清|超清|蓝光|标清|备用|测试|直播)\s*$/gi, '')
+    .trim();
+
+  // CCTV 系列标准化：CCTV-13 新闻 / CCTV-5+ 体育赛事 → CCTV13 / CCTV5+
+  const cctvMatch = name.match(/^CCTV[\s\-_]*(\d+\+?)/i);
+  if (cctvMatch) {
+    return `${TV_LOGO_CDN}/${encodeURIComponent(`CCTV${cctvMatch[1]}`)}.png`;
+  }
+
+  // CGTN 系列标准化
+  const cgtnMatch = name.match(/^CGTN[\s\-_]*([A-Za-z]+)/i);
+  if (cgtnMatch) {
+    return `${TV_LOGO_CDN}/${encodeURIComponent(`CGTN${cgtnMatch[1]}`)}.png`;
+  }
+
+  // 常见别名修正
+  if (/^福建海峡卫视$/i.test(name)) name = '海峡卫视';
+  if (/^凤凰卫视中文台?$/i.test(name)) name = '凤凰中文';
+  if (/^凤凰卫视资讯台?$/i.test(name)) name = '凤凰资讯';
+  if (/^凤凰卫视香港台?$/i.test(name)) name = '凤凰香港';
+
+  name = name.replace(/\s+/g, '');
+  if (!name) return null;
+  return `${TV_LOGO_CDN}/${encodeURIComponent(name)}.png`;
+}
+
 export const REGION_SUBCATEGORY_ORDER: Record<LiveRegion, string[]> = {
   domestic: ['央视 CCTV', '省级卫视', '国内体育', '地方台', '影视与纪录', '综合频道'],
   hmt: ['香港频道', '台湾频道', '澳门与综合'],
