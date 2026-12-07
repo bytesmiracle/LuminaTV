@@ -224,11 +224,19 @@ export const api = {
     return request<DoubanResponse & { hasMore: boolean }>(`/api/douban?${sp.toString()}`, { signal });
   },
 
-  /** 采集站最新入库（按资源站 vod_time 倒序，点开必有可播源） */
-  latest: (sources: SourceConfig[], page: number, filterAdult: boolean, signal?: AbortSignal) =>
+  /** 采集站最新入库 / 影视解说聚合（按资源站 vod_time 倒序，点开必有可播源） */
+  latest: (
+    sources: SourceConfig[],
+    page: number,
+    filterAdult: boolean,
+    signal?: AbortSignal,
+    mode: 'latest' | 'commentary' = 'latest'
+  ) =>
     request<{
       items: Array<{
         id: string;
+        sourceKey: string;
+        vodId: string;
         title: string;
         cover: string;
         remarks?: string;
@@ -244,7 +252,7 @@ export const api = {
     }>('/api/latest', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sources, page, filterAdult }),
+      body: JSON.stringify({ sources, page, filterAdult, mode }),
       signal,
     }),
 

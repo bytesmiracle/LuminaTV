@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import {
@@ -16,6 +17,7 @@ import { SmartImage } from './smart-image';
 import { ErrorState } from './states';
 
 const LATEST_CATEGORY = '__latest__';
+const COMMENTARY_CATEGORY = '__commentary__';
 
 const CATEGORIES = [
   { label: '电影', value: '电影' },
@@ -24,6 +26,7 @@ const CATEGORIES = [
   { label: '综艺', value: '综艺' },
   { label: '纪录片', value: '纪录片' },
   { label: '最新入库', value: LATEST_CATEGORY },
+  { label: '影视解说', value: COMMENTARY_CATEGORY },
 ];
 
 const LATEST_TYPE_FILTERS = [
@@ -143,7 +146,7 @@ function DoubanView({
       ),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length * 40 : undefined),
-    enabled: category !== LATEST_CATEGORY,
+    enabled: category !== LATEST_CATEGORY && category !== COMMENTARY_CATEGORY,
     staleTime: 5 * 60_000,
   });
 
@@ -199,8 +202,11 @@ function DoubanView({
         )}
       </div>
 
-      {category === LATEST_CATEGORY ? (
-        <LatestSourcesView onPick={onPick} />
+      {category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY ? (
+        <LatestSourcesView
+          onPick={onPick}
+          mode={category === COMMENTARY_CATEGORY ? 'commentary' : 'latest'}
+        />
       ) : (
         <>
           {/* 多维组合筛选面板 */}
@@ -340,7 +346,13 @@ const LATEST_QUALITY_FILTERS = [
 const CAM_RE = /(?:^|[^a-z])(tc|ts|cam|hdtc|hdts)(?:$|[^a-z])|枪版|抢先|尝鲜/i;
 const HD_RE = /4k|2160|1080|蓝光|超清|原画|(?:^|[^a-z])(hd|bd)(?:$|[^a-z])/i;
 
-function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
+function LatestSourcesView({
+  onPick,
+  mode = 'latest',
+}: {
+  onPick: (title: string) => void;
+  mode?: 'latest' | 'commentary';
+}) {
   const [typeFilter, setTypeFilter] = useState('全部');
   const [qualityFilter, setQualityFilter] = useState<'all' | 'hd' | 'no-cam'>('all');
   const selectedKeys = useAppStore((s) => s.selectedKeys);
@@ -370,13 +382,13 @@ function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
   }, [selectedKeys, customAPIs, envSources, sourceHealth, subscriptions, yellowFilter]);
 
   const sourceKeySig = activeSources
-    .slice(0, 6)
+    .slice(0, mode === 'commentary' ? 24 : 6)
     .map((s) => s.key)
     .join(',');
 
   const query = useInfiniteQuery({
-    queryKey: ['latest-sources', sourceKeySig, yellowFilter],
-    queryFn: ({ pageParam, signal }) => api.latest(activeSources, pageParam, yellowFilter, signal),
+    queryKey: ['latest-sources', mode, sourceKeySig, yellowFilter],
+    queryFn: ({ pageParam, signal }) => api.latest(activeSources, pageParam, yellowFilter, signal, mode),
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length + 1 : undefined),
     enabled: activeSources.length > 0,
@@ -397,7 +409,10 @@ function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
   }, [query.data]);
 
   const items = useMemo(() => {
-    const matcher = LATEST_TYPE_FILTERS.find((f) => f.label === typeFilter)?.match ?? (() => true);
+    const matcher =
+      mode === 'commentary'
+        ? () => true
+        : (LATEST_TYPE_FILTERS.find((f) => f.label === typeFilter)?.match ?? (() => true));
     return allItems.filter((item) => {
       if (!matcher(item.typeName || '')) return false;
       const r = item.remarks || '';
@@ -405,7 +420,7 @@ function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
       if (qualityFilter === 'hd') return !CAM_RE.test(r) && HD_RE.test(r);
       return true;
     });
-  }, [allItems, typeFilter, qualityFilter]);
+  }, [allItems, typeFilter, qualityFilter, mode]);
 
   if (activeSources.length === 0) {
     return (
@@ -418,19 +433,28 @@ function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
   return (
     <div>
       <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 space-y-2 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-faint mr-1 shrink-0">分类：</span>
-            {LATEST_TYPE_FILTERS.map((f) => (
-              <FilterTag key={f.label} active={typeFilter === f.label} onClick={() => setTypeFilter(f.label)}>
-                {f.label}
-              </FilterTag>
-            ))}
+        {mode === 'latest' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-faint mr-1 shrink-0">分类：</span>
+              {LATEST_TYPE_FILTERS.map((f) => (
+                <FilterTag key={f.label} active={typeFilter === f.label} onClick={() => setTypeFilter(f.label)}>
+                  {f.label}
+                </FilterTag>
+              ))}
+            </div>
+            <span className="text-[11px] text-faint">
+              按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 6)} 个主力源
+            </span>
           </div>
-          <span className="text-[11px] text-faint">
-            按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 6)} 个主力源
-          </span>
-        </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-content font-medium">电影 / 剧集解说专区</span>
+            <span className="text-[11px] text-faint">
+              自动聚合已启用源的「影视解说 / 电影解说」分类 · 点击直接秒播
+            </span>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-line/60">
           <span className="text-faint mr-1 shrink-0">画质：</span>
           {LATEST_QUALITY_FILTERS.map((f) => (
@@ -446,28 +470,73 @@ function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
       </div>
 
       {query.isError ? (
-        <ErrorState message="采集站最新入库拉取失败，请稍后重试" onRetry={() => void query.refetch()} />
+        <ErrorState
+          message={mode === 'commentary' ? '影视解说拉取失败，请稍后重试' : '采集站最新入库拉取失败，请稍后重试'}
+          onRetry={() => void query.refetch()}
+        />
       ) : query.isLoading ? (
         <GridSkeleton />
       ) : items.length === 0 ? (
-        <p className="text-center text-sm text-faint py-10">当前分类暂无最新入库影片</p>
+        <p className="text-center text-sm text-faint py-10">
+          {mode === 'commentary' ? '当前已启用的点播源暂未包含影视解说分类' : '当前分类暂无最新入库影片'}
+        </p>
       ) : (
         <>
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-            {items.map((item) => (
-              <div
-                key={item.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => onPick(item.title)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onPick(item.title);
-                  }
-                }}
-                className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              >
+            {items.map((item) =>
+              mode === 'commentary' && item.sourceKey && item.vodId ? (
+                <Link
+                  key={item.id}
+                  href={`/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&ep=0&t=${encodeURIComponent(item.title)}`}
+                  className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  <div className="relative aspect-[2/3] bg-chip">
+                    {item.cover ? (
+                      <SmartImage
+                        url={item.cover}
+                        mode={imageProxyMode}
+                        customProxy={customImageProxy}
+                        alt={item.title}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-faint text-xs">
+                        影视解说
+                      </div>
+                    )}
+                    <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent font-medium">
+                      解说
+                    </span>
+                    {item.remarks && (
+                      <span className="absolute top-1.5 right-1.5 max-w-[65%] truncate tag bg-black/75 text-white font-medium">
+                        {item.remarks}
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-2">
+                    <div className="text-xs font-medium text-content truncate" title={item.title}>
+                      {item.title}
+                    </div>
+                    <div className="text-[11px] text-faint truncate mt-0.5">
+                      {item.sourceName}
+                      {item.year ? ` · ${item.year}` : ''}
+                    </div>
+                  </div>
+                </Link>
+              ) : (
+                <div
+                  key={item.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onPick(item.title)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onPick(item.title);
+                    }
+                  }}
+                  className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
                 <div className="relative aspect-[2/3] bg-chip">
                   {item.cover ? (
                     <SmartImage

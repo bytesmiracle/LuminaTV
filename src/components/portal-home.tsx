@@ -34,6 +34,7 @@ const SIDEBAR_CHANNELS: Array<{
 }> = [
   { label: '精选首页', icon: 'home' },
   { label: '最新入库', category: '__latest__', icon: 'bolt', badge: 'NEW' },
+  { label: '影视解说', category: '__commentary__', icon: 'clock', badge: '速看' },
   { label: '热播电影', category: '电影', icon: 'search' },
   { label: '热门剧集', category: '电视剧', icon: 'filter' },
   { label: '动漫番剧', category: '动漫', icon: 'bolt' },
@@ -128,9 +129,21 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
 
   const latestQuery = useQuery({
     queryKey: ['portal-latest', sourceKeySig, yellowFilter],
-    queryFn: ({ signal }) => api.latest(activeSources, 1, yellowFilter, signal),
+    queryFn: ({ signal }) => api.latest(activeSources, 1, yellowFilter, signal, 'latest'),
     enabled: activeSources.length > 0,
     staleTime: 3 * 60_000,
+  });
+
+  const allSourceKeySig = activeSources
+    .slice(0, 24)
+    .map((s) => s.key)
+    .join(',');
+
+  const commentaryQuery = useQuery({
+    queryKey: ['portal-commentary', allSourceKeySig, yellowFilter],
+    queryFn: ({ signal }) => api.latest(activeSources, 1, yellowFilter, signal, 'commentary'),
+    enabled: activeSources.length > 0,
+    staleTime: 5 * 60_000,
   });
 
   // 顶部轮播：混合热播电影前 4 + 热播剧集前 4（优酷风底部单行 8 张海报条，绝不换行）
@@ -353,6 +366,66 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                     </div>
                   </div>
                 ))}
+              </div>
+            ) : null}
+          </section>
+        )}
+
+        {/* 4.5 楼层：影视解说（聚合现有源的电影/影视解说分类，点击直达秒播） */}
+        {activeSources.length > 0 && (commentaryQuery.isLoading || (commentaryQuery.data?.items?.length ?? 0) > 0) && (
+          <section aria-label="影视解说">
+            <RailHeader
+              title="影视解说"
+              subtitle="几分钟速看高分电影与热剧 · 点击直接秒播"
+              onMore={() => onOpenDiscover('__commentary__')}
+            />
+            {commentaryQuery.isLoading ? (
+              <RailSkeleton count={8} />
+            ) : commentaryQuery.data?.items?.length ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
+                {commentaryQuery.data.items.slice(0, 16).map((item) => {
+                  const watchHref = `/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&ep=0&t=${encodeURIComponent(item.title)}`;
+                  return (
+                    <Link
+                      key={item.id}
+                      href={watchHref}
+                      className="card cursor-pointer hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                    >
+                      <div className="relative aspect-[2/3] bg-chip">
+                        {item.cover ? (
+                          <SmartImage
+                            url={item.cover}
+                            mode={imageProxyMode}
+                            customProxy={customImageProxy}
+                            alt={item.title}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-faint text-xs">
+                            影视解说
+                          </div>
+                        )}
+                        <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent font-medium">
+                          解说
+                        </span>
+                        {item.remarks && (
+                          <span className="absolute top-1.5 right-1.5 max-w-[65%] truncate tag bg-black/75 text-white font-medium">
+                            {item.remarks}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2">
+                        <div className="text-xs font-medium text-content truncate" title={item.title}>
+                          {item.title}
+                        </div>
+                        <div className="text-[11px] text-faint truncate mt-0.5">
+                          {item.sourceName}
+                          {item.year ? ` · ${item.year}` : ''}
+                        </div>
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
             ) : null}
           </section>

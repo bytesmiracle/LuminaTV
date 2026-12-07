@@ -9,10 +9,16 @@ export const runtime = 'nodejs';
 
 /** 单次拉取最多并发的主力源数量：兼顾覆盖面与首屏响应速度 */
 const MAX_LATEST_SOURCES = 6;
+/** 解说模式最多探测的源数量（不同资源站的解说分类分布较分散） */
+const MAX_COMMENTARY_PROBE_SOURCES = 24;
 const LATEST_CACHE_TTL = 3 * 60 * 1000;
+const COMMENTARY_CLASS_CACHE_TTL = 60 * 60 * 1000;
+const COMMENTARY_CLASS_RE = /影视解说|电影解说|剧集解说|短片解说|解说/;
 
 export interface LatestVideoItem {
   id: string;
+  sourceKey: string;
+  vodId: string;
   title: string;
   cover: string;
   remarks?: string;
@@ -39,17 +45,62 @@ function parseVodTime(raw: unknown): { ts: number; text?: string } {
   return { ts: 0 };
 }
 
+/**
+ * 动态探测采集站的「影视解说 / 电影解说」分类 ID（缓存 1 小时，零硬编码）。
+ * 返回 null 表示该源不含解说分类。
+ */
+async function discoverCommentaryTypeId(
+  source: SourceConfig,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (!/^https?:\/\//.test(source.url || '')) return null;
+  const base = source.url.replace(/\/+$/, '');
+  const cacheKey = `commentary-tid:${base}`;
+  const cached = getCache<{ tid: string | null }>(cacheKey);
+  if (cached) return cached.tid;
+
+  const verdict = await checkUpstreamAllowed(source.url);
+  if (!verdict.ok) return null;
+
+  try {
+    const sep = base.includes('?') ? '&' : '?';
+    const res = await fetchUpstream(`${base}${sep}ac=list`, {
+      timeoutMs: 5000,
+      headers: cmsRequestHeaders(),
+      signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { class?: Array<{ type_id?: string | number; type_name?: string }> };
+    const classes = Array.isArray(data?.class) ? data.class : [];
+    // 优先匹配「影视解说」「电影解说」，排除「预告解说」作为次选
+    const primary = classes.find(
+      (c) => typeof c.type_name === 'string' && /影视解说|电影解说/.test(c.type_name)
+    );
+    const fallback = classes.find(
+      (c) => typeof c.type_name === 'string' && COMMENTARY_CLASS_RE.test(c.type_name)
+    );
+    const matched = primary || fallback;
+    const tid = matched?.type_id !== undefined ? String(matched.type_id) : null;
+    setCache(cacheKey, { tid }, COMMENTARY_CLASS_CACHE_TTL);
+    return tid;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchSourceLatest(
   source: SourceConfig,
   page: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  typeId?: string
 ): Promise<Array<SearchResultItem & { updatedAt: number; updatedText?: string }>> {
   if (!/^https?:\/\//.test(source.url || '')) return [];
   const verdict = await checkUpstreamAllowed(source.url);
   if (!verdict.ok) return [];
 
   const base = source.url.replace(/\/+$/, '');
-  const apiUrl = `${base}?ac=videolist&pg=${page}`;
+  const sep = base.includes('?') ? '&' : '?';
+  const apiUrl = `${base}${sep}ac=videolist&pg=${page}${typeId ? `&t=${encodeURIComponent(typeId)}` : ''}`;
   try {
     const res = await fetchUpstream(apiUrl, {
       timeoutMs: 6000,
@@ -92,31 +143,56 @@ export async function POST(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
-  let body: { sources?: SourceConfig[]; page?: number; filterAdult?: boolean };
+  let body: { sources?: SourceConfig[]; page?: number; filterAdult?: boolean; mode?: 'latest' | 'commentary' };
   try {
     body = (await req.json()) as typeof body;
   } catch {
     return jsonError('请求体格式错误', 400);
   }
 
+  const mode = body.mode === 'commentary' ? 'commentary' : 'latest';
   const filterAdult = body.filterAdult !== false;
   const page = Math.min(20, Math.max(1, Math.floor(Number(body.page) || 1)));
   const rawSources = Array.isArray(body.sources) ? body.sources : [];
-  const activeSources = rawSources
-    .filter((s) => s && typeof s.url === 'string' && (!filterAdult || !s.isAdult))
-    .slice(0, MAX_LATEST_SOURCES);
+  const candidateSources = rawSources
+    .filter((s) => s && typeof s.url === 'string' && (!filterAdult || !s.isAdult));
+
+  const activeSources =
+    mode === 'commentary'
+      ? candidateSources.slice(0, MAX_COMMENTARY_PROBE_SOURCES)
+      : candidateSources.slice(0, MAX_LATEST_SOURCES);
 
   if (activeSources.length === 0) {
     return NextResponse.json({ items: [], hasMore: false });
   }
 
-  const cacheKey = `latest:${page}:${filterAdult ? 1 : 0}:${activeSources.map((s) => s.key).join(',')}`;
+  const cacheKey = `${mode}:${page}:${filterAdult ? 1 : 0}:${activeSources.map((s) => s.key).join(',')}`;
   const cached = getCache<{ items: LatestVideoItem[]; hasMore: boolean }>(cacheKey);
   if (cached) return NextResponse.json(cached);
 
-  const batches = await Promise.all(
-    activeSources.map((s) => fetchSourceLatest(s, page, req.signal))
-  );
+  let batches: Array<Array<SearchResultItem & { updatedAt: number; updatedText?: string }>>;
+  if (mode === 'commentary') {
+    const discovered = await Promise.all(
+      activeSources.map(async (s) => ({
+        source: s,
+        tid: await discoverCommentaryTypeId(s, req.signal),
+      }))
+    );
+    const withCommentary = discovered
+      .filter((d): d is { source: SourceConfig; tid: string } => Boolean(d.tid))
+      .slice(0, MAX_LATEST_SOURCES);
+
+    if (withCommentary.length === 0) {
+      return NextResponse.json({ items: [], hasMore: false });
+    }
+    batches = await Promise.all(
+      withCommentary.map(({ source, tid }) => fetchSourceLatest(source, page, req.signal, tid))
+    );
+  } else {
+    batches = await Promise.all(
+      activeSources.map((s) => fetchSourceLatest(s, page, req.signal))
+    );
+  }
   const all = batches.flat().filter((item) => item.name);
   const filtered = filterAdultResults(all, filterAdult);
 
@@ -128,6 +204,8 @@ export async function POST(req: Request) {
     if (!prev) {
       byTitle.set(key, {
         id: `${item.sourceKey}_${item.vodId}`,
+        sourceKey: item.sourceKey,
+        vodId: item.vodId,
         title: item.name,
         cover: item.pic || '',
         remarks: item.remarks,
@@ -142,6 +220,8 @@ export async function POST(req: Request) {
     } else {
       prev.sourceCount += 1;
       if (item.updatedAt > prev.updatedAt) {
+        prev.sourceKey = item.sourceKey;
+        prev.vodId = item.vodId;
         prev.updatedAt = item.updatedAt;
         prev.updatedText = item.updatedText;
         if (item.remarks) prev.remarks = item.remarks;

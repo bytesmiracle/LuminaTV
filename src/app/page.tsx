@@ -122,7 +122,7 @@ function HomeContent() {
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [areaFilter, setAreaFilter] = useState<string>('all');
   const [qualityFilter, setQualityFilter] = useState<SearchQualityFilter>('all');
-  const [adultFilter, setAdultFilter] = useState<SearchAdultFilter>('include');
+  const [adultFilter, setAdultFilter] = useState<SearchAdultFilter>('exclude');
   const [sortMode, setSortMode] = useState<SearchSortMode>('relevance');
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
@@ -295,7 +295,7 @@ function HomeContent() {
 
   // 关闭成人源开关时重置成人源子筛选
   useEffect(() => {
-    if (!adultSourcesEnabled) setAdultFilter('include');
+    if (!adultSourcesEnabled) setAdultFilter('exclude');
   }, [adultSourcesEnabled]);
 
   const filteredGroups = useMemo(() => {
@@ -326,7 +326,7 @@ function HomeContent() {
     yearFilter !== 'all' ||
     areaFilter !== 'all' ||
     qualityFilter !== 'all' ||
-    (adultSourcesEnabled && adultFilter !== 'include') ||
+    (adultSourcesEnabled && adultFilter !== 'exclude') ||
     sortMode !== 'relevance';
 
   const resetSecondaryFilters = () => {
@@ -334,7 +334,7 @@ function HomeContent() {
     setYearFilter('all');
     setAreaFilter('all');
     setQualityFilter('all');
-    setAdultFilter('include');
+    setAdultFilter('exclude');
     setSortMode('relevance');
   };
 
@@ -344,7 +344,7 @@ function HomeContent() {
     setYearFilter('all');
     setAreaFilter('all');
     setQualityFilter('all');
-    setAdultFilter('include');
+    setAdultFilter('exclude');
     setSortMode('relevance');
   }, [urlQuery]);
 
