@@ -17,6 +17,7 @@ import type { DoubanItem, SourceConfig } from '@/lib/types';
 import { SmartImage } from './smart-image';
 import { DoubanCard } from './video-card';
 import { Icon, type IconName } from './icon';
+import { useWatchlistStore } from '@/lib/watchlist';
 
 interface PortalHomeProps {
   /** 点击任意影片卡片：触发全源搜索播放 */
@@ -261,7 +262,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
               {recentHistory.map((h) => {
                 const progress =
                   h.duration && h.duration > 0 ? Math.min(100, Math.round((h.playbackPosition / h.duration) * 100)) : 0;
-                const watchHref = `/watch?source=${encodeURIComponent(h.sourceKey)}&id=${encodeURIComponent(h.vodId)}&ep=${h.episodeIndex}&t=${encodeURIComponent(h.title)}`;
+                const watchHref = `/watch?source=${encodeURIComponent(h.sourceKey)}&id=${encodeURIComponent(h.vodId)}&index=${h.episodeIndex}&title=${encodeURIComponent(h.title)}`;
                 return (
                   <Link
                     key={h.id}
@@ -384,7 +385,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             ) : commentaryQuery.data?.items?.length ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
                 {commentaryQuery.data.items.slice(0, 16).map((item) => {
-                  const watchHref = `/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&ep=0&t=${encodeURIComponent(item.title)}`;
+                  const watchHref = `/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&index=0&title=${encodeURIComponent(item.title)}`;
                   return (
                     <Link
                       key={item.id}
@@ -514,13 +515,24 @@ function HeroCarousel({
 }) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [userPaused, setUserPaused] = useState(false);
   const [muted, setMuted] = useState(true);
   const [videoReadyId, setVideoReadyId] = useState<string | null>(null);
   const [videoFailedId, setVideoFailedId] = useState<string | null>(null);
 
+  // 尊重系统「减弱动态效果」偏好（prefers-reduced-motion）
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setUserPaused(true);
+    }
+  }, []);
+
   const queryClient = useQueryClient();
   const currentIdx = items.length > 0 ? activeIndex % items.length : 0;
   const current = items[currentIdx];
+  const isHeroSaved = useWatchlistStore((s) => Boolean(current && s.items.some((i) => i.title === current.title)));
+  const toggleWatchlist = useWatchlistStore((s) => s.toggle);
 
   const fetchHeroMedia = async (item: DoubanItem, signal?: AbortSignal): Promise<HeroMediaInfo> => {
     const res = await fetch(
@@ -559,21 +571,23 @@ function HeroCarousel({
   }, [items, queryClient]);
 
   const media = mediaQuery.data;
-  const isVideoReady = Boolean(current && videoReadyId === current.id && videoFailedId !== current.id);
+  const isVideoReady = Boolean(
+    !userPaused && current && videoReadyId === current.id && videoFailedId !== current.id
+  );
   const trailerStreamUrl =
-    media?.trailerUrl && current && videoFailedId !== current.id
+    !userPaused && media?.trailerUrl && current && videoFailedId !== current.id
       ? `/api/hero-media?stream=${encodeURIComponent(media.trailerUrl)}`
       : null;
 
   useEffect(() => {
-    if (items.length <= 1 || paused) return;
+    if (items.length <= 1 || paused || userPaused) return;
     // 正在播放预告片片段时延长自动轮播间隔至 14s，方便观看片段
     const intervalMs = isVideoReady ? 14000 : 6500;
     const timer = setInterval(() => {
       setActiveIndex((i) => (i + 1) % items.length);
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [items.length, paused, isVideoReady]);
+  }, [items.length, paused, userPaused, isVideoReady]);
 
   if (loading || !current) {
     return (
@@ -723,6 +737,34 @@ function HeroCarousel({
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm font-medium backdrop-blur-md border border-white/15 transition-colors"
               >
                 换一部
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  toggleWatchlist({
+                    title: current.title,
+                    cover: current.cover,
+                    rating: current.rating,
+                    year: media?.year || undefined,
+                  })
+                }
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-medium backdrop-blur-md border transition-colors',
+                  isHeroSaved
+                    ? 'bg-amber-500/25 text-amber-200 border-amber-400/40'
+                    : 'bg-black/40 hover:bg-black/60 text-white/90 border-white/15'
+                )}
+              >
+                {isHeroSaved ? '★ 已收藏' : '☆ 收藏'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserPaused((p) => !p)}
+                aria-label={userPaused ? '恢复自动轮播与预览' : '暂停自动轮播与预览'}
+                title={userPaused ? '恢复轮播与预览' : '暂停轮播与预览'}
+                className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-black/40 hover:bg-black/60 text-white/85 text-xs font-medium backdrop-blur-md border border-white/15 transition-colors"
+              >
+                {userPaused ? '▶ 继续预览' : '⏸ 暂停'}
               </button>
               {isVideoReady && (
                 <button

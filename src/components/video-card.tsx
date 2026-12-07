@@ -10,6 +10,7 @@ import { SmartImage } from './smart-image';
 import { QualityBadge } from './quality-badge';
 import { useQualityProbe } from './use-quality-probe';
 import { useInView } from './use-in-view';
+import { useWatchlistStore } from '@/lib/watchlist';
 
 // —— 跨源同名聚合 ——
 
@@ -122,16 +123,22 @@ export function AggregatedCard({
   const singleItem = multi ? undefined : group.items[0];
   const singleKey = singleItem ? qualityKey(singleItem.sourceKey, singleItem.vodId) : undefined;
 
-  // 展开面板按画质降序（同级保持原有源顺序）：探到一个更好的就往上走，
-  // 用户不必自己横向比较三行灰字。没探到 / 未探到的排在最后。
+  // 展开面板按画质降序 + 源站延迟升序：高画质且响应最快的源排第一，
+  // 用户不必自己横向比较一堆来源。没探到 / 未探到的排在最后。
   const heightOf = (item: SearchResultItem) => qualities[qualityKey(item.sourceKey, item.vodId)]?.height ?? 0;
   const sortedItems = useMemo(() => {
     const height = (item: SearchResultItem) => qualities[qualityKey(item.sourceKey, item.vodId)]?.height ?? 0;
+    const latency = (item: SearchResultItem) => {
+      const h = sourceHealth[item.sourceKey];
+      return h?.ok && typeof h.ms === 'number' && h.ms > 0 ? h.ms : 99999;
+    };
     return group.items
       .map((item, index) => ({ item, index }))
-      .sort((a, b) => height(b.item) - height(a.item) || a.index - b.index)
+      .sort((a, b) => height(b.item) - height(a.item) || latency(a.item) - latency(b.item) || a.index - b.index)
       .map((entry) => entry.item);
-  }, [group.items, qualities]);
+  }, [group.items, qualities, sourceHealth]);
+  const isSaved = useWatchlistStore((s) => s.items.some((i) => i.title === group.name));
+  const toggleWatchlist = useWatchlistStore((s) => s.toggle);
   const bestHeight = sortedItems.reduce((max, item) => Math.max(max, heightOf(item)), 0);
   // 并列最高时只强调排在第一的那一行：三个源里框两个等于没有推荐
   const firstBest = sortedItems.find((item) => bestHeight > 0 && heightOf(item) === bestHeight);
@@ -213,35 +220,72 @@ export function AggregatedCard({
             <p className="text-xs text-muted line-clamp-2 mb-2">{group.remarks || '暂无介绍'}</p>
           </div>
           <div className="flex items-center justify-between gap-1.5 mt-auto pt-1.5 border-t border-line">
-            <span className="tag bg-chip text-muted truncate max-w-[80%]">
+            <span className="tag bg-chip text-muted truncate max-w-[45%]">
               {multi ? `${group.items.length} 个来源` : group.items[0].sourceName}
             </span>
-            {multi && (
-              <span className="flex items-center gap-1 shrink-0">
-                {/* 收起态先给结论：最高画质比「N 个来源」更影响要不要点开 */}
-                {progress.best && (
-                  <span
-                    className="tag bg-accent/15 text-accent font-medium"
-                    title={
-                      progress.known < progress.total
-                        ? `已探到 / 实测的最高画质（${progress.known}/${progress.total} 个来源已有结论）`
-                        : '已探到 / 实测的最高画质'
-                    }
-                  >
-                    {progress.best}
-                  </span>
-                )}
-                <svg
-                  className={cn('w-4 h-4 text-faint transition-transform', expanded && 'rotate-180')}
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden
+            <span className="flex items-center gap-1 shrink-0">
+              {multi && sortedItems[0] && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpen(sortedItems[0]);
+                  }}
+                  title={`一键打开最优源：${sortedItems[0].sourceName}`}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent text-on-accent hover:bg-accent-hover transition-colors"
                 >
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  ⚡ 最快播
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleWatchlist({
+                    title: group.name,
+                    cover: group.pic,
+                    year: group.year,
+                    typeName: group.typeName,
+                  });
+                }}
+                aria-label={isSaved ? '移出追剧收藏' : '加入追剧收藏'}
+                title={isSaved ? '已收藏，点击取消' : '加入追剧收藏'}
+                className={cn(
+                  'p-1 rounded-md transition-colors',
+                  isSaved ? 'text-amber-400' : 'text-faint hover:text-amber-400'
+                )}
+              >
+                <svg className="w-3.5 h-3.5" fill={isSaved ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
                 </svg>
-              </span>
-            )}
+              </button>
+              {multi && (
+                <>
+                  {/* 收起态先给结论：最高画质比「N 个来源」更影响要不要点开 */}
+                  {progress.best && (
+                    <span
+                      className="tag bg-accent/15 text-accent font-medium"
+                      title={
+                        progress.known < progress.total
+                          ? `已探到 / 实测的最高画质（${progress.known}/${progress.total} 个来源已有结论）`
+                          : '已探到 / 实测的最高画质'
+                      }
+                    >
+                      {progress.best}
+                    </span>
+                  )}
+                  <svg
+                    className={cn('w-4 h-4 text-faint transition-transform', expanded && 'rotate-180')}
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                    aria-hidden
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </>
+              )}
+            </span>
           </div>
         </div>
       </div>
@@ -414,16 +458,18 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
   );
 }
 
-/** 豆瓣推荐卡片（无来源徽章，点击直接搜索） */
+/** 豆瓣推荐卡片（无来源徽章，点击直接搜索，支持一键收藏追剧） */
 export function DoubanCard({ item, onClick }: { item: { title: string; cover: string; rating?: string }; onClick: () => void }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const isSaved = useWatchlistStore((s) => s.items.some((i) => i.title === item.title));
+  const toggleWatchlist = useWatchlistStore((s) => s.toggle);
   const [imgFailed, setImgFailed] = useState(false);
   useEffect(() => setImgFailed(false), [item.cover]);
 
   return (
     <div
-      className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      className="group card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -452,6 +498,25 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
             </svg>
           </div>
         )}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleWatchlist({ title: item.title, cover: item.cover, rating: item.rating });
+          }}
+          aria-label={isSaved ? '移出追剧收藏' : '加入追剧收藏'}
+          title={isSaved ? '已收藏，点击取消' : '加入追剧收藏'}
+          className={cn(
+            'absolute top-1.5 left-1.5 p-1 rounded-lg bg-black/55 backdrop-blur-sm transition-all',
+            isSaved
+              ? 'text-amber-400 opacity-100'
+              : 'text-white/85 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:text-amber-300'
+          )}
+        >
+          <svg className="w-3.5 h-3.5" fill={isSaved ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
+          </svg>
+        </button>
         {item.rating && (
           <span className={cn('absolute top-1.5 right-1.5 tag bg-black/70 text-rating font-medium')}>
             ★ {item.rating}

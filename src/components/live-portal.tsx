@@ -1,6 +1,7 @@
 'use client';
 
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { SmartImage } from './smart-image';
 import { Dropdown } from './dropdown';
@@ -104,13 +105,34 @@ export function LivePortal({
     };
   }, [classified, favorites.length, recent.length]);
 
-  const [tab, setTab] = useState<LiveTab>('domestic');
-  const [subCategory, setSubCategory] = useState<string>('全部');
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const validTabs: LiveTab[] = ['domestic', 'hmt', 'international', 'sports', 'fav', 'recent', 'all'];
+  const urlRegion = searchParams.get('region') as LiveTab | null;
+  const initialTab: LiveTab = urlRegion && validTabs.includes(urlRegion) ? urlRegion : 'domestic';
+  const initialSub = searchParams.get('sub') || '全部';
+
+  const [tab, setTab] = useState<LiveTab>(initialTab);
+  const [subCategory, setSubCategory] = useState<string>(initialSub);
   const [rawKeyword, setRawKeyword] = useState('');
   const [keyword, setKeyword] = useState('');
   const [sortMode, setSortMode] = useState<LiveSortMode>('default');
   const [aliveFilter, setAliveFilter] = useState<AliveFilter>('off');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  // 将大区与二级分类同步到 URL（刷新不丢状态，且保留正在播放的 url 参数）
+  const syncUrlParams = useCallback(
+    (nextTab: LiveTab, nextSub: string) => {
+      const sp = new URLSearchParams(window.location.search);
+      if (nextTab === 'domestic') sp.delete('region');
+      else sp.set('region', nextTab);
+      if (nextSub === '全部') sp.delete('sub');
+      else sp.set('sub', nextSub);
+      const qs = sp.toString();
+      router.replace(qs ? `/live?${qs}` : '/live', { scroll: false });
+    },
+    [router]
+  );
 
   // 若国内频道为空而全部不为空，自动切到全部避免空屏
   useEffect(() => {
@@ -125,11 +147,17 @@ export function LivePortal({
     return () => clearTimeout(t);
   }, [rawKeyword]);
 
-  // 切大区时重置二级分类与分页
+  // 切大区时重置二级分类与分页并同步 URL
   const switchTab = (next: LiveTab) => {
     setTab(next);
     setSubCategory('全部');
     setVisibleCount(PAGE_SIZE);
+    syncUrlParams(next, '全部');
+  };
+
+  const pickSubCategory = (nextSub: string) => {
+    setSubCategory(nextSub);
+    syncUrlParams(tab, nextSub);
   };
 
   // 当前大区下的原始频道集
@@ -336,7 +364,7 @@ export function LivePortal({
               <>
                 <button
                   type="button"
-                  onClick={() => setSubCategory('全部')}
+                  onClick={() => pickSubCategory('全部')}
                   className={cn(
                     'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
                     subCategory === '全部'
@@ -350,7 +378,7 @@ export function LivePortal({
                   <button
                     key={sc.name}
                     type="button"
-                    onClick={() => setSubCategory(sc.name)}
+                    onClick={() => pickSubCategory(sc.name)}
                     className={cn(
                       'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
                       subCategory === sc.name
@@ -629,7 +657,7 @@ const LiveChannelCard = memo(function LiveChannelCard({
             'absolute top-2.5 right-2.5 p-1 rounded-lg transition-colors',
             isFav
               ? 'text-amber-400 hover:bg-amber-400/15'
-              : 'text-faint/60 opacity-0 group-hover:opacity-100 hover:text-amber-400 hover:bg-hover'
+              : 'text-faint/70 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:text-amber-400 hover:bg-hover'
           )}
         >
           <svg className="w-4 h-4" fill={isFav ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">

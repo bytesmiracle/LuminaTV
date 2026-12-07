@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { PortalHome } from '@/components/portal-home';
+import { BRAND } from '@/lib/brand';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
 import {
@@ -370,7 +371,7 @@ function HomeContent() {
             isPortalHome ? 'sm:hidden px-4 pt-3 pb-1' : 'mb-6'
           )}
         >
-          <h1 className="sr-only">LibreTV 聚合影视</h1>
+          <h1 className="sr-only">{BRAND.fullTitle} 聚合影视</h1>
           {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
           <div ref={searchHistory.containerRef} className="relative w-full max-w-2xl">
             <form

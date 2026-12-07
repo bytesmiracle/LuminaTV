@@ -27,6 +27,7 @@ import { allLiveSources, useAppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { SmartImage } from '@/components/smart-image';
 import { Icon } from '@/components/icon';
+import { useBodyScrollLock, useFocusTrap } from '@/components/use-focus-trap';
 
 /**
  * 直播页：全宽「国内 / 港澳台 / 海外国际 / 体育」频道大厅 + 点击任意频道弹出沉浸式剧场播放器。
@@ -58,6 +59,8 @@ function LiveContent() {
 
   const [copied, setCopied] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [quickZapList, setQuickZapList] = useState<LiveChannelItem[]>([]);
+  const modalRef = useRef<HTMLDivElement>(null);
 
   const filteredRef = useRef<LiveChannelItem[]>([]);
   const currentChannelRef = useRef<LiveChannelItem | undefined>(undefined);
@@ -122,10 +125,15 @@ function LiveContent() {
     (c: LiveChannelItem) => {
       const cur = currentChannelRef.current;
       if (cur && cur.url !== c.url) lastChannelRef.current = cur;
-      const sp = new URLSearchParams({ url: c.url, name: c.name });
+      const sp = new URLSearchParams(window.location.search);
+      sp.set('url', c.url);
+      sp.set('name', c.name);
       if (c.group) sp.set('group', c.group);
+      else sp.delete('group');
       if (c.tvgId) sp.set('tvgId', c.tvgId);
+      else sp.delete('tvgId');
       if (c.epg) sp.set('epg', c.epg);
+      else sp.delete('epg');
       router.replace(`/live?${sp.toString()}`, { scroll: false });
       useAppStore.getState().addLiveRecent({
         url: c.url,
@@ -141,11 +149,19 @@ function LiveContent() {
   );
 
   const closePlayer = useCallback(() => {
-    router.replace('/live', { scroll: false });
+    const sp = new URLSearchParams(window.location.search);
+    sp.delete('url');
+    sp.delete('name');
+    sp.delete('group');
+    sp.delete('tvgId');
+    sp.delete('epg');
+    const qs = sp.toString();
+    router.replace(qs ? `/live?${qs}` : '/live', { scroll: false });
   }, [router]);
 
   const handleFilteredChange = useCallback((list: LiveChannelItem[]) => {
     filteredRef.current = list;
+    setQuickZapList(list);
   }, []);
 
   const switchChannelByOffset = useCallback(
@@ -171,7 +187,11 @@ function LiveContent() {
     selectChannel(prev);
   }, [selectChannel]);
 
-  // 弹窗打开时支持 ESC 关闭、↑↓ 换台、Backspace 切回上一台
+  // 弹窗焦点锁定 + 引用计数式 body 滚动锁（ESC 由 useFocusTrap 统一处理）
+  useBodyScrollLock(Boolean(currentUrl));
+  useFocusTrap(Boolean(currentUrl), modalRef, { onEscape: closePlayer });
+
+  // 弹窗打开时支持 ↑↓ 换台、Backspace 切回上一台
   useEffect(() => {
     if (!currentUrl) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -180,10 +200,7 @@ function LiveContent() {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
       }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closePlayer();
-      } else if (e.key === 'ArrowUp') {
+      if (e.key === 'ArrowUp') {
         e.preventDefault();
         goPrevChannel();
       } else if (e.key === 'ArrowDown') {
@@ -196,17 +213,16 @@ function LiveContent() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentUrl, closePlayer, goPrevChannel, goNextChannel, backToPrevChannel]);
+  }, [currentUrl, goPrevChannel, goNextChannel, backToPrevChannel]);
 
-  // 弹窗打开时锁定底层页面滚动
-  useEffect(() => {
-    if (!currentUrl) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [currentUrl]);
+  // 弹窗内相邻频道速切条（取当前频道前后最多 12 个同分类频道）
+  const adjacentChannels = useMemo(() => {
+    if (!currentUrl || quickZapList.length <= 1) return [];
+    const idx = quickZapList.findIndex((c) => c.url === currentUrl);
+    if (idx === -1) return quickZapList.slice(0, 12);
+    const start = Math.max(0, Math.min(idx - 4, quickZapList.length - 12));
+    return quickZapList.slice(start, start + 12);
+  }, [currentUrl, quickZapList]);
 
   if (!verified) {
     return (
@@ -262,7 +278,10 @@ function LiveContent() {
             if (e.target === e.currentTarget) closePlayer();
           }}
         >
-          <div className="w-full max-w-5xl max-h-[94vh] flex flex-col rounded-2xl border border-line/80 bg-surface shadow-2xl overflow-hidden">
+          <div
+            ref={modalRef}
+            className="w-full max-w-5xl max-h-[94vh] flex flex-col rounded-2xl border border-line/80 bg-surface shadow-2xl overflow-hidden overscroll-contain"
+          >
             {/* 弹窗顶部控制栏 */}
             <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-line bg-surface-raised">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -374,6 +393,30 @@ function LiveContent() {
                   volumeBoost={volumeBoost}
                 />
               </div>
+
+              {adjacentChannels.length > 0 && (
+                <div className="px-3 sm:px-4 py-2.5 border-t border-line bg-surface-raised/80 flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
+                  <span className="text-[11px] text-faint shrink-0 mr-1">快速换台：</span>
+                  {adjacentChannels.map((ch) => {
+                    const isCur = ch.url === currentChannel.url;
+                    return (
+                      <button
+                        key={ch.url}
+                        type="button"
+                        onClick={() => selectChannel(ch)}
+                        className={cn(
+                          'shrink-0 px-2.5 py-1 rounded-lg text-xs transition-colors',
+                          isCur
+                            ? 'bg-accent text-on-accent font-semibold'
+                            : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                        )}
+                      >
+                        {ch.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {currentChannel.epg && (
                 <div className="p-3 sm:p-4 border-t border-line bg-surface">

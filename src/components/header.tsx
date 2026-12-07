@@ -1,17 +1,30 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { ThemeToggle } from './theme';
 import { SourceManagerDrawer } from './source-manager';
 import { HistoryPanel } from './history-panel';
+import { WatchlistPanel } from './watchlist-panel';
 import { requestShowDownloadManager } from './download-manager';
 import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { BrandLogo } from './brand';
 import { BRAND } from '@/lib/brand';
+import { useWatchlistStore } from '@/lib/watchlist';
 import { cn } from '@/lib/utils';
+
+/** 独立子组件读取 URL tab 参数，避免静态页（如 /about）缺少 Suspense 边界 */
+function DiscoverNavLink({ pathname }: { pathname: string }) {
+  const sp = useSearchParams();
+  const isDiscover = pathname === '/watch' || (pathname === '/' && sp.get('tab') === 'discover');
+  return (
+    <HeaderLink href="/?tab=discover" active={isDiscover}>
+      点播
+    </HeaderLink>
+  );
+}
 
 /** 顶部导航：Logo、搜索框（首页外）、历史、设置 */
 export function Header({ showSearch = false }: { showSearch?: boolean }) {
@@ -19,11 +32,37 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const pathname = usePathname();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [watchlistOpen, setWatchlistOpen] = useState(false);
+  const watchlistCount = useWatchlistStore((s) => s.items.length);
   /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const headerSearchRef = useRef<HTMLInputElement>(null);
   // 与首页搜索框共用同一套「最近搜索」下拉逻辑
   const searchHistory = useSearchHistory(query);
+
+  // 全局快捷搜索：按 / 或 Ctrl+K / Cmd+K 快速聚焦搜索框
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const isCmdK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k';
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      const isSlash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inEditable;
+      if (!isCmdK && !isSlash) return;
+      const inputEl =
+        headerSearchRef.current ||
+        document.querySelector<HTMLInputElement>('input[aria-label="搜索影片"], input[aria-label="搜索直播频道"]');
+      if (!inputEl) return;
+      e.preventDefault();
+      inputEl.focus();
+      inputEl.select();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const closeMenu = () => setMenuOpen(false);
 
@@ -60,14 +99,15 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             >
               <div ref={searchHistory.containerRef} className="relative">
                 <input
+                  ref={headerSearchRef}
                   className={cn(
-                    'input w-full h-9',
+                    'input w-full h-9 pr-10',
                     // 展开时：上圆角与外框沿用聚焦样式，底边改为内部分隔线，与下拉拼成同一面板
                     searchHistory.visible &&
                       'rounded-b-none border-accent border-b-line bg-surface-raised focus-visible:ring-0'
                   )}
                   aria-label="搜索影片"
-                  placeholder="搜索影片..."
+                  placeholder="搜索影片…（按 / 快捷搜索）"
                   value={query}
                   maxLength={100}
                   onChange={(e) => {
@@ -86,6 +126,14 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                       : undefined
                   }
                 />
+                <button
+                  type="submit"
+                  aria-label="搜索"
+                  title="搜索"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-muted hover:text-accent hover:bg-hover transition-colors"
+                >
+                  <Icon name="search" className="w-4 h-4" />
+                </button>
                 {searchHistory.visible && (
                   <SearchHistoryDropdown
                     id="header-search-history"
@@ -105,9 +153,15 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           {/* 桌面 / 平板：完整导航（Logo 回精选门户首页，点播进多维筛选片库） */}
           <nav className="hidden sm:flex items-center gap-1 ml-auto">
-            <HeaderLink href="/?tab=discover" active={pathname === '/watch'}>
-              点播
-            </HeaderLink>
+            <Suspense
+              fallback={
+                <HeaderLink href="/?tab=discover" active={pathname === '/watch'}>
+                  点播
+                </HeaderLink>
+              }
+            >
+              <DiscoverNavLink pathname={pathname} />
+            </Suspense>
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
@@ -115,6 +169,18 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               关于
             </HeaderLink>
             <ThemeToggle />
+            <IconButton label="追剧收藏" onClick={() => setWatchlistOpen(true)}>
+              <span className="relative inline-flex">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
+                </svg>
+                {watchlistCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-accent text-on-accent text-[10px] font-bold flex items-center justify-center tabular-nums">
+                    {watchlistCount > 99 ? '99+' : watchlistCount}
+                  </span>
+                )}
+              </span>
+            </IconButton>
             <IconButton label="观看历史" onClick={() => setHistoryOpen(true)}>
               <Icon name="clock" />
             </IconButton>
@@ -166,6 +232,15 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                 关于
               </MenuRow>
               <MenuAction
+                icon="bolt"
+                onClick={() => {
+                  closeMenu();
+                  setWatchlistOpen(true);
+                }}
+              >
+                追剧收藏{watchlistCount > 0 ? ` (${watchlistCount})` : ''}
+              </MenuAction>
+              <MenuAction
                 icon="clock"
                 onClick={() => {
                   closeMenu();
@@ -194,6 +269,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
       <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <WatchlistPanel open={watchlistOpen} onClose={() => setWatchlistOpen(false)} />
     </>
   );
 }

@@ -487,7 +487,7 @@ function LatestSourcesView({
               mode === 'commentary' && item.sourceKey && item.vodId ? (
                 <Link
                   key={item.id}
-                  href={`/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&ep=0&t=${encodeURIComponent(item.title)}`}
+                  href={`/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&index=0&title=${encodeURIComponent(item.title)}`}
                   className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                 >
                   <div className="relative aspect-[2/3] bg-chip">
