@@ -7,7 +7,13 @@ import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
-import { useAppStore, resolveSource, isInDisabledSubscription, isSourceDisabled } from '@/lib/store';
+import {
+  useAppStore,
+  resolveSource,
+  isInDisabledSubscription,
+  isSourceDisabled,
+  isAdultSourceConfig,
+} from '@/lib/store';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
@@ -17,6 +23,8 @@ import { qualityKey } from '@/lib/quality';
 import type { QualityEntry } from '@/lib/types';
 
 type SearchQualityFilter = 'all' | '4k' | '1080p' | '720p' | 'no-cam';
+type SearchAdultFilter = 'include' | 'exclude' | 'only';
+type SearchSortMode = 'relevance' | 'sources' | 'year';
 
 const SEARCH_QUALITY_OPTIONS: Array<{ value: SearchQualityFilter; label: string }> = [
   { value: 'all', label: '全部画质' },
@@ -25,6 +33,28 @@ const SEARCH_QUALITY_OPTIONS: Array<{ value: SearchQualityFilter; label: string 
   { value: '720p', label: '720P+' },
   { value: 'no-cam', label: '排除枪版' },
 ];
+
+const SEARCH_ADULT_OPTIONS: Array<{ value: SearchAdultFilter; label: string }> = [
+  { value: 'include', label: '包含' },
+  { value: 'exclude', label: '不看' },
+  { value: 'only', label: '只看成人源' },
+];
+
+const SEARCH_SORT_OPTIONS: Array<{ value: SearchSortMode; label: string }> = [
+  { value: 'relevance', label: '相关度' },
+  { value: 'sources', label: '来源最多' },
+  { value: 'year', label: '年份最新' },
+];
+
+function isAdultItem(item: SearchResultItem): boolean {
+  return isAdultSourceConfig({ isAdult: item.isAdult, name: item.sourceName });
+}
+
+function parseValidYear(raw?: string): number {
+  if (!raw) return 0;
+  const m = raw.match(/\b(19\d{2}|20\d{2})\b/);
+  return m ? Number(m[1]) : 0;
+}
 
 const SEARCH_CAM_RE = /(?:^|[^a-z])(tc|ts|cam|hdtc|hdts)(?:$|[^a-z])|枪版|抢先|尝鲜/i;
 
@@ -79,10 +109,16 @@ function HomeContent() {
   const envSources = useAppStore((s) => s.envSources);
   const selectedKeys = useAppStore((s) => s.selectedKeys);
   const yellowFilter = useAppStore((s) => s.yellowFilter);
+  const adultSourcesEnabled = useAppStore((s) => s.adultSourcesEnabled);
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
   const qualityMap = useAppStore((s) => s.qualityMap);
+  const [typeFilter, setTypeFilter] = useState<string>('all');
+  const [yearFilter, setYearFilter] = useState<string>('all');
+  const [areaFilter, setAreaFilter] = useState<string>('all');
   const [qualityFilter, setQualityFilter] = useState<SearchQualityFilter>('all');
+  const [adultFilter, setAdultFilter] = useState<SearchAdultFilter>('include');
+  const [sortMode, setSortMode] = useState<SearchSortMode>('relevance');
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
@@ -116,8 +152,10 @@ function HomeContent() {
         return true;
       })
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
-      .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
-  }, [customAPIs, envSources, selectedKeys, subscriptions]);
+      .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key))
+      // 设置关闭成人源时，排除所有成人源参与搜索
+      .filter((s) => adultSourcesEnabled || !isAdultSourceConfig(s));
+  }, [customAPIs, envSources, selectedKeys, subscriptions, adultSourcesEnabled]);
   // 源地址 / 订阅启停 / 勾选集合变化时缓存必须失效；健康度变化不进 key。
   const querySourceSignature = useMemo(
     () => querySources.map((s) => `${s.key}:${s.url}`).join('|'),
@@ -217,13 +255,93 @@ function HomeContent() {
       .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
-  const filteredGroups = useMemo(
-    () => groups.filter((g) => groupMatchesQuality(g.items, qualityMap, qualityFilter)),
-    [groups, qualityMap, qualityFilter]
-  );
 
-  // 搜索词变化时重置画质筛选
-  useEffect(() => setQualityFilter('all'), [urlQuery]);
+  // 动态提取本次搜索结果中的类型、年份、地区选项
+  const { availableTypes, availableYears, availableAreas } = useMemo(() => {
+    const typeCounts = new Map<string, number>();
+    const yearCounts = new Map<string, number>();
+    const areaCounts = new Map<string, number>();
+    for (const g of groups) {
+      if (g.typeName) typeCounts.set(g.typeName, (typeCounts.get(g.typeName) ?? 0) + 1);
+      const y = parseValidYear(g.year);
+      if (y) yearCounts.set(String(y), (yearCounts.get(String(y)) ?? 0) + 1);
+      const areas = new Set(
+        g.items
+          .map((i) => i.area?.trim())
+          .filter((a): a is string => Boolean(a && a !== '0'))
+      );
+      for (const a of areas) areaCounts.set(a, (areaCounts.get(a) ?? 0) + 1);
+    }
+    return {
+      availableTypes: [...typeCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 18)
+        .map(([name, count]) => ({ name, count })),
+      availableYears: [...yearCounts.entries()]
+        .sort((a, b) => Number(b[0]) - Number(a[0]))
+        .slice(0, 16)
+        .map(([year, count]) => ({ year, count })),
+      availableAreas: [...areaCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 14)
+        .map(([area, count]) => ({ area, count })),
+    };
+  }, [groups]);
+
+  // 关闭成人源开关时重置成人源子筛选
+  useEffect(() => {
+    if (!adultSourcesEnabled) setAdultFilter('include');
+  }, [adultSourcesEnabled]);
+
+  const filteredGroups = useMemo(() => {
+    const out = groups.filter((g) => {
+      if (typeFilter !== 'all' && g.typeName !== typeFilter) return false;
+      if (yearFilter !== 'all' && String(parseValidYear(g.year)) !== yearFilter) return false;
+      if (areaFilter !== 'all' && !g.items.some((i) => i.area?.trim() === areaFilter)) return false;
+      if (!groupMatchesQuality(g.items, qualityMap, qualityFilter)) return false;
+      if (adultSourcesEnabled) {
+        const hasAdult = g.items.some(isAdultItem);
+        const allAdult = g.items.every(isAdultItem);
+        if (adultFilter === 'exclude' && allAdult) return false;
+        if (adultFilter === 'only' && !hasAdult) return false;
+      }
+      return true;
+    });
+    if (sortMode === 'sources') {
+      return [...out].sort((a, b) => b.items.length - a.items.length);
+    }
+    if (sortMode === 'year') {
+      return [...out].sort((a, b) => parseValidYear(b.year) - parseValidYear(a.year));
+    }
+    return out;
+  }, [groups, typeFilter, yearFilter, areaFilter, qualityMap, qualityFilter, adultSourcesEnabled, adultFilter, sortMode]);
+
+  const hasSecondaryFilters =
+    typeFilter !== 'all' ||
+    yearFilter !== 'all' ||
+    areaFilter !== 'all' ||
+    qualityFilter !== 'all' ||
+    (adultSourcesEnabled && adultFilter !== 'include') ||
+    sortMode !== 'relevance';
+
+  const resetSecondaryFilters = () => {
+    setTypeFilter('all');
+    setYearFilter('all');
+    setAreaFilter('all');
+    setQualityFilter('all');
+    setAdultFilter('include');
+    setSortMode('relevance');
+  };
+
+  // 搜索词变化时重置所有二次筛选
+  useEffect(() => {
+    setTypeFilter('all');
+    setYearFilter('all');
+    setAreaFilter('all');
+    setQualityFilter('all');
+    setAdultFilter('include');
+    setSortMode('relevance');
+  }, [urlQuery]);
 
   // 分批渲染：新一次搜索或筛选变化时重置回首批
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
@@ -397,35 +515,204 @@ function HomeContent() {
               <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
             ) : list.length > 0 ? (
               <>
-                <div className="flex flex-wrap items-center gap-1.5 mb-3 text-xs">
-                  <span className="text-faint shrink-0">画质：</span>
-                  {SEARCH_QUALITY_OPTIONS.map((opt) => {
-                    const count =
-                      opt.value === 'all'
-                        ? groups.length
-                        : groups.filter((g) => groupMatchesQuality(g.items, qualityMap, opt.value)).length;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setQualityFilter(opt.value)}
-                        className={cn(
-                          'px-2.5 py-1 rounded-md transition-colors',
-                          qualityFilter === opt.value
-                            ? 'bg-accent text-on-accent font-medium'
-                            : 'bg-chip text-muted hover:text-content hover:bg-hover'
-                        )}
-                      >
-                        {opt.label} ({count})
-                      </button>
-                    );
-                  })}
+                {/* 二次多维过滤面板（与首页多维筛选同款风格） */}
+                <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-3 mb-4 space-y-2.5 text-xs">
+                  {availableTypes.length > 1 && (
+                    <div className="flex items-start gap-2">
+                      <span className="text-faint shrink-0 pt-1 w-11">类型:</span>
+                      <div className="flex flex-wrap items-center gap-1 flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setTypeFilter('all')}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md transition-colors',
+                            typeFilter === 'all'
+                              ? 'bg-accent text-on-accent font-medium'
+                              : 'text-muted hover:text-content hover:bg-hover'
+                          )}
+                        >
+                          全部
+                        </button>
+                        {availableTypes.map((t) => (
+                          <button
+                            key={t.name}
+                            type="button"
+                            onClick={() => setTypeFilter(t.name)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md transition-colors',
+                              typeFilter === t.name
+                                ? 'bg-accent text-on-accent font-medium'
+                                : 'text-muted hover:text-content hover:bg-hover'
+                            )}
+                          >
+                            {t.name} ({t.count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {availableYears.length > 1 && (
+                    <div className="flex items-start gap-2 border-t border-line/60 pt-2">
+                      <span className="text-faint shrink-0 pt-1 w-11">年代:</span>
+                      <div className="flex flex-wrap items-center gap-1 flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setYearFilter('all')}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md transition-colors',
+                            yearFilter === 'all'
+                              ? 'bg-accent text-on-accent font-medium'
+                              : 'text-muted hover:text-content hover:bg-hover'
+                          )}
+                        >
+                          全部
+                        </button>
+                        {availableYears.map((y) => (
+                          <button
+                            key={y.year}
+                            type="button"
+                            onClick={() => setYearFilter(y.year)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md transition-colors',
+                              yearFilter === y.year
+                                ? 'bg-accent text-on-accent font-medium'
+                                : 'text-muted hover:text-content hover:bg-hover'
+                            )}
+                          >
+                            {y.year} ({y.count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {availableAreas.length > 1 && (
+                    <div className="flex items-start gap-2 border-t border-line/60 pt-2">
+                      <span className="text-faint shrink-0 pt-1 w-11">地区:</span>
+                      <div className="flex flex-wrap items-center gap-1 flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setAreaFilter('all')}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md transition-colors',
+                            areaFilter === 'all'
+                              ? 'bg-accent text-on-accent font-medium'
+                              : 'text-muted hover:text-content hover:bg-hover'
+                          )}
+                        >
+                          全部
+                        </button>
+                        {availableAreas.map((a) => (
+                          <button
+                            key={a.area}
+                            type="button"
+                            onClick={() => setAreaFilter(a.area)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md transition-colors',
+                              areaFilter === a.area
+                                ? 'bg-accent text-on-accent font-medium'
+                                : 'text-muted hover:text-content hover:bg-hover'
+                            )}
+                          >
+                            {a.area} ({a.count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-faint shrink-0 w-11">画质:</span>
+                      {SEARCH_QUALITY_OPTIONS.map((opt) => {
+                        const count =
+                          opt.value === 'all'
+                            ? groups.length
+                            : groups.filter((g) => groupMatchesQuality(g.items, qualityMap, opt.value)).length;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setQualityFilter(opt.value)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md transition-colors',
+                              qualityFilter === opt.value
+                                ? 'bg-accent text-on-accent font-medium'
+                                : 'text-muted hover:text-content hover:bg-hover'
+                            )}
+                          >
+                            {opt.label} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-faint shrink-0 mr-1">排序:</span>
+                      {SEARCH_SORT_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setSortMode(opt.value)}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md transition-colors',
+                            sortMode === opt.value
+                              ? 'bg-accent text-on-accent font-medium'
+                              : 'text-muted hover:text-content hover:bg-hover'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                      {hasSecondaryFilters && (
+                        <button
+                          type="button"
+                          onClick={resetSecondaryFilters}
+                          className="ml-1 px-2 py-1 text-muted hover:text-accent transition-colors"
+                        >
+                          重置
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 成人源过滤行：仅在设置开启「成人源」时显示，关闭时完全隐去 */}
+                  {adultSourcesEnabled && (
+                    <div className="flex flex-wrap items-center gap-1 border-t border-line/60 pt-2">
+                      <span className="text-faint shrink-0 w-11">成人源:</span>
+                      {SEARCH_ADULT_OPTIONS.map((opt) => {
+                        const count =
+                          opt.value === 'include'
+                            ? groups.length
+                            : opt.value === 'exclude'
+                              ? groups.filter((g) => !g.items.every(isAdultItem)).length
+                              : groups.filter((g) => g.items.some(isAdultItem)).length;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setAdultFilter(opt.value)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md transition-colors',
+                              adultFilter === opt.value
+                                ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30 font-medium'
+                                : 'text-muted hover:text-content hover:bg-hover'
+                            )}
+                          >
+                            {opt.label} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
+
                 {visibleGroups.length === 0 ? (
                   <EmptyState
                     icon="search"
-                    title="当前画质条件下暂无匹配影片"
-                    description="可切换为「全部画质」或等待卡片画质探测完成"
+                    title="当前筛选条件下暂无匹配影片"
+                    description="可点击右上角「重置」放宽筛选条件"
                     className="!py-12"
                   />
                 ) : (

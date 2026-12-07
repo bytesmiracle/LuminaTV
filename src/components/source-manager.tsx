@@ -755,6 +755,12 @@ function HomePanel() {
       <SectionTitle title="首页与内容过滤" />
       <div className="space-y-3">
         <ToggleRow
+          label="开启成人源"
+          description="关闭后成人源不参与搜索，且搜索筛选栏隐藏成人源过滤项"
+          checked={store.adultSourcesEnabled}
+          onChange={(v) => store.updateSettings({ adultSourcesEnabled: v })}
+        />
+        <ToggleRow
           label="成人内容过滤"
           description="过滤“伦理片”等分类的结果"
           checked={store.yellowFilter}

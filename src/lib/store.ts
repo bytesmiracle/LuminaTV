@@ -18,6 +18,8 @@ export interface AppSettings {
   customAPIs: SourceConfig[];
   selectedKeys: string[];
   yellowFilter: boolean;
+  /** 是否开启成人源（关闭后成人源不参与搜索，且搜索筛选栏隐藏成人源过滤项） */
+  adultSourcesEnabled: boolean;
   adFilter: boolean;
   doubanEnabled: boolean;
   /** 首页推荐数据源：豆瓣热门 / Bangumi 每日放送（免 key）/ 影视热榜（60s API） */
@@ -312,6 +314,11 @@ interface AppState extends AppSettings {
   updateSettings: (patch: Partial<Omit<AppSettings, 'customAPIs' | 'selectedKeys'>>) => void;
 }
 
+/** 识别是否为成人源：isAdult 标记或名称以「成人」开头 */
+export function isAdultSourceConfig(src: { isAdult?: boolean; name?: string }): boolean {
+  return Boolean(src.isAdult || /^成人/.test((src.name || '').trim()));
+}
+
 /** 全部可用直播源（预置 + 用户订阅）合并视图 */
 export function allLiveSources(state: Pick<AppState, 'liveEnvSources' | 'liveSubscriptions'>): LiveSourceConfig[] {
   return [...state.liveEnvSources, ...state.liveSubscriptions.map((s) => ({ key: `sub_${s.url}`, name: s.name || s.url, url: s.url, epg: s.epg }))];
@@ -350,6 +357,7 @@ export const useAppStore = create<AppState>()(
       envSubsSeen: [],
       selectedKeys: [],
       yellowFilter: true,
+      adultSourcesEnabled: true,
       adFilter: true,
       doubanEnabled: true,
       recommendSource: 'hot-list',
@@ -960,6 +968,7 @@ export const useAppStore = create<AppState>()(
         qualityMap: s.qualityMap,
         envSubsSeen: s.envSubsSeen,
         yellowFilter: s.yellowFilter,
+        adultSourcesEnabled: s.adultSourcesEnabled,
         adFilter: s.adFilter,
         doubanEnabled: s.doubanEnabled,
         recommendSource: s.recommendSource,
