@@ -12,11 +12,9 @@ export const metadata: Metadata = {
   description: BRAND.description,
   manifest: '/manifest.webmanifest',
   icons: {
-    icon: [
-      { url: '/icons/brand-logo.svg', type: 'image/svg+xml' },
-      { url: '/favicon.ico', sizes: '48x48' },
-    ],
-    apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+    icon: [{ url: '/icons/brand-logo.svg?v=2', type: 'image/svg+xml' }],
+    shortcut: [{ url: '/icons/brand-logo.svg?v=2', type: 'image/svg+xml' }],
+    apple: [{ url: '/icons/brand-logo.svg?v=2', type: 'image/svg+xml' }],
   },
 };
 
