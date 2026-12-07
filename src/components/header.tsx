@@ -45,7 +45,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   return (
     <>
       <header className="sticky top-0 z-40 bg-surface/85 backdrop-blur-md border-b border-line/80">
-        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center gap-2 sm:gap-3">
+        <div className="w-full px-4 sm:px-6 lg:px-8 h-14 flex items-center gap-3 sm:gap-5">
           <Link href="/" aria-label={`${BRAND.fullTitle} 首页`} className="flex items-center shrink-0">
             <BrandLogo />
           </Link>

@@ -355,23 +355,21 @@ function HomeContent() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <Header />
+      <Header showSearch={isPortalHome} />
 
-      <main className={cn('relative flex-1 w-full mx-auto px-4 py-5', isPortalHome ? 'max-w-7xl' : 'max-w-6xl')}>
-        {/* 首屏氛围渐变 */}
-        {!urlQuery && (
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-x-0 top-0 h-[420px] -z-10"
-            style={{
-              background:
-                'radial-gradient(60% 60% at 50% 0%, rgba(35,173,229,0.10) 0%, rgba(35,173,229,0.03) 45%, transparent 75%)',
-            }}
-          />
+      <main
+        className={cn(
+          'relative flex-1 w-full',
+          isPortalHome ? 'max-w-none px-0 py-0' : 'max-w-6xl mx-auto px-4 py-5'
         )}
-
-        {/* 搜索区（门户首页保持紧凑居中，把首屏视觉重心留给大焦点轮播 Banner） */}
-        <section className={cn('flex flex-col items-center', isPortalHome ? 'mb-5' : 'mb-6')}>
+      >
+        {/* 搜索区：桌面端门户首页由顶栏承载搜索（优酷风首屏直出大剧场），手机端与片库/搜索页保留主搜索框 */}
+        <section
+          className={cn(
+            'flex flex-col items-center',
+            isPortalHome ? 'sm:hidden px-4 pt-3 pb-1' : 'mb-6'
+          )}
+        >
           <h1 className="sr-only">LibreTV 聚合影视</h1>
           {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
           <div ref={searchHistory.containerRef} className="relative w-full max-w-2xl">

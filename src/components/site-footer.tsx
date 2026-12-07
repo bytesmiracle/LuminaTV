@@ -92,7 +92,7 @@ export function SiteFooter() {
   const upstreamUpdate = useUpstreamUpdate(version);
   return (
     <footer className="border-t border-line/80 bg-surface/40 py-5">
-      <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-faint">
+      <div className="w-full px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-faint">
         <span className="font-medium text-muted">
           {BRAND.fullTitle}
         </span>
