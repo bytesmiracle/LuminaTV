@@ -1,0 +1,134 @@
+/*
+ * 光影 · LuminaTV 独立视觉皮肤层（明暗双主题）
+ *
+ * 架构说明（面向未来上游升级扩展性）：
+ * - 本文件在 layout.tsx 中紧随 globals.css 之后引入，完全不修改上游 globals.css 与 tailwind.config.ts。
+ * - 通过覆盖语义化 CSS 变量与组件视觉样式，一键重塑全站明暗主题与质感；
+ *   日后 `git merge main` 同步 LibreTV 上游时，本文件零冲突。
+ */
+
+/* ==================== 浅色主题：晨光画报（Warm Paper Studio） ==================== */
+:root {
+  --c-page: 248 246 242;           /* #f8f6f2 暖象牙纸白 */
+  --c-surface: 255 255 255;        /* #ffffff 净白浮层 */
+  --c-surface-raised: 255 255 255;
+  --c-card: 255 255 255;
+  --c-chip: 241 237 230;           /* #f1ede6 暖亚麻底 */
+  --c-hover: 233 227 217;          /* #e9e3d9 柔和悬停 */
+  --c-line: 229 223 213;           /* #e5dfd5 暖沙细线 */
+  --c-content: 28 25 23;           /* #1c1917 暖炭黑主字 */
+  --c-muted: 87 83 78;             /* #57534e 次级文本 */
+  --c-faint: 120 113 108;          /* #78716c 辅助文本（满足白底 AA 对比度） */
+  --c-accent: 217 93 30;           /* #d95d1e 电影赤陶琥珀主色 */
+  --c-accent-hover: 191 76 20;     /* #bf4c14 深赤陶悬停 */
+  --c-on-accent: 255 255 255;      /* 主色实心底上的纯白文字 */
+  --c-rating: 217 119 6;           /* #d97706 琥珀评分色 */
+  color-scheme: light;
+}
+
+/* ==================== 深色主题：暗夜影院（Obsidian Cinema） ==================== */
+.dark {
+  --c-page: 12 11 14;              /* #0c0b0e 深曜石黑 */
+  --c-surface: 21 19 25;           /* #151319 暗丝绒面板 */
+  --c-surface-raised: 26 24 31;    /* #1a181f 抬升面板 */
+  --c-card: 20 18 24;              /* #141218 影院深卡 */
+  --c-chip: 30 27 36;              /* #1e1b24 暖灰控件底 */
+  --c-hover: 41 37 49;             /* #292531 柔和提亮 */
+  --c-line: 45 41 54;              /* #2d2936 暖炭细边框 */
+  --c-content: 245 242 237;        /* #f5f2ed 暖白主字 */
+  --c-muted: 168 162 158;          /* #a8a29e 次级暖灰 */
+  --c-faint: 136 130 126;          /* #88827e 辅助暖灰（满足深底 AA 对比度） */
+  --c-accent: 245 158 11;          /* #f59e0b 鎏金琥珀主色 */
+  --c-accent-hover: 251 191 36;    /* #fbbf24 亮金悬停 */
+  --c-on-accent: 18 14 7;          /* 鎏金底上的深曜石字（超高对比度） */
+  --c-rating: 251 191 36;          /* #fbbf24 亮金评分色 */
+  color-scheme: dark;
+}
+
+/* ==================== 氛围背景与选区质感 ==================== */
+body {
+  background-color: rgb(var(--c-page));
+  background-image: radial-gradient(
+    ellipse 85% 42% at 50% -12%,
+    rgba(217, 93, 30, 0.08),
+    transparent 70%
+  );
+  background-attachment: fixed;
+}
+
+.dark body {
+  background:
+    radial-gradient(ellipse 85% 42% at 50% -12%, rgba(245, 158, 11, 0.11), transparent 66%),
+    radial-gradient(ellipse 50% 35% at 88% 8%, rgba(225, 29, 72, 0.06), transparent 65%),
+    linear-gradient(180deg, rgb(12 11 14), rgb(18 16 22)) fixed;
+}
+
+::selection {
+  background: rgb(var(--c-accent) / 0.24);
+  color: rgb(var(--c-content));
+}
+
+/* ==================== 品牌渐变字（替代旧版霓虹蓝粉） ==================== */
+.brand-gradient {
+  background: linear-gradient(135deg, #d95d1e 0%, #e11d48 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+.dark .brand-gradient {
+  background: linear-gradient(135deg, #fbbf24 0%, #fb7185 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+/* ==================== 组件质感升级（明暗双态统一） ==================== */
+.card {
+  border-radius: 0.875rem;
+  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    background-color 0.22s ease;
+}
+
+.dark .card {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+.card:hover {
+  box-shadow: 0 8px 24px -6px rgba(28, 25, 23, 0.1);
+}
+
+.dark .card:hover {
+  box-shadow:
+    0 10px 28px -8px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgb(var(--c-accent) / 0.16);
+}
+
+.btn {
+  border-radius: 0.625rem;
+  font-weight: 500;
+}
+
+.btn-primary {
+  box-shadow: 0 2px 10px -2px rgb(var(--c-accent) / 0.38);
+}
+
+.btn-primary:hover {
+  box-shadow: 0 4px 14px -2px rgb(var(--c-accent) / 0.5);
+}
+
+.input {
+  border-radius: 0.75rem;
+}
+
+/* 顶栏毛玻璃氛围强化 */
+header.sticky {
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}

@@ -9,6 +9,8 @@ import { HistoryPanel } from './history-panel';
 import { requestShowDownloadManager } from './download-manager';
 import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
+import { BrandLogo } from './brand';
+import { BRAND } from '@/lib/brand';
 import { cn } from '@/lib/utils';
 
 /** 顶部导航：Logo、搜索框（首页外）、历史、设置 */
@@ -42,11 +44,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-2 sm:gap-3">
-          <Link href="/" aria-label="LibreTV 首页" className="flex items-center shrink-0">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/icon-512.png" alt="LibreTV" className="w-7 h-7 rounded-lg" />
+      <header className="sticky top-0 z-40 bg-surface/85 backdrop-blur-md border-b border-line/80">
+        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center gap-2 sm:gap-3">
+          <Link href="/" aria-label={`${BRAND.fullTitle} 首页`} className="flex items-center shrink-0">
+            <BrandLogo />
           </Link>
 
           {showSearch && (

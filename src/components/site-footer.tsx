@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/components/auth';
+import { BRAND } from '@/lib/brand';
 
 /** 上游仓库最新 tag（即最新版本号），用于页脚的更新检测 */
 const UPSTREAM_TAGS_API = 'https://api.github.com/repos/LibreSpark/LibreTV/tags?per_page=1';
@@ -85,25 +86,31 @@ function UpdateTip({ update }: { update: UpstreamUpdate | null }) {
   );
 }
 
-/** 全站统一页脚：仓库链接 + 版本号（悬停显示上游更新检测结果） */
+/** 全站统一页脚：定制品牌 + 对上游 LibreTV 开源项目的致谢与版本更新检测 */
 export function SiteFooter() {
   const { version } = useAuth();
   const upstreamUpdate = useUpstreamUpdate(version);
   return (
-    <footer className="border-t border-line py-4">
-      <p className="text-center text-xs text-faint">
-        <a
-          href="https://github.com/LibreSpark/LibreTV"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="group relative inline-block cursor-help hover:text-accent"
-        >
-          LibreTV{version ? ` v${version}` : ''}
-          {version && <UpdateTip update={upstreamUpdate} />}
-        </a>
-        {' · '}
-        AGPL-3.0 License
-      </p>
+    <footer className="border-t border-line/80 bg-surface/40 py-5">
+      <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-faint">
+        <span className="font-medium text-muted">
+          {BRAND.fullTitle}
+        </span>
+        <p className="text-center sm:text-right">
+          致谢并基于开源项目{' '}
+          <a
+            href={BRAND.upstream.repoUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group relative inline-block cursor-help font-medium text-muted hover:text-accent transition-colors"
+          >
+            {BRAND.upstream.name}{version ? ` v${version}` : ''}
+            {version && <UpdateTip update={upstreamUpdate} />}
+          </a>
+          {' 定制 · '}
+          {BRAND.upstream.license}
+        </p>
+      </div>
     </footer>
   );
 }

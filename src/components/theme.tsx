@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { BRAND } from '@/lib/brand';
 
 /**
  * 主题上下文：light / dark / system，持久化到 localStorage，默认 dark。
@@ -34,7 +35,7 @@ function apply(choice: ThemeChoice): 'light' | 'dark' {
   const resolved = choice === 'system' ? (systemPrefersDark() ? 'dark' : 'light') : choice;
   document.documentElement.classList.toggle('dark', resolved === 'dark');
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = resolved === 'dark' ? '#0b101a' : '#f6f7f9';
+  if (meta) meta.content = resolved === 'dark' ? BRAND.themeColor.dark : BRAND.themeColor.light;
   return resolved;
 }
 
