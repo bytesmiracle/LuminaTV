@@ -224,6 +224,27 @@ export const api = {
     return request<DoubanResponse & { hasMore: boolean }>(`/api/douban?${sp.toString()}`, { signal });
   },
 
+  /** 各大视频平台（腾讯/爱奇艺/优酷/芒果TV/B站/Netflix）热播剧与热播电影 */
+  platformHot: (
+    params: {
+      platform: '腾讯视频' | '爱奇艺' | '优酷' | '芒果TV' | '哔哩哔哩' | 'Netflix';
+      kind: 'tv' | 'movie';
+      sort?: 'U' | 'R' | 'S';
+      start?: number;
+      count?: number;
+    },
+    signal?: AbortSignal
+  ) => {
+    const sp = new URLSearchParams({
+      platform: params.platform,
+      kind: params.kind,
+      sort: params.sort || 'U',
+      start: String(params.start ?? 0),
+      count: String(params.count ?? 24),
+    });
+    return request<DoubanResponse & { hasMore: boolean }>(`/api/platform-hot?${sp.toString()}`, { signal });
+  },
+
   /** 采集站最新入库 / 影视解说聚合（按资源站 vod_time 倒序，点开必有可播源） */
   latest: (
     sources: SourceConfig[],

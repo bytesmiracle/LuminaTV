@@ -26,6 +26,17 @@ interface PortalHomeProps {
   onOpenDiscover: (category?: string) => void;
 }
 
+type VideoPlatform = '腾讯视频' | '爱奇艺' | '优酷' | '芒果TV' | '哔哩哔哩' | 'Netflix';
+
+const VIDEO_PLATFORMS: Array<{ id: VideoPlatform; label: string }> = [
+  { id: '腾讯视频', label: '腾讯视频' },
+  { id: '爱奇艺', label: '爱奇艺' },
+  { id: '优酷', label: '优酷' },
+  { id: '芒果TV', label: '芒果TV' },
+  { id: '哔哩哔哩', label: 'B站' },
+  { id: 'Netflix', label: 'Netflix' },
+];
+
 const SIDEBAR_CHANNELS: Array<{
   label: string;
   category?: string;
@@ -34,6 +45,7 @@ const SIDEBAR_CHANNELS: Array<{
   badge?: string;
 }> = [
   { label: '精选首页', icon: 'home' },
+  { label: '平台热播', category: '__platform__', icon: 'bolt', badge: '热榜' },
   { label: '最新入库', category: '__latest__', icon: 'bolt', badge: 'NEW' },
   { label: '影视解说', category: '__commentary__', icon: 'clock', badge: '速看' },
   { label: '热播电影', category: '电影', icon: 'search' },
@@ -145,6 +157,16 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     queryFn: ({ signal }) => api.latest(activeSources, 1, yellowFilter, signal, 'commentary'),
     enabled: activeSources.length > 0,
     staleTime: 5 * 60_000,
+  });
+
+  const [activePlatform, setActivePlatform] = useState<VideoPlatform>('腾讯视频');
+  const [platformKind, setPlatformKind] = useState<'tv' | 'movie'>('tv');
+
+  const platformHotQuery = useQuery({
+    queryKey: ['portal-platform-hot', activePlatform, platformKind],
+    queryFn: ({ signal }) =>
+      api.platformHot({ platform: activePlatform, kind: platformKind, sort: 'U', start: 0, count: 16 }, signal),
+    staleTime: 10 * 60_000,
   });
 
   // 顶部轮播：混合热播电影前 4 + 热播剧集前 4（优酷风底部单行 8 张海报条，绝不换行）
@@ -303,6 +325,77 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             </div>
           </section>
         )}
+
+        {/* 3.5 各大视频平台热播榜（腾讯 / 爱奇艺 / 优酷 / 芒果TV / B站 / Netflix） */}
+        <section aria-label="各大视频平台热播榜">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-lg font-bold text-content shrink-0">平台热播</h2>
+              <div className="flex items-center gap-1 flex-wrap">
+                {VIDEO_PLATFORMS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setActivePlatform(p.id)}
+                    className={cn(
+                      'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                      activePlatform === p.id
+                        ? 'bg-accent text-on-accent shadow-sm'
+                        : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="inline-flex rounded-lg border border-line bg-chip p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPlatformKind('tv')}
+                  className={cn(
+                    'px-2.5 py-0.5 rounded-md transition-colors',
+                    platformKind === 'tv' ? 'bg-surface text-content font-semibold shadow-sm' : 'text-muted hover:text-content'
+                  )}
+                >
+                  热播剧
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlatformKind('movie')}
+                  className={cn(
+                    'px-2.5 py-0.5 rounded-md transition-colors',
+                    platformKind === 'movie' ? 'bg-surface text-content font-semibold shadow-sm' : 'text-muted hover:text-content'
+                  )}
+                >
+                  热播电影
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenDiscover('__platform__')}
+                className="text-xs text-muted hover:text-accent transition-colors inline-flex items-center gap-0.5"
+              >
+                更多 <span aria-hidden>›</span>
+              </button>
+            </div>
+          </div>
+
+          {platformHotQuery.isLoading ? (
+            <RailSkeleton count={8} />
+          ) : platformHotQuery.data?.items?.length ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
+              {platformHotQuery.data.items.slice(0, 16).map((item) => (
+                <DoubanCard key={`${activePlatform}-${platformKind}-${item.id}`} item={item} onClick={() => onPickTitle(item.title)} />
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-faint py-4">
+              {activePlatform} 暂无更多{platformKind === 'tv' ? '剧集' : '电影'}推荐，可切换其他平台或类型查看
+            </p>
+          )}
+        </section>
 
         {/* 4. 楼层：最新入库（来自活跃点播源） */}
         {activeSources.length > 0 && (

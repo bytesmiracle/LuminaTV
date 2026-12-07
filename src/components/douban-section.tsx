@@ -18,6 +18,7 @@ import { ErrorState } from './states';
 
 const LATEST_CATEGORY = '__latest__';
 const COMMENTARY_CATEGORY = '__commentary__';
+const PLATFORM_CATEGORY = '__platform__';
 
 const CATEGORIES = [
   { label: '电影', value: '电影' },
@@ -25,8 +26,20 @@ const CATEGORIES = [
   { label: '动漫', value: '动漫' },
   { label: '综艺', value: '综艺' },
   { label: '纪录片', value: '纪录片' },
+  { label: '平台热播', value: PLATFORM_CATEGORY },
   { label: '最新入库', value: LATEST_CATEGORY },
   { label: '影视解说', value: COMMENTARY_CATEGORY },
+];
+
+type PlatformId = '腾讯视频' | '爱奇艺' | '优酷' | '芒果TV' | '哔哩哔哩' | 'Netflix';
+
+const PLATFORM_OPTIONS: Array<{ id: PlatformId; label: string }> = [
+  { id: '腾讯视频', label: '腾讯视频' },
+  { id: '爱奇艺', label: '爱奇艺' },
+  { id: '优酷', label: '优酷' },
+  { id: '芒果TV', label: '芒果TV' },
+  { id: '哔哩哔哩', label: '哔哩哔哩' },
+  { id: 'Netflix', label: 'Netflix' },
 ];
 
 const LATEST_TYPE_FILTERS = [
@@ -146,7 +159,10 @@ function DoubanView({
       ),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length * 40 : undefined),
-    enabled: category !== LATEST_CATEGORY && category !== COMMENTARY_CATEGORY,
+    enabled:
+      category !== LATEST_CATEGORY &&
+      category !== COMMENTARY_CATEGORY &&
+      category !== PLATFORM_CATEGORY,
     staleTime: 5 * 60_000,
   });
 
@@ -202,7 +218,9 @@ function DoubanView({
         )}
       </div>
 
-      {category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY ? (
+      {category === PLATFORM_CATEGORY ? (
+        <PlatformHotView onPick={onPick} />
+      ) : category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY ? (
         <LatestSourcesView
           onPick={onPick}
           mode={category === COMMENTARY_CATEGORY ? 'commentary' : 'latest'}
@@ -333,6 +351,105 @@ function DoubanView({
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * 各大视频平台（腾讯视频 / 爱奇艺 / 优酷 / 芒果TV / 哔哩哔哩 / Netflix）热播剧与热播电影专区
+ */
+function PlatformHotView({ onPick }: { onPick: (title: string) => void }) {
+  const [platform, setPlatform] = useState<PlatformId>('腾讯视频');
+  const [kind, setKind] = useState<'tv' | 'movie'>('tv');
+  const [sort, setSort] = useState<'U' | 'R' | 'S'>('U');
+
+  const query = useInfiniteQuery({
+    queryKey: ['platform-hot-discover', platform, kind, sort],
+    queryFn: ({ pageParam, signal }) =>
+      api.platformHot({ platform, kind, sort, start: pageParam, count: 24 }, signal),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length * 24 : undefined),
+    staleTime: 10 * 60_000,
+  });
+
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    const list: DoubanItem[] = [];
+    for (const page of query.data?.pages ?? []) {
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        list.push(item);
+      }
+    }
+    return list;
+  }, [query.data]);
+
+  return (
+    <div>
+      <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-faint mr-1.5 shrink-0">平台：</span>
+          {PLATFORM_OPTIONS.map((p) => (
+            <FilterTag key={p.id} active={platform === p.id} onClick={() => setPlatform(p.id)}>
+              {p.label}
+            </FilterTag>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-line/60">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-faint mr-1.5 shrink-0">类型：</span>
+            <FilterTag active={kind === 'tv'} onClick={() => setKind('tv')}>
+              热播剧
+            </FilterTag>
+            <FilterTag active={kind === 'movie'} onClick={() => setKind('movie')}>
+              热播电影
+            </FilterTag>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-faint mr-1.5 shrink-0">排序：</span>
+            <FilterTag active={sort === 'U'} onClick={() => setSort('U')}>
+              近期热播
+            </FilterTag>
+            <FilterTag active={sort === 'R'} onClick={() => setSort('R')}>
+              最新上线
+            </FilterTag>
+            <FilterTag active={sort === 'S'} onClick={() => setSort('S')}>
+              高分口碑
+            </FilterTag>
+          </div>
+        </div>
+      </div>
+
+      {query.isError ? (
+        <ErrorState message="平台热播加载失败，请稍后重试" onRetry={() => void query.refetch()} />
+      ) : query.isLoading ? (
+        <GridSkeleton />
+      ) : items.length === 0 ? (
+        <p className="text-center text-sm text-faint py-10">
+          {platform} 当前暂无更多{kind === 'tv' ? '热播剧' : '热播电影'}，试试切换其他平台或类型
+        </p>
+      ) : (
+        <>
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
+            {items.map((item) => (
+              <DoubanCard key={item.id} item={item} onClick={() => onPick(item.title)} />
+            ))}
+          </div>
+          {query.hasNextPage && (
+            <div className="flex justify-center mt-5">
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                disabled={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
+              >
+                {query.isFetchingNextPage ? '加载中…' : '加载更多'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
