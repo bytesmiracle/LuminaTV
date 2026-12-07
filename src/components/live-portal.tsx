@@ -1,0 +1,673 @@
+'use client';
+
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { cn } from '@/lib/utils';
+import { SmartImage } from './smart-image';
+import { Dropdown } from './dropdown';
+import { Icon } from './icon';
+import { EmptyState } from './states';
+import { useAppStore } from '@/lib/store';
+import {
+  isSlowSource,
+  matchesAlive,
+  matchesKeyword,
+  normalizeForSearch,
+  sortChannels,
+  type AliveFilter,
+  type LiveSortMode,
+} from '@/lib/live-channel-filter';
+import {
+  classifyChannel,
+  REGION_SUBCATEGORY_ORDER,
+  type ClassifiedChannel,
+  type LiveRegion,
+} from '@/lib/live-region';
+import { useLiveProbe, type ProbeResult } from './use-live-probe';
+import type { LiveChannelItem } from './live-channel-list';
+
+type LiveTab = LiveRegion | 'sports' | 'fav' | 'recent' | 'all';
+
+const PAGE_SIZE = 84;
+const SEARCH_DEBOUNCE_MS = 180;
+
+function formatSpeed(kbps?: number): string | null {
+  if (typeof kbps !== 'number' || !Number.isFinite(kbps) || kbps <= 0) return null;
+  if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)}Mbps`;
+  return `${Math.round(kbps)}kbps`;
+}
+
+function regionLabel(region: LiveRegion): string {
+  if (region === 'domestic') return '国内';
+  if (region === 'hmt') return '港澳台';
+  return '海外';
+}
+
+interface LivePortalProps {
+  channels: LiveChannelItem[];
+  currentUrl: string;
+  failedCount: number;
+  loading: boolean;
+  onSelect: (channel: LiveChannelItem) => void;
+  onFilteredChange?: (list: LiveChannelItem[]) => void;
+}
+
+/**
+ * 全宽电视直播大厅：
+ * - 顶层按「国内 / 港澳台 / 海外国际 / 体育赛事 / 收藏 / 最近 / 全部」清晰分大区
+ * - 二级采用归一化中文分类胶囊（彻底消除 iptv-org 几十条英文分号杂乱分组）
+ * - 点击任意频道卡片弹出沉浸式剧场播放器观看
+ */
+export function LivePortal({
+  channels,
+  currentUrl,
+  failedCount,
+  loading,
+  onSelect,
+  onFilteredChange,
+}: LivePortalProps) {
+  const favorites = useAppStore((s) => s.liveFavorites);
+  const recent = useAppStore((s) => s.liveRecent);
+  const toggleFav = useAppStore((s) => s.toggleLiveFavorite);
+  const clearRecent = useAppStore((s) => s.clearLiveRecent);
+  const imageProxyMode = useAppStore((s) => s.imageProxyMode);
+  const customImageProxy = useAppStore((s) => s.customImageProxy);
+
+  const { results: probeResults, progress, probe, cancel, clear, isProbing, hint } = useLiveProbe();
+
+  // 预分类全部频道（仅在 channels 变化时计算一次）
+  const classified = useMemo<ClassifiedChannel[]>(
+    () => channels.map(classifyChannel),
+    [channels]
+  );
+
+  // 各大区统计
+  const counts = useMemo(() => {
+    let domestic = 0;
+    let hmt = 0;
+    let international = 0;
+    let sports = 0;
+    for (const item of classified) {
+      if (item.region === 'domestic') domestic++;
+      else if (item.region === 'hmt') hmt++;
+      else international++;
+      if (item.isSports) sports++;
+    }
+    return {
+      all: classified.length,
+      domestic,
+      hmt,
+      international,
+      sports,
+      fav: favorites.length,
+      recent: recent.length,
+    };
+  }, [classified, favorites.length, recent.length]);
+
+  const [tab, setTab] = useState<LiveTab>('domestic');
+  const [subCategory, setSubCategory] = useState<string>('全部');
+  const [rawKeyword, setRawKeyword] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [sortMode, setSortMode] = useState<LiveSortMode>('default');
+  const [aliveFilter, setAliveFilter] = useState<AliveFilter>('off');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  // 若国内频道为空而全部不为空，自动切到全部避免空屏
+  useEffect(() => {
+    if (!loading && tab === 'domestic' && counts.domestic === 0 && counts.all > 0) {
+      setTab('all');
+    }
+  }, [loading, tab, counts.domestic, counts.all]);
+
+  // 搜索防抖
+  useEffect(() => {
+    const t = setTimeout(() => setKeyword(rawKeyword), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [rawKeyword]);
+
+  // 切大区时重置二级分类与分页
+  const switchTab = (next: LiveTab) => {
+    setTab(next);
+    setSubCategory('全部');
+    setVisibleCount(PAGE_SIZE);
+  };
+
+  // 当前大区下的原始频道集
+  const tabItems = useMemo<ClassifiedChannel[]>(() => {
+    if (tab === 'fav') {
+      const byUrl = new Map(classified.map((c) => [c.channel.url, c]));
+      return favorites
+        .map((url) => byUrl.get(url))
+        .filter((x): x is ClassifiedChannel => Boolean(x));
+    }
+    if (tab === 'recent') {
+      const byUrl = new Map(classified.map((c) => [c.channel.url, c]));
+      return recent.map(
+        (r) =>
+          byUrl.get(r.url) ??
+          classifyChannel({
+            id: r.tvgId || r.url,
+            name: r.name,
+            url: r.url,
+            logo: r.logo,
+            group: r.group,
+            tvgId: r.tvgId,
+            epg: r.epg,
+            sourceUrl: r.sourceUrl,
+          })
+      );
+    }
+    if (tab === 'all') return classified;
+    if (tab === 'sports') return classified.filter((c) => c.isSports);
+    return classified.filter((c) => c.region === tab);
+  }, [tab, classified, favorites, recent]);
+
+  // 当前大区下的二级分类及其计数
+  const subCategories = useMemo(() => {
+    if (tab !== 'domestic' && tab !== 'hmt' && tab !== 'international') return [];
+    const map = new Map<string, number>();
+    for (const item of tabItems) {
+      map.set(item.subCategory, (map.get(item.subCategory) ?? 0) + 1);
+    }
+    const order = REGION_SUBCATEGORY_ORDER[tab];
+    const entries = [...map.entries()].sort((a, b) => {
+      const ia = order.indexOf(a[0]);
+      const ib = order.indexOf(b[0]);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    return entries.map(([name, count]) => ({ name, count }));
+  }, [tab, tabItems]);
+
+  // 当前视图中已测活统计
+  const aliveStats = useMemo(() => {
+    let green = 0;
+    let playable = 0;
+    for (const item of tabItems) {
+      const r = probeResults.get(item.channel.url);
+      if (!r?.ok) continue;
+      playable++;
+      if (r.level === 'segment' && !isSlowSource(r)) green++;
+    }
+    return { green, playable };
+  }, [tabItems, probeResults]);
+
+  // 二级分类 + 搜索 + 可用性 + 排序 最终列表
+  const filteredItems = useMemo(() => {
+    const normKw = normalizeForSearch(keyword);
+    const matched = tabItems.filter((item) => {
+      if (subCategory !== '全部' && item.subCategory !== subCategory) return false;
+      if (
+        normKw &&
+        !matchesKeyword(item.channel, normKw) &&
+        !normalizeForSearch(item.subCategory).includes(normKw)
+      ) {
+        return false;
+      }
+      if (!matchesAlive(probeResults.get(item.channel.url), aliveFilter)) return false;
+      return true;
+    });
+
+    if (sortMode === 'default') return matched;
+    const sortedChannels = sortChannels(
+      matched.map((m) => m.channel),
+      sortMode,
+      { probeOf: (url) => probeResults.get(url) }
+    );
+    const byUrl = new Map(matched.map((m) => [m.channel.url, m]));
+    return sortedChannels.map((c) => byUrl.get(c.url)!).filter(Boolean);
+  }, [tabItems, subCategory, keyword, aliveFilter, sortMode, probeResults]);
+
+  // 上报筛选结果供键盘换台与弹窗上下台使用
+  useEffect(() => {
+    onFilteredChange?.(filteredItems.map((m) => m.channel));
+  }, [filteredItems, onFilteredChange]);
+
+  // 条件变化时重置分页
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [subCategory, keyword, aliveFilter, sortMode]);
+
+  const favUrlSet = useMemo(() => new Set(favorites), [favorites]);
+
+  const handleToggleFav = useCallback(
+    (ch: LiveChannelItem) => {
+      toggleFav(ch.url);
+    },
+    [toggleFav]
+  );
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount]
+  );
+
+  const regionTabs: Array<{ id: LiveTab; label: string; count: number; accent?: boolean }> = [
+    { id: 'domestic', label: '🇨🇳 国内频道', count: counts.domestic },
+    ...(counts.hmt > 0 ? [{ id: 'hmt' as LiveTab, label: '🇭🇰 港澳台', count: counts.hmt }] : []),
+    { id: 'international', label: '🌍 海外国际', count: counts.international },
+    { id: 'sports', label: '⚽ 体育赛事', count: counts.sports },
+    { id: 'fav', label: '⭐ 我的收藏', count: counts.fav },
+    { id: 'recent', label: '🕒 最近观看', count: counts.recent },
+    { id: 'all', label: '全部频道', count: counts.all },
+  ];
+
+  return (
+    <div className="w-full px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+      {/* ==================== 顶部大区切换 + 搜索与测速工具条 ==================== */}
+      <section className="rounded-2xl border border-line bg-surface/80 backdrop-blur p-4 space-y-3.5 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          {/* 左侧：国内 / 港澳台 / 海外 / 体育 / 收藏 / 最近 */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {regionTabs.map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => switchTab(t.id)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium transition-all',
+                    active
+                      ? 'bg-accent text-on-accent shadow-sm'
+                      : 'bg-chip/80 text-muted hover:text-content hover:bg-hover'
+                  )}
+                >
+                  <span>{t.label}</span>
+                  <span
+                    className={cn(
+                      'text-[11px] tabular-nums px-1.5 py-0.5 rounded-full',
+                      active ? 'bg-black/15 text-on-accent' : 'bg-surface/80 text-faint'
+                    )}
+                  >
+                    {t.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 右侧：搜索 + 排序 */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="relative flex-1 sm:w-64">
+              <Icon
+                name="search"
+                className="w-4 h-4 text-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              />
+              <input
+                type="text"
+                value={rawKeyword}
+                onChange={(e) => setRawKeyword(e.target.value)}
+                placeholder="搜索频道名，如 CCTV5、卫视..."
+                aria-label="搜索直播频道"
+                className="input w-full h-9 pl-9 pr-8 text-xs"
+              />
+              {rawKeyword && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRawKeyword('');
+                    setKeyword('');
+                  }}
+                  aria-label="清空搜索"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-faint hover:text-content p-1"
+                >
+                  <Icon name="close" className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <Dropdown
+              value={sortMode}
+              onChange={(v) => setSortMode(v as LiveSortMode)}
+              options={[
+                { value: 'default', label: '默认排序' },
+                { value: 'probe', label: '可播/最快优先' },
+                { value: 'name', label: '按名称' },
+              ]}
+              ariaLabel="频道排序"
+            />
+          </div>
+        </div>
+
+        {/* 二级中文分类胶囊 + 测活/筛选工具栏 */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-2.5 border-t border-line/60">
+          {/* 二级分类 */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {subCategories.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSubCategory('全部')}
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                    subCategory === '全部'
+                      ? 'bg-accent/15 text-accent border border-accent/35'
+                      : 'text-muted hover:text-content hover:bg-hover border border-transparent'
+                  )}
+                >
+                  全部 ({tabItems.length})
+                </button>
+                {subCategories.map((sc) => (
+                  <button
+                    key={sc.name}
+                    type="button"
+                    onClick={() => setSubCategory(sc.name)}
+                    className={cn(
+                      'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                      subCategory === sc.name
+                        ? 'bg-accent/15 text-accent border border-accent/35'
+                        : 'text-muted hover:text-content hover:bg-hover border border-transparent'
+                    )}
+                  >
+                    {sc.name}
+                    <span className="ml-1 text-[10px] opacity-70 tabular-nums">{sc.count}</span>
+                  </button>
+                ))}
+              </>
+            ) : (
+              <span className="text-xs text-faint">
+                {tab === 'sports'
+                  ? '聚合国内体育 + 国际体育全部赛事频道 · 点击卡片即刻弹出观看'
+                  : tab === 'fav'
+                    ? '你收藏的常看电视频道'
+                    : tab === 'recent'
+                      ? '最近观看过的直播频道'
+                      : '点击任意频道卡片弹出沉浸式播放器观看'}
+              </span>
+            )}
+          </div>
+
+          {/* 测活 / 可播筛选 */}
+          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+            {isProbing ? (
+              <button
+                type="button"
+                onClick={cancel}
+                className="btn-ghost btn-sm text-xs text-danger"
+                title="点击停止测活"
+              >
+                停止测活 ({progress?.done ?? 0}/{progress?.total ?? 0})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  void probe(filteredItems.map((m) => m.channel))
+                }
+                disabled={filteredItems.length === 0}
+                className="btn-ghost btn-sm text-xs"
+                title="检测当前列表内频道的可达性与速度"
+              >
+                <Icon name="bolt" className="w-3.5 h-3.5 text-accent" />
+                测当前页速度 ({filteredItems.length})
+              </button>
+            )}
+
+            {aliveStats.playable > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setAliveFilter((v) => (v === 'green' ? 'off' : 'green'))}
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-xs border transition-colors',
+                    aliveFilter === 'green'
+                      ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/40 font-medium'
+                      : 'border-line text-muted hover:text-content bg-chip/60'
+                  )}
+                >
+                  🟢 绿点 {aliveStats.green}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAliveFilter((v) => (v === 'ok' ? 'off' : 'ok'))}
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-xs border transition-colors',
+                    aliveFilter === 'ok'
+                      ? 'bg-accent/15 text-accent border-accent/40 font-medium'
+                      : 'border-line text-muted hover:text-content bg-chip/60'
+                  )}
+                >
+                  可播 {aliveStats.playable}
+                </button>
+                <button
+                  type="button"
+                  onClick={clear}
+                  className="px-2 py-1 rounded-lg text-xs text-faint hover:text-content transition-colors"
+                  title="清空测活缓存"
+                >
+                  清缓存
+                </button>
+              </>
+            )}
+
+            {tab === 'recent' && recent.length > 0 && (
+              <button
+                type="button"
+                onClick={clearRecent}
+                className="px-2.5 py-1 rounded-lg text-xs text-faint hover:text-danger transition-colors"
+              >
+                清空历史
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(hint || failedCount > 0) && (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-faint pt-1">
+            <span>{hint}</span>
+            {failedCount > 0 && (
+              <span className="text-warning">
+                {failedCount} 个直播订阅拉取失败，其余源已正常加载
+              </span>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* ==================== 频道卡片墙 ==================== */}
+      {loading ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3">
+          {Array.from({ length: 21 }).map((_, i) => (
+            <div key={i} className="card p-3.5 h-24 animate-pulse bg-chip/70" />
+          ))}
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <EmptyState
+          title={
+            tab === 'fav'
+              ? '还没有收藏频道'
+              : tab === 'recent'
+                ? '还没有最近观看记录'
+                : '当前筛选条件下暂无频道'
+          }
+          description={
+            tab === 'fav'
+              ? '点击频道卡片右上角的星标即可收藏常看电视频道'
+              : aliveFilter !== 'off' || keyword
+                ? '试试清空关键词或放宽可用性筛选'
+                : '可在右上角「设置 → 直播源」中启用或添加 M3U 直播订阅'
+          }
+        />
+      ) : (
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3">
+            {visibleItems.map((item) => (
+              <LiveChannelCard
+                key={item.channel.url}
+                item={item}
+                active={item.channel.url === currentUrl}
+                isFav={favUrlSet.has(item.channel.url)}
+                probe={probeResults.get(item.channel.url)}
+                showRegion={tab === 'all' || tab === 'sports' || tab === 'fav' || tab === 'recent'}
+                imageProxyMode={imageProxyMode}
+                customImageProxy={customImageProxy}
+                onSelect={onSelect}
+                onToggleFav={handleToggleFav}
+              />
+            ))}
+          </div>
+
+          {filteredItems.length > visibleCount && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
+                className="btn-ghost px-6 py-2 text-xs"
+              >
+                加载更多（剩余 {filteredItems.length - visibleCount} 个频道）
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const LiveChannelCard = memo(function LiveChannelCard({
+  item,
+  active,
+  isFav,
+  probe,
+  showRegion,
+  imageProxyMode,
+  customImageProxy,
+  onSelect,
+  onToggleFav,
+}: {
+  item: ClassifiedChannel;
+  active: boolean;
+  isFav: boolean;
+  probe?: ProbeResult;
+  showRegion: boolean;
+  imageProxyMode: 'direct' | 'proxy' | 'custom';
+  customImageProxy: string;
+  onSelect: (ch: LiveChannelItem) => void;
+  onToggleFav: (ch: LiveChannelItem) => void;
+}) {
+  const { channel, region, subCategory } = item;
+  const speedText = probe?.ok ? formatSpeed(probe.kbps) : null;
+  const isSlow = probe ? isSlowSource(probe) : false;
+  const statusColor = !probe
+    ? null
+    : !probe.ok
+      ? 'bg-danger/80'
+      : probe.level === 'segment' && !isSlow
+        ? 'bg-emerald-500'
+        : 'bg-amber-400';
+
+  const initials = (channel.name || 'TV').replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'TV';
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onSelect(channel)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(channel);
+        }
+      }}
+      className={cn(
+        'group card relative p-3.5 cursor-pointer flex flex-col justify-between gap-2.5 text-left',
+        'hover:border-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+        active && 'border-accent ring-1 ring-accent/40 bg-accent/5'
+      )}
+    >
+      <div className="flex items-start gap-2.5 min-w-0">
+        {/* 台标或首字徽标 */}
+        <div className="w-10 h-10 rounded-xl bg-chip border border-line/70 shrink-0 flex items-center justify-center overflow-hidden">
+          {channel.logo ? (
+            <SmartImage
+              url={channel.logo}
+              mode={imageProxyMode}
+              customProxy={customImageProxy}
+              alt={channel.name}
+              className="w-full h-full object-contain p-1"
+            />
+          ) : (
+            <span className="text-xs font-bold text-accent tracking-tight">{initials}</span>
+          )}
+        </div>
+
+        {/* 频道名 + 分类 */}
+        <div className="min-w-0 flex-1 pr-5">
+          <div
+            className="text-sm font-semibold text-content truncate group-hover:text-accent transition-colors"
+            title={channel.name}
+          >
+            {channel.name}
+          </div>
+          <div className="flex items-center gap-1 mt-1 flex-wrap">
+            {showRegion && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-chip text-muted font-medium">
+                {regionLabel(region)}
+              </span>
+            )}
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-chip/70 text-faint truncate max-w-[110px]">
+              {subCategory}
+            </span>
+          </div>
+        </div>
+
+        {/* 收藏星标 */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFav(channel);
+          }}
+          aria-label={isFav ? '取消收藏' : '收藏频道'}
+          title={isFav ? '取消收藏' : '收藏频道'}
+          className={cn(
+            'absolute top-2.5 right-2.5 p-1 rounded-lg transition-colors',
+            isFav
+              ? 'text-amber-400 hover:bg-amber-400/15'
+              : 'text-faint/60 opacity-0 group-hover:opacity-100 hover:text-amber-400 hover:bg-hover'
+          )}
+        >
+          <svg className="w-4 h-4" fill={isFav ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={1.8}
+              d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
+            />
+          </svg>
+        </button>
+      </div>
+
+      {/* 底部状态与速度行 */}
+      <div className="flex items-center justify-between text-[11px] pt-1 border-t border-line/40">
+        <span className="inline-flex items-center gap-1.5 text-faint">
+          {statusColor ? (
+            <>
+              <span className={cn('w-2 h-2 rounded-full shrink-0', statusColor)} />
+              <span>
+                {!probe?.ok
+                  ? probe?.timedOut
+                    ? '超时'
+                    : '不可用'
+                  : isSlow
+                    ? '偏慢'
+                    : '可播'}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="w-1.5 h-1.5 rounded-full bg-accent/60 group-hover:bg-accent" />
+              <span className="group-hover:text-accent transition-colors">点击播放</span>
+            </>
+          )}
+        </span>
+
+        {probe?.ok && (probe.ms || speedText) && (
+          <span className="tabular-nums text-[10px] font-medium text-emerald-500">
+            {probe.ms ? `${probe.ms}ms` : ''}
+            {probe.ms && speedText ? ' · ' : ''}
+            {speedText ?? ''}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+});
