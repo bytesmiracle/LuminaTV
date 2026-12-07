@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import {
   useAppStore,
@@ -445,24 +445,45 @@ function HeroCarousel({
   const [videoReadyId, setVideoReadyId] = useState<string | null>(null);
   const [videoFailedId, setVideoFailedId] = useState<string | null>(null);
 
+  const queryClient = useQueryClient();
   const currentIdx = items.length > 0 ? activeIndex % items.length : 0;
   const current = items[currentIdx];
 
-  // 拉取当前焦点影片的高清横版剧照 + 官方预告片（15 分钟缓存，免 Key）
+  const fetchHeroMedia = async (item: DoubanItem, signal?: AbortSignal): Promise<HeroMediaInfo> => {
+    const res = await fetch(
+      `/api/hero-media?id=${encodeURIComponent(item.id)}&isTv=${item.isTv ? '1' : '0'}`,
+      { signal }
+    );
+    if (!res.ok) return { stillUrl: null, trailerUrl: null, intro: null, genres: [], year: null };
+    return (await res.json()) as HeroMediaInfo;
+  };
+
+  // 拉取当前焦点影片的高清横版剧照 + 官方预告片（免 Key）
   const mediaQuery = useQuery<HeroMediaInfo>({
     queryKey: ['hero-media', current?.id, current?.isTv],
-    queryFn: async ({ signal }) => {
-      const res = await fetch(
-        `/api/hero-media?id=${encodeURIComponent(current.id)}&isTv=${current.isTv ? '1' : '0'}`,
-        { signal }
-      );
-      if (!res.ok) return { stillUrl: null, trailerUrl: null, intro: null, genres: [], year: null };
-      return (await res.json()) as HeroMediaInfo;
-    },
+    queryFn: ({ signal }) => fetchHeroMedia(current, signal),
     enabled: Boolean(current?.id),
     staleTime: 15 * 60_000,
-    retry: false,
+    retry: 1,
   });
+
+  // 错峰预拉取其余焦点影片（电影与剧集），鼠标滑过底部海报条时秒切高清剧照与预告片
+  useEffect(() => {
+    if (items.length <= 1) return;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    items.forEach((item, idx) => {
+      if (idx === 0) return;
+      const t = setTimeout(() => {
+        void queryClient.prefetchQuery({
+          queryKey: ['hero-media', item.id, item.isTv],
+          queryFn: ({ signal }) => fetchHeroMedia(item, signal),
+          staleTime: 15 * 60_000,
+        });
+      }, idx * 250);
+      timers.push(t);
+    });
+    return () => timers.forEach(clearTimeout);
+  }, [items, queryClient]);
 
   const media = mediaQuery.data;
   const isVideoReady = Boolean(current && videoReadyId === current.id && videoFailedId !== current.id);

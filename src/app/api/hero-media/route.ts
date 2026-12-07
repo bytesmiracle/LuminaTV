@@ -35,7 +35,8 @@ function isAllowedDoubanVideoUrl(raw: string): boolean {
     const u = new URL(raw);
     return (
       (u.protocol === 'https:' || u.protocol === 'http:') &&
-      /^vt\d*\.doubanio\.com$/i.test(u.hostname)
+      /^[a-z0-9-]+\.doubanio\.com$/i.test(u.hostname) &&
+      /\.(mp4|m4v|webm)(\?|$)/i.test(u.pathname + u.search)
     );
   } catch {
     return false;
@@ -110,15 +111,18 @@ export async function GET(req: NextRequest) {
 
   const kind = isTv ? 'tv' : 'movie';
   const fallbackKind = isTv ? 'movie' : 'tv';
-  const headers = {
-    'User-Agent': MOBILE_UA,
-    Referer: `https://m.douban.com/movie/subject/${id}/`,
-  };
+
+  function makeHeaders(subjectKind: 'movie' | 'tv') {
+    return {
+      'User-Agent': MOBILE_UA,
+      Referer: `https://m.douban.com/${subjectKind}/subject/${id}/`,
+    };
+  }
 
   async function fetchSubject(subjectKind: 'movie' | 'tv') {
     const res = await fetch(`https://m.douban.com/rexxar/api/v2/${subjectKind}/${id}`, {
-      headers,
-      signal: combineSignal(req, 6_000),
+      headers: makeHeaders(subjectKind),
+      signal: combineSignal(req, 8_000),
     });
     if (!res.ok) return null;
     const text = await readTextWithLimit(res, 256 * 1024, '豆瓣详情');
@@ -132,10 +136,10 @@ export async function GET(req: NextRequest) {
 
   async function fetchLandscapeStill(subjectKind: 'movie' | 'tv'): Promise<string | null> {
     const res = await fetch(
-      `https://m.douban.com/rexxar/api/v2/${subjectKind}/${id}/photos?count=12&type=S`,
+      `https://m.douban.com/rexxar/api/v2/${subjectKind}/${id}/photos?count=16&type=S`,
       {
-        headers,
-        signal: combineSignal(req, 6_000),
+        headers: makeHeaders(subjectKind),
+        signal: combineSignal(req, 8_000),
       }
     );
     if (!res.ok) return null;
@@ -168,14 +172,23 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    let subject = await fetchSubject(kind).catch(() => null);
-    let resolvedKind: 'movie' | 'tv' = kind;
-    if (!subject) {
-      subject = await fetchSubject(fallbackKind).catch(() => null);
-      if (subject) resolvedKind = fallbackKind;
+    // 并发拉取详情与剧照，将等待时间减半；首类型未命中时再回退另一类型
+    const [initialSubject, initialStill] = await Promise.all([
+      fetchSubject(kind).catch(() => null),
+      fetchLandscapeStill(kind).catch(() => null),
+    ]);
+
+    let subject = initialSubject;
+    let stillFromPhotos = initialStill;
+    if (!subject && !stillFromPhotos) {
+      [subject, stillFromPhotos] = await Promise.all([
+        fetchSubject(fallbackKind).catch(() => null),
+        fetchLandscapeStill(fallbackKind).catch(() => null),
+      ]);
+    } else if (!stillFromPhotos) {
+      stillFromPhotos = await fetchLandscapeStill(fallbackKind).catch(() => null);
     }
 
-    const stillFromPhotos = await fetchLandscapeStill(resolvedKind).catch(() => null);
     const firstTrailer = subject?.trailers?.find((t) => t.video_url && isAllowedDoubanVideoUrl(t.video_url));
     const trailerCover =
       subject?.trailers?.find((t) => t.cover_url)?.cover_url || null;
@@ -189,19 +202,22 @@ export async function GET(req: NextRequest) {
       year: subject?.year || null,
     };
 
-    if (mediaCache.size >= MAX_CACHE_ENTRIES) {
-      const oldestKey = mediaCache.keys().next().value;
-      if (oldestKey) mediaCache.delete(oldestKey);
+    const hasMedia = Boolean(data.stillUrl || data.trailerUrl || data.intro);
+    if (hasMedia) {
+      if (mediaCache.size >= MAX_CACHE_ENTRIES) {
+        const oldestKey = mediaCache.keys().next().value;
+        if (oldestKey) mediaCache.delete(oldestKey);
+      }
+      mediaCache.set(cacheKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
     }
-    mediaCache.set(cacheKey, { data, expiresAt: Date.now() + CACHE_TTL_MS });
 
     return NextResponse.json(data, {
-      headers: { 'Cache-Control': 'public, max-age=600' },
+      headers: { 'Cache-Control': hasMedia ? 'public, max-age=600' : 'no-store' },
     });
   } catch {
     return NextResponse.json(
       { stillUrl: null, trailerUrl: null, intro: null, genres: [], year: null } satisfies HeroMediaResult,
-      { status: 200 }
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }
