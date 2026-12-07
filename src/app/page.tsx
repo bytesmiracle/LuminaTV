@@ -13,6 +13,41 @@ import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { isRelevant, normalizeTitle } from '@/lib/cms-parser';
+import { qualityKey } from '@/lib/quality';
+import type { QualityEntry } from '@/lib/types';
+
+type SearchQualityFilter = 'all' | '4k' | '1080p' | '720p' | 'no-cam';
+
+const SEARCH_QUALITY_OPTIONS: Array<{ value: SearchQualityFilter; label: string }> = [
+  { value: 'all', label: '全部画质' },
+  { value: '4k', label: '4K' },
+  { value: '1080p', label: '1080P+' },
+  { value: '720p', label: '720P+' },
+  { value: 'no-cam', label: '排除枪版' },
+];
+
+const SEARCH_CAM_RE = /(?:^|[^a-z])(tc|ts|cam|hdtc|hdts)(?:$|[^a-z])|枪版|抢先|尝鲜/i;
+
+function groupMatchesQuality(
+  items: SearchResultItem[],
+  qualityMap: Record<string, QualityEntry>,
+  filter: SearchQualityFilter
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'no-cam') {
+    return items.some((item) => !SEARCH_CAM_RE.test(item.remarks || ''));
+  }
+  const minHeight = filter === '4k' ? 2160 : filter === '1080p' ? 1080 : 720;
+  return items.some((item) => {
+    const probed = qualityMap[qualityKey(item.sourceKey, item.vodId)]?.height;
+    if (probed != null) return probed >= minHeight;
+    const r = item.remarks || '';
+    if (SEARCH_CAM_RE.test(r)) return false;
+    if (minHeight >= 2160) return /4k|2160/i.test(r);
+    if (minHeight >= 1080) return /4k|2160|1080|蓝光|原画/i.test(r);
+    return /4k|2160|1080|720|蓝光|超清|原画|(?:^|[^a-z])(hd|bd)(?:$|[^a-z])/i.test(r);
+  });
+}
 import { useToast } from '@/components/toast';
 import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
@@ -46,6 +81,8 @@ function HomeContent() {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
+  const qualityMap = useAppStore((s) => s.qualityMap);
+  const [qualityFilter, setQualityFilter] = useState<SearchQualityFilter>('all');
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
@@ -180,11 +217,18 @@ function HomeContent() {
       .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut }));
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
+  const filteredGroups = useMemo(
+    () => groups.filter((g) => groupMatchesQuality(g.items, qualityMap, qualityFilter)),
+    [groups, qualityMap, qualityFilter]
+  );
 
-  // 分批渲染：新一次搜索（groups 变化）时重置回首批
+  // 搜索词变化时重置画质筛选
+  useEffect(() => setQualityFilter('all'), [urlQuery]);
+
+  // 分批渲染：新一次搜索或筛选变化时重置回首批
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
-  const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
+  const visibleGroups = useMemo(() => filteredGroups.slice(0, visibleCount), [filteredGroups, visibleCount]);
+  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [filteredGroups]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -353,23 +397,56 @@ function HomeContent() {
               <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
             ) : list.length > 0 ? (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
-                  {visibleGroups.map((group) => (
-                    <AggregatedCard
-                      key={group.key}
-                      group={group}
-                      sources={querySources}
-                      onOpen={(item) => setDetailItem(item)}
-                    />
-                  ))}
+                <div className="flex flex-wrap items-center gap-1.5 mb-3 text-xs">
+                  <span className="text-faint shrink-0">画质：</span>
+                  {SEARCH_QUALITY_OPTIONS.map((opt) => {
+                    const count =
+                      opt.value === 'all'
+                        ? groups.length
+                        : groups.filter((g) => groupMatchesQuality(g.items, qualityMap, opt.value)).length;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setQualityFilter(opt.value)}
+                        className={cn(
+                          'px-2.5 py-1 rounded-md transition-colors',
+                          qualityFilter === opt.value
+                            ? 'bg-accent text-on-accent font-medium'
+                            : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                        )}
+                      >
+                        {opt.label} ({count})
+                      </button>
+                    );
+                  })}
                 </div>
-                {groups.length > visibleCount && (
+                {visibleGroups.length === 0 ? (
+                  <EmptyState
+                    icon="search"
+                    title="当前画质条件下暂无匹配影片"
+                    description="可切换为「全部画质」或等待卡片画质探测完成"
+                    className="!py-12"
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                    {visibleGroups.map((group) => (
+                      <AggregatedCard
+                        key={group.key}
+                        group={group}
+                        sources={querySources}
+                        onOpen={(item) => setDetailItem(item)}
+                      />
+                    ))}
+                  </div>
+                )}
+                {filteredGroups.length > visibleCount && (
                   <div className="flex justify-center mt-4">
                     <button
                       className="btn-ghost btn-sm"
                       onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
                     >
-                      加载更多（还有 {groups.length - visibleCount} 部）
+                      加载更多（还有 {filteredGroups.length - visibleCount} 部）
                     </button>
                   </div>
                 )}

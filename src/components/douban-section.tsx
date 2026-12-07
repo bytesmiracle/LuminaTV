@@ -316,8 +316,18 @@ function DoubanView({ onPick }: { onPick: (title: string) => void }) {
 }
 
 /** 采集站「最新入库」视图：直接拉取已启用主力源站按 vod_time 倒序的最新更新，点开必有可播资源 */
+const LATEST_QUALITY_FILTERS = [
+  { label: '全部', value: 'all' },
+  { label: '高清 (HD/1080P/4K)', value: 'hd' },
+  { label: '排除枪版', value: 'no-cam' },
+] as const;
+
+const CAM_RE = /(?:^|[^a-z])(tc|ts|cam|hdtc|hdts)(?:$|[^a-z])|枪版|抢先|尝鲜/i;
+const HD_RE = /4k|2160|1080|蓝光|超清|原画|(?:^|[^a-z])(hd|bd)(?:$|[^a-z])/i;
+
 function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
   const [typeFilter, setTypeFilter] = useState('全部');
+  const [qualityFilter, setQualityFilter] = useState<'all' | 'hd' | 'no-cam'>('all');
   const selectedKeys = useAppStore((s) => s.selectedKeys);
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
@@ -373,8 +383,14 @@ function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
 
   const items = useMemo(() => {
     const matcher = LATEST_TYPE_FILTERS.find((f) => f.label === typeFilter)?.match ?? (() => true);
-    return allItems.filter((item) => matcher(item.typeName || ''));
-  }, [allItems, typeFilter]);
+    return allItems.filter((item) => {
+      if (!matcher(item.typeName || '')) return false;
+      const r = item.remarks || '';
+      if (qualityFilter === 'no-cam') return !CAM_RE.test(r);
+      if (qualityFilter === 'hd') return !CAM_RE.test(r) && HD_RE.test(r);
+      return true;
+    });
+  }, [allItems, typeFilter, qualityFilter]);
 
   if (activeSources.length === 0) {
     return (
@@ -386,18 +402,32 @@ function LatestSourcesView({ onPick }: { onPick: (title: string) => void }) {
 
   return (
     <div>
-      <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1">
-          <span className="text-faint mr-1 shrink-0">分类：</span>
-          {LATEST_TYPE_FILTERS.map((f) => (
-            <FilterTag key={f.label} active={typeFilter === f.label} onClick={() => setTypeFilter(f.label)}>
+      <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-faint mr-1 shrink-0">分类：</span>
+            {LATEST_TYPE_FILTERS.map((f) => (
+              <FilterTag key={f.label} active={typeFilter === f.label} onClick={() => setTypeFilter(f.label)}>
+                {f.label}
+              </FilterTag>
+            ))}
+          </div>
+          <span className="text-[11px] text-faint">
+            按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 6)} 个主力源
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-line/60">
+          <span className="text-faint mr-1 shrink-0">画质：</span>
+          {LATEST_QUALITY_FILTERS.map((f) => (
+            <FilterTag
+              key={f.value}
+              active={qualityFilter === f.value}
+              onClick={() => setQualityFilter(f.value)}
+            >
               {f.label}
             </FilterTag>
           ))}
         </div>
-        <span className="text-[11px] text-faint">
-          按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 6)} 个主力源
-        </span>
       </div>
 
       {query.isError ? (
