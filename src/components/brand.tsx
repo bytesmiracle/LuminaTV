@@ -51,17 +51,22 @@ export function BrandLogo({ showText = true, size = 'md', className }: BrandLogo
       </span>
 
       {showText && (
-        <span className="flex flex-col leading-none">
-          <span className="flex items-baseline gap-1">
-            <span className="text-[16px] font-extrabold tracking-tight text-content">
+        <span className="inline-flex flex-col leading-none w-[66px] sm:w-[68px]">
+          <span className="flex items-baseline justify-between w-full">
+            <span className="text-[16px] font-extrabold tracking-[0.06em] text-content">
               {BRAND.name}
             </span>
-            <span className="text-[11px] font-bold tracking-wider uppercase brand-gradient">
+            <span className="text-[11px] font-bold tracking-normal uppercase brand-gradient">
               TV
             </span>
           </span>
-          <span className="hidden sm:inline text-[9.5px] font-medium tracking-[0.14em] uppercase text-faint mt-0.5">
-            {BRAND.enName}
+          <span
+            className="hidden sm:flex items-center justify-between w-full text-[9px] font-semibold uppercase text-faint mt-0.5"
+            aria-label={BRAND.enName}
+          >
+            {BRAND.enName.split('').map((ch, i) => (
+              <span key={i}>{ch}</span>
+            ))}
           </span>
         </span>
       )}

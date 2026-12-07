@@ -133,17 +133,17 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     staleTime: 3 * 60_000,
   });
 
-  // 顶部轮播：混合热播电影前 5 + 热播剧集前 5（优酷风底部横向 10 张海报条）
+  // 顶部轮播：混合热播电影前 4 + 热播剧集前 4（优酷风底部单行 8 张海报条，绝不换行）
   const heroItems = useMemo(() => {
-    const m = (moviesQuery.data?.items ?? []).slice(0, 5);
-    const t = (tvQuery.data?.items ?? []).slice(0, 5);
+    const m = (moviesQuery.data?.items ?? []).slice(0, 4);
+    const t = (tvQuery.data?.items ?? []).slice(0, 4);
     const merged: DoubanItem[] = [];
     const maxLen = Math.max(m.length, t.length);
     for (let i = 0; i < maxLen; i++) {
       if (m[i]) merged.push(m[i]);
       if (t[i]) merged.push(t[i]);
     }
-    return merged.slice(0, 10);
+    return merged.slice(0, 8);
   }, [moviesQuery.data, tvQuery.data]);
 
   return (
@@ -412,7 +412,20 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
   );
 }
 
-/** 优酷风全宽大焦点剧场：双层清晰背景 + 左侧片名与播放 CTA + 底部横向海报切换条 */
+interface HeroMediaInfo {
+  stillUrl: string | null;
+  trailerUrl: string | null;
+  intro: string | null;
+  genres: string[];
+  year: string | null;
+}
+
+/**
+ * 优酷风全宽大焦点剧场（三级自动降级）：
+ * 1) 优先播放豆瓣免 Key 官方高清预告片缓存片段（支持一键静音/开声、自动循环）
+ * 2) 预告片缓冲中或无预告片时，展示免 Key 拉取的 16:9 高清横版剧照
+ * 3) 若均未拉取成功，平滑回退到双层海报景深舞台
+ */
 function HeroCarousel({
   items,
   loading,
@@ -428,23 +441,51 @@ function HeroCarousel({
 }) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [muted, setMuted] = useState(true);
+  const [videoReadyId, setVideoReadyId] = useState<string | null>(null);
+  const [videoFailedId, setVideoFailedId] = useState<string | null>(null);
+
+  const currentIdx = items.length > 0 ? activeIndex % items.length : 0;
+  const current = items[currentIdx];
+
+  // 拉取当前焦点影片的高清横版剧照 + 官方预告片（15 分钟缓存，免 Key）
+  const mediaQuery = useQuery<HeroMediaInfo>({
+    queryKey: ['hero-media', current?.id, current?.isTv],
+    queryFn: async ({ signal }) => {
+      const res = await fetch(
+        `/api/hero-media?id=${encodeURIComponent(current.id)}&isTv=${current.isTv ? '1' : '0'}`,
+        { signal }
+      );
+      if (!res.ok) return { stillUrl: null, trailerUrl: null, intro: null, genres: [], year: null };
+      return (await res.json()) as HeroMediaInfo;
+    },
+    enabled: Boolean(current?.id),
+    staleTime: 15 * 60_000,
+    retry: false,
+  });
+
+  const media = mediaQuery.data;
+  const isVideoReady = Boolean(current && videoReadyId === current.id && videoFailedId !== current.id);
+  const trailerStreamUrl =
+    media?.trailerUrl && current && videoFailedId !== current.id
+      ? `/api/hero-media?stream=${encodeURIComponent(media.trailerUrl)}`
+      : null;
 
   useEffect(() => {
     if (items.length <= 1 || paused) return;
+    // 正在播放预告片片段时延长自动轮播间隔至 14s，方便观看片段
+    const intervalMs = isVideoReady ? 14000 : 6500;
     const timer = setInterval(() => {
       setActiveIndex((i) => (i + 1) % items.length);
-    }, 6000);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [items.length, paused]);
+  }, [items.length, paused, isVideoReady]);
 
-  if (loading || items.length === 0) {
+  if (loading || !current) {
     return (
       <div className="h-[380px] sm:h-[460px] lg:h-[520px] rounded-2xl bg-chip animate-pulse border border-line" />
     );
   }
-
-  const currentIdx = activeIndex % items.length;
-  const current = items[currentIdx];
 
   return (
     <section
@@ -453,49 +494,81 @@ function HeroCarousel({
       onMouseLeave={() => setPaused(false)}
       className="relative rounded-2xl overflow-hidden border border-line/70 bg-[#121016] shadow-2xl"
     >
-      {/* ==================== 背景视觉层（彻底告别黑底空背景） ==================== */}
-      <div className="relative h-[360px] sm:h-[420px] lg:h-[490px] w-full overflow-hidden">
-        {/* 1) 全幅高饱和氛围底图（填满左右两侧，营造影院环境光） */}
-        <div
-          key={`ambient-${current.id}`}
-          className="absolute inset-0 scale-125 blur-2xl opacity-80 saturate-150 brightness-75 pointer-events-none transition-all duration-700"
-        >
-          <SmartImage
-            url={current.cover}
-            mode={imageProxyMode}
-            customProxy={customImageProxy}
-            alt=""
-            className="w-full h-full object-cover"
-          />
-        </div>
+      {/* ==================== 背景视觉层（预告片片段 → 高清横版剧照 → 双层海报回退） ==================== */}
+      <div className="relative h-[380px] sm:h-[440px] lg:h-[510px] w-full overflow-hidden">
+        {media?.stillUrl ? (
+          /* 第 2 级：高清 16:9 横版剧照全幅铺满 */
+          <div key={`still-${current.id}`} className="absolute inset-0 pointer-events-none">
+            <SmartImage
+              url={media.stillUrl}
+              mode={imageProxyMode}
+              customProxy={customImageProxy}
+              alt={current.title}
+              className="w-full h-full object-cover object-[center_28%] transition-transform duration-700"
+            />
+          </div>
+        ) : (
+          /* 第 3 级回退：未拉取到横版剧照时的双层海报景深舞台 */
+          <>
+            <div
+              key={`ambient-${current.id}`}
+              className="absolute inset-0 scale-125 blur-2xl opacity-80 saturate-150 brightness-75 pointer-events-none transition-all duration-700"
+            >
+              <SmartImage
+                url={current.cover}
+                mode={imageProxyMode}
+                customProxy={customImageProxy}
+                alt=""
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div
+              key={`stage-${current.id}`}
+              className="absolute inset-y-0 right-0 w-full sm:w-[72%] lg:w-[68%] pointer-events-none transition-opacity duration-500"
+              style={{
+                WebkitMaskImage:
+                  'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.65) 18%, black 42%, black 92%, transparent 100%)',
+                maskImage:
+                  'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.65) 18%, black 42%, black 92%, transparent 100%)',
+              }}
+            >
+              <SmartImage
+                url={current.cover}
+                mode={imageProxyMode}
+                customProxy={customImageProxy}
+                alt={current.title}
+                className="w-full h-full object-cover object-[center_22%]"
+              />
+            </div>
+          </>
+        )}
 
-        {/* 2) 中右侧清晰主视觉剧照/海报舞台（无模糊，左右羽化自然融进大背景） */}
-        <div
-          key={`stage-${current.id}`}
-          className="absolute inset-y-0 right-0 w-full sm:w-[72%] lg:w-[68%] pointer-events-none transition-opacity duration-500"
-          style={{
-            WebkitMaskImage:
-              'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.65) 18%, black 42%, black 92%, transparent 100%)',
-            maskImage:
-              'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.65) 18%, black 42%, black 92%, transparent 100%)',
-          }}
-        >
-          <SmartImage
-            url={current.cover}
-            mode={imageProxyMode}
-            customProxy={customImageProxy}
-            alt={current.title}
-            className="w-full h-full object-cover object-[center_22%]"
+        {/* 第 1 级：官方高清预告片流式缓存片段（加载就绪后平滑淡入覆盖底图） */}
+        {trailerStreamUrl && (
+          <video
+            key={`video-${current.id}`}
+            src={trailerStreamUrl}
+            autoPlay
+            muted={muted}
+            loop
+            playsInline
+            preload="auto"
+            onCanPlay={() => setVideoReadyId(current.id)}
+            onError={() => setVideoFailedId(current.id)}
+            className={cn(
+              'absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-700',
+              isVideoReady ? 'opacity-100' : 'opacity-0'
+            )}
           />
-        </div>
+        )}
 
-        {/* 3) 仅对文字与底部海报条区域做轻量定向暗角，绝不遮死右侧清晰画面 */}
-        <div className="absolute inset-0 bg-gradient-to-r from-[#0e0c12]/92 via-[#0e0c12]/48 to-transparent pointer-events-none" />
-        <div className="absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-[#0e0c12] via-[#0e0c12]/75 to-transparent pointer-events-none" />
+        {/* 仅对文字与底部海报条区域做轻量定向暗角，保留中右侧高清画面 */}
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0e0c12]/90 via-[#0e0c12]/42 to-transparent pointer-events-none" />
+        <div className="absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-[#0e0c12] via-[#0e0c12]/72 to-transparent pointer-events-none" />
 
         {/* ==================== 左侧影片信息与主操作 ==================== */}
-        <div className="relative z-10 h-full flex flex-col justify-between p-5 sm:p-8 lg:p-10 pb-28 sm:pb-36 lg:pb-40">
-          <div className="my-auto max-w-xl space-y-3.5">
+        <div className="relative z-10 h-full flex flex-col justify-between p-5 sm:p-8 lg:p-10 pb-28 sm:pb-32 lg:pb-36">
+          <div className="my-auto max-w-xl space-y-3">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-accent text-on-accent shadow-sm">
                 {current.isTv ? '热播剧集' : '院线热播'}
@@ -505,9 +578,25 @@ function HeroCarousel({
                   ★ 豆瓣 {current.rating}
                 </span>
               )}
-              <span className="text-xs text-white/75 drop-shadow">
-                TOP {currentIdx + 1} · 全网多源聚合秒播
-              </span>
+              {media?.year && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/15 text-white/90 backdrop-blur-sm">
+                  {media.year}
+                </span>
+              )}
+              {media?.genres?.map((g) => (
+                <span
+                  key={g}
+                  className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/10 text-white/80 backdrop-blur-sm"
+                >
+                  {g}
+                </span>
+              ))}
+              {isVideoReady && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/25 text-emerald-200 border border-emerald-400/35 backdrop-blur-sm">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  预告预览中
+                </span>
+              )}
             </div>
 
             <h2
@@ -517,7 +606,13 @@ function HeroCarousel({
               {current.title}
             </h2>
 
-            <div className="flex items-center gap-3 pt-1">
+            {media?.intro && (
+              <p className="hidden sm:block text-xs sm:text-sm text-white/80 leading-relaxed line-clamp-2 drop-shadow max-w-lg">
+                {media.intro}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1 flex-wrap">
               <button
                 type="button"
                 onClick={() => onPick(current.title)}
@@ -535,15 +630,34 @@ function HeroCarousel({
               >
                 换一部
               </button>
+              {isVideoReady && (
+                <button
+                  type="button"
+                  onClick={() => setMuted((m) => !m)}
+                  aria-label={muted ? '开启预告片声音' : '静音预告片'}
+                  title={muted ? '开启声音' : '静音'}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/40 hover:bg-black/60 text-white/90 text-xs font-medium backdrop-blur-md border border-white/15 transition-colors"
+                >
+                  {muted ? '🔇 开启声音' : '🔊 静音'}
+                </button>
+              )}
             </div>
           </div>
         </div>
 
-        {/* ==================== 底部优酷风横向海报切换条 ==================== */}
+        {/* ==================== 底部优酷风单行海报切换条（绝不换行） ==================== */}
         <div className="absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6 lg:px-8 pb-4">
-          <div className="grid grid-cols-5 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2 sm:gap-2.5">
+          <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2 sm:gap-2.5">
             {items.map((item, idx) => {
               const active = idx === currentIdx;
+              const visibilityCls =
+                idx === 4
+                  ? 'hidden sm:block'
+                  : idx === 5
+                    ? 'hidden md:block'
+                    : idx >= 6
+                      ? 'hidden lg:block'
+                      : '';
               return (
                 <button
                   key={item.id}
@@ -552,16 +666,14 @@ function HeroCarousel({
                   onClick={() => onPick(item.title)}
                   className={cn(
                     'group relative rounded-xl overflow-hidden text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                    idx >= 5 && 'hidden sm:block',
-                    idx >= 6 && 'hidden md:block',
-                    idx >= 8 && 'hidden lg:block',
+                    visibilityCls,
                     active
                       ? 'ring-2 ring-accent scale-[1.04] shadow-xl shadow-black/60 z-10'
-                      : 'opacity-75 hover:opacity-100 hover:scale-[1.02] ring-1 ring-white/15'
+                      : 'opacity-80 hover:opacity-100 hover:scale-[1.02] ring-1 ring-white/15'
                   )}
                   title={`${item.title}${item.rating ? ` (${item.rating})` : ''}`}
                 >
-                  <div className="relative aspect-[3/4] sm:aspect-[16/10] lg:aspect-[4/3] bg-black/40">
+                  <div className="relative aspect-[16/10] lg:aspect-[16/10] bg-black/40">
                     <SmartImage
                       url={item.cover}
                       mode={imageProxyMode}

@@ -127,6 +127,12 @@ body {
   border-radius: 0.75rem;
 }
 
+/* 搜索历史下拉展开时与输入框无缝拼接，消除底部圆角断线 */
+.input.rounded-b-none {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
 /* 顶栏毛玻璃氛围强化 */
 header.sticky {
   backdrop-filter: blur(16px) saturate(140%);
