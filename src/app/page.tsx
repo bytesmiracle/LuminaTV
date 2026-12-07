@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
+import { PortalHome } from '@/components/portal-home';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
 import {
@@ -103,6 +104,10 @@ function HomeContent() {
   const router = useRouter();
   const { toast } = useToast();
   const urlQuery = searchParams.get('s') || '';
+  const urlTab = searchParams.get('tab') || '';
+  const urlCat = searchParams.get('cat') || '';
+  const isDiscoverTab = !urlQuery && urlTab === 'discover';
+  const isPortalHome = !urlQuery && !isDiscoverTab;
   // 精确订阅所需字段（对齐 live 页的做法）：搜索流式期间逐源写健康度、
   // 打开设置抽屉/历史面板等无关 store 变化，都不应触发首页整树重渲染
   const customAPIs = useAppStore((s) => s.customAPIs);
@@ -352,7 +357,7 @@ function HomeContent() {
     <div className="min-h-screen flex flex-col">
       <Header />
 
-      <main className="relative flex-1 max-w-6xl w-full mx-auto px-4 py-6">
+      <main className={cn('relative flex-1 w-full mx-auto px-4 py-5', isPortalHome ? 'max-w-7xl' : 'max-w-6xl')}>
         {/* 首屏氛围渐变 */}
         {!urlQuery && (
           <div
@@ -365,14 +370,9 @@ function HomeContent() {
           />
         )}
 
-        {/* 搜索区 */}
-        <section className={cn('flex flex-col items-center', urlQuery ? 'mb-6' : 'mt-8 mb-8')}>
-          {!urlQuery && (
-            <header className="text-center mb-6">
-              <h1 className="text-4xl sm:text-5xl font-bold brand-gradient">LibreTV</h1>
-            </header>
-          )}
-          {urlQuery && <h1 className="sr-only">LibreTV 视频搜索</h1>}
+        {/* 搜索区（门户首页保持紧凑居中，把首屏视觉重心留给大焦点轮播 Banner） */}
+        <section className={cn('flex flex-col items-center', isPortalHome ? 'mb-5' : 'mb-6')}>
+          <h1 className="sr-only">LibreTV 聚合影视</h1>
           {/* 定位容器比胶囊宽一圈：浮层按它的宽度对齐，接缝处不会与胶囊边框错位 1px */}
           <div ref={searchHistory.containerRef} className="relative w-full max-w-2xl">
             <form
@@ -752,8 +752,24 @@ function HomeContent() {
         )}
 
         {/* 首页推荐（有搜索时隐藏） */}
-        {!urlQuery && (
+        {/* 精选门户首页（优酷 / 腾讯 / 爱奇艺风）：点击左上角 L Logo 返回此页 */}
+        {isPortalHome && (
+          <PortalHome
+            onPickTitle={(title) => {
+              setInput(title);
+              runSearch(title);
+            }}
+            onOpenDiscover={(cat) => {
+              const target = cat ? `/?tab=discover&cat=${encodeURIComponent(cat)}` : '/?tab=discover';
+              router.push(target, { scroll: false });
+            }}
+          />
+        )}
+
+        {/* 点播片库多维筛选（点击顶栏「点播」或门户楼层「更多 ›」进入） */}
+        {isDiscoverTab && (
           <RecommendSection
+            initialCategory={urlCat || undefined}
             onPick={(title) => {
               setInput(title);
               runSearch(title);

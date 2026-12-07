@@ -102,9 +102,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           {/* 窄屏占位：把导航推到右侧（桌面搜索框已用 flex-1 占位，这里只为 <sm 留白） */}
           <div className="flex-1 sm:hidden" />
 
-          {/* 桌面 / 平板：完整导航 */}
+          {/* 桌面 / 平板：完整导航（Logo 回精选门户首页，点播进多维筛选片库） */}
           <nav className="hidden sm:flex items-center gap-1 ml-auto">
-            <HeaderLink href="/" active={pathname === '/' || pathname === '/watch'}>
+            <HeaderLink href="/?tab=discover" active={pathname === '/watch'}>
               点播
             </HeaderLink>
             <HeaderLink href="/live" active={pathname === '/live'}>
@@ -155,7 +155,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           >
             {/* 直播页顶栏有搜索框（<sm 隐藏）：这里补一个入口，进了直播页再搜频道 */}
             <div className="grid grid-cols-2 gap-1.5">
-              <MenuRow href="/" active={pathname === '/' || pathname === '/watch'} icon="home" onNavigate={closeMenu}>
+              <MenuRow href="/?tab=discover" active={pathname === '/watch'} icon="home" onNavigate={closeMenu}>
                 点播
               </MenuRow>
               <MenuRow href="/live" active={pathname === '/live'} icon="bolt" onNavigate={closeMenu}>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
 import {
@@ -85,21 +85,36 @@ const SCORE_FILTERS = [
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 /** 首页推荐区：数据源由设置决定（豆瓣热门 / Bangumi 新番放送 / 影视热榜），二选一展示 */
-export function RecommendSection({ onPick }: { onPick: (title: string) => void }) {
+export function RecommendSection({
+  onPick,
+  initialCategory,
+}: {
+  onPick: (title: string) => void;
+  initialCategory?: string;
+}) {
   const doubanEnabled = useAppStore((s) => s.doubanEnabled);
   const recommendSource = useAppStore((s) => s.recommendSource);
 
   if (!doubanEnabled) return null;
-  if (recommendSource === 'bangumi') return <BangumiView onPick={onPick} />;
-  if (recommendSource === 'hot-list') return <HotListView onPick={onPick} />;
-  return <DoubanView onPick={onPick} />;
+  if (recommendSource === 'bangumi' && !initialCategory) return <BangumiView onPick={onPick} />;
+  if (recommendSource === 'hot-list' && !initialCategory) return <HotListView onPick={onPick} />;
+  return <DoubanView onPick={onPick} initialCategory={initialCategory} />;
 }
 
 /**
  * 豆瓣多维片库筛选：大类 × 类型（支持单/多选）× 年代 × 地区 × 排序 × 评分区间 + 分页加载。
  */
-function DoubanView({ onPick }: { onPick: (title: string) => void }) {
-  const [category, setCategory] = useState('电影');
+function DoubanView({
+  onPick,
+  initialCategory,
+}: {
+  onPick: (title: string) => void;
+  initialCategory?: string;
+}) {
+  const [category, setCategory] = useState(initialCategory || '电影');
+  useEffect(() => {
+    if (initialCategory) setCategory(initialCategory);
+  }, [initialCategory]);
   const [genres, setGenres] = useState<string[]>([]);
   const [multiGenre, setMultiGenre] = useState(false);
   const [yearRange, setYearRange] = useState('');
