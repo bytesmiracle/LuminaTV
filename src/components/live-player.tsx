@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import Artplayer from 'artplayer';
 import Hls, { type HlsConfig } from 'hls.js';
 import { Spinner } from './states';
+import { prefersTouchPointer } from '@/lib/touch-pointer';
+import { ART_DEFAULT_CONTROL_HIDE_MS, TOUCH_CONTROL_HIDE_MS } from '@/lib/control-hide';
+import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
 
 /**
  * 直播播放器：与点播 player-shell 完全独立。
@@ -46,9 +49,11 @@ interface LivePlayerProps {
   /** 上一台/下一台：传入时注册为播放器控制条按钮（全屏内也可操作） */
   onPrevChannel?: () => void;
   onNextChannel?: () => void;
+  /** 音量放大（Web Audio 增益链）：默认关闭，关闭时完全不接入音频链路 */
+  volumeBoost: boolean;
 }
 
-export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePlayerProps) {
+export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoost }: LivePlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
@@ -66,10 +71,11 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
   const [osdTitle, setOsdTitle] = useState('');
   const osdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const playbackStartedRef = useRef(false);
-  const nativeFallbackPendingRef = useRef(false);
-  const propsRef = useRef({ title, onPrevChannel, onNextChannel });
-  propsRef.current = { title, onPrevChannel, onNextChannel };
+  /** 音量放大句柄（换台销毁播放器时释放）；用 ref 才能在设置变化时被另一个 effect 操作 */
+  const volumeBoostRef = useRef<VolumeBoostHandle | null>(null);
+  // 创建实例的 effect 不依赖 volumeBoost（换台才重建），起播回调靠这个 ref 读最新设置
+  const volumeBoostSettingRef = useRef(volumeBoost);
+  volumeBoostSettingRef.current = volumeBoost;
 
   // url 变化即换台：显示频道名 2.5s
   useEffect(() => {
@@ -88,104 +94,15 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
     hintTimerRef.current = setTimeout(() => setHint(''), 2500);
   };
 
-  // —— 挂载时创建一次 ArtPlayer（切台不销毁实例，保留全屏与音量状态） ——
   useEffect(() => {
-    if (!containerRef.current) return;
-    // 上一台/下一台：注册到播放器控制条（普通态与全屏均可见），未传不显示
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const controls: any[] = [];
-    const channelBtnSvg = (path: string) =>
-      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="${path}"/></svg>`;
-    if (propsRef.current.onPrevChannel) {
-      controls.push({
-        name: 'prev-channel',
-        position: 'left',
-        index: 0,
-        html: channelBtnSvg('M11 19l-7-7 7-7m8 14l-7-7 7-7'),
-        tooltip: '上一台',
-        click: () => propsRef.current.onPrevChannel?.(),
-      });
-    }
-    if (propsRef.current.onNextChannel) {
-      controls.push({
-        name: 'next-channel',
-        position: 'left',
-        index: 1,
-        html: channelBtnSvg('M13 5l7 7-7 7M5 5l7 7-7 7'),
-        tooltip: '下一台',
-        click: () => propsRef.current.onNextChannel?.(),
-      });
-    }
-    const art = new Artplayer({
-      container: containerRef.current,
-      url: '',
-      volume: 0.9,
-      autoplay: true,
-      // —— 直播态：关闭点播专属能力 ——
-      pip: true,
-      screenshot: false,
-      setting: false,
-      playbackRate: false,
-      aspectRatio: false,
-      fullscreen: true,
-      fullscreenWeb: true,
-      miniProgressBar: false,
-      hotkey: false,
-      mutex: true,
-      backdrop: true,
-      playsInline: true,
-      airplay: true,
-      theme: '#2563eb',
-      controls,
-      lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
-      moreVideoAttr: { playsInline: true },
-    });
-    artRef.current = art;
-    art.on('video:loadedmetadata', () => {
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (art as any).title = propsRef.current.title;
-      } catch { /* 忽略 */ }
-    });
-    art.on('video:playing', () => {
-      playbackStartedRef.current = true;
-      nativeFallbackPendingRef.current = false;
-      setLoading(false);
-      setShowPoster(false);
-      setError('');
-    });
-    art.on('video:error', () => {
-      // mpegts 走自身 ERROR 事件；原生直连失败改走代理重试期间不覆盖为致命报错
-      if (!mpegtsRef.current && !nativeFallbackPendingRef.current) {
-        setError('视频播放失败，请尝试其他频道');
-      }
-    });
-    art.on('ready', () => {
-      // 直播隐藏进度条（ArtPlayer 无原生 isLive 开关）
-      try {
-        const progress = art.controls?.progress as HTMLElement | undefined;
-        if (progress) progress.style.display = 'none';
-      } catch { /* 忽略 */ }
-    });
-
-    return () => {
-      if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
-      art.destroy();
-      artRef.current = null;
-    };
-  }, []);
-
-  // —— 切台 / 手动重试：仅切换底层流引擎，不重建 ArtPlayer ——
-  useEffect(() => {
-    const art = artRef.current;
-    if (!art || !url) return;
+    if (!containerRef.current || !url) return;
     setError('');
     setLoading(true);
     setShowPoster(true);
 
-    playbackStartedRef.current = false;
-    nativeFallbackPendingRef.current = false;
+    let playbackStarted = false;
     let disposed = false;
+    let destroyed = false;
     /** 原生播放注册的 error 监听清理函数（切台/销毁时调用） */
     let nativeCleanup: (() => void) | null = null;
 
@@ -201,11 +118,6 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
         try { nativeCleanup(); } catch { /* 忽略 */ }
         nativeCleanup = null;
       }
-      try {
-        art.video.pause();
-        art.video.removeAttribute('src');
-        art.video.load();
-      } catch { /* 忽略 */ }
     };
 
     /**
@@ -220,17 +132,15 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       failMessage?: string
     ) => {
       cleanupEngines();
-      nativeFallbackPendingRef.current = allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX);
       const onError = () => {
         video.removeEventListener('error', onError);
         nativeCleanup = null;
-        if (disposed) return;
+        if (disposed || destroyed) return;
         if (allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
           showHint('直连失败，改用代理重试...');
           setupNative(video, proxyUrl(url), false, failMessage);
           return;
         }
-        nativeFallbackPendingRef.current = false;
         setError(failMessage || '该地址不是可播放的直播流（内容可能是文件或错误提示）');
       };
       video.addEventListener('error', onError);
@@ -274,7 +184,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
         video.play().catch(() => {});
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (disposed) return;
+        if (disposed || destroyed) return;
         const httpCode = data.response?.code;
         const codeHint = httpCode ? `（HTTP ${httpCode}）` : '';
         if (!data.fatal) return;
@@ -288,7 +198,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
           setError('直播流解码失败，可能该频道编码不受当前浏览器支持，请尝试其他频道');
           return;
         }
-        if (!playbackStartedRef.current) {
+        if (!playbackStarted) {
           if (
             stage === 'direct' &&
             !mediaUrl.startsWith(STREAM_PROXY_PREFIX) &&
@@ -330,7 +240,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
         setError('FLV 播放模块加载失败，请检查网络后重试');
         return;
       }
-      if (disposed) return;
+      if (disposed || destroyed) return;
       if (!Mpegts.getFeatureList().mseLivePlayback) {
         setError('当前浏览器不支持 FLV 直播播放');
         return;
@@ -353,8 +263,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
       player.attachMediaElement(video);
       player.load();
       player.on(Mpegts.Events.ERROR, (errType: string) => {
-        if (disposed) return;
-        if (!playbackStartedRef.current && allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
+        if (disposed || destroyed) return;
+        if (!playbackStarted && allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
           showHint('直连失败，改用代理重试...');
           void setupFlv(video, proxyUrl(url), false);
           return;
@@ -365,18 +275,106 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
     };
 
     const engine = engineOf(url);
-    if (engine === 'flv') {
-      void setupFlv(art.video, url, true);
-    } else if (engine === 'native') {
-      setupNative(art.video, url, true);
-    } else {
-      setupHls(art.video, url, 'direct');
+    // 上一台/下一台：注册到播放器控制条（普通态与全屏均可见），未传不显示
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const controls: any[] = [];
+    const channelBtnSvg = (path: string) =>
+      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><path d="${path}"/></svg>`;
+    if (onPrevChannel) {
+      controls.push({
+        name: 'prev-channel',
+        position: 'left',
+        index: 0,
+        html: channelBtnSvg('M11 19l-7-7 7-7m8 14l-7-7 7-7'),
+        tooltip: '上一台',
+        click: () => onPrevChannel(),
+      });
     }
+    if (onNextChannel) {
+      controls.push({
+        name: 'next-channel',
+        position: 'left',
+        index: 1,
+        html: channelBtnSvg('M13 5l7 7-7 7M5 5l7 7-7 7'),
+        tooltip: '下一台',
+        click: () => onNextChannel(),
+      });
+    }
+    // 触屏没有 hover，原生 3 秒自动隐藏会让直播控制栏（上一台/下一台）点不到
+    // （issue #937）：触屏常驻、由点按视频 toggle 收起；桌面行为不变
+    const touchPointer = prefersTouchPointer();
+    if (touchPointer) Artplayer.CONTROL_HIDE_TIME = TOUCH_CONTROL_HIDE_MS;
 
-    // 15s 内未起播则主动断流并提示，避免后台长连接持续占带宽
+    const art = new Artplayer({
+      container: containerRef.current,
+      url,
+      // 原生容器统一用 'mp4'（仅用于选择处理函数，实际容器由浏览器嗅探）
+      type: engine === 'flv' ? 'flv' : engine === 'native' ? 'mp4' : 'm3u8',
+      volume: 0.9,
+      autoplay: true,
+      // —— 直播态：关闭点播专属能力 ——
+      pip: true,
+      screenshot: false,
+      setting: false,
+      playbackRate: false,
+      aspectRatio: false,
+      fullscreen: true,
+      fullscreenWeb: true,
+      miniProgressBar: false,
+      hotkey: false,
+      mutex: true,
+      backdrop: true,
+      playsInline: true,
+      airplay: true,
+      theme: '#2563eb',
+      controls,
+      lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
+      moreVideoAttr: { playsInline: true },
+      customType: {
+        m3u8: (video: HTMLVideoElement) => {
+          setupHls(video, url, 'direct');
+        },
+        flv: (video: HTMLVideoElement) => {
+          void setupFlv(video, url, true);
+        },
+        mp4: (video: HTMLVideoElement) => {
+          setupNative(video, url, true);
+        },
+      },
+    });
+    artRef.current = art;
+    art.on('video:loadedmetadata', () => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (art as any).title = title;
+      } catch { /* 忽略 */ }
+    });
+    art.on('video:playing', () => {
+      playbackStarted = true;
+      setLoading(false);
+      setShowPoster(false);
+      setError('');
+      // 音量放大：起播后（src 已就绪）才挂增益图。默认关闭时完全不接入；
+      // 跨域直连流会自动跳过，代理/hls.js 的 blob: 源可安全放大；失败一律原样播放。
+      if (volumeBoostSettingRef.current && !volumeBoostRef.current) {
+        volumeBoostRef.current = attachVolumeBoost(art.video);
+      }
+    });
+    art.on('video:error', () => {
+      // mpegts 走自身 ERROR 事件；这里兜底其它未知错误
+      if (!mpegtsRef.current) setError('视频播放失败，请尝试其他频道');
+    });
+    art.on('ready', () => {
+      // 直播隐藏进度条（ArtPlayer 无原生 isLive 开关）
+      try {
+        const progress = art.controls?.progress as HTMLElement | undefined;
+        if (progress) progress.style.display = 'none';
+      } catch { /* 忽略 */ }
+    });
+
+    // 15s 内未起播则提示
     const startTimer = setTimeout(() => {
-      if (!playbackStartedRef.current && !disposed) {
-        cleanupEngines();
+      if (!playbackStarted && !disposed && !destroyed) {
         setError('频道加载超时，可能该源已失效，请尝试其他频道');
       }
     }, 15000);
@@ -384,9 +382,32 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel }: LivePla
     return () => {
       disposed = true;
       clearTimeout(startTimer);
+      if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
       cleanupEngines();
+      volumeBoostRef.current?.dispose();
+      volumeBoostRef.current = null;
+      art.destroy();
+      artRef.current = null;
+      // CONTROL_HIDE_TIME 是全局 static：恢复库默认值，避免影响后续挂载的其它播放器
+      if (touchPointer) Artplayer.CONTROL_HIDE_TIME = ART_DEFAULT_CONTROL_HIDE_MS;
+      destroyed = true;
     };
-  }, [url, retryNonce]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, retryNonce, onPrevChannel, onNextChannel]);
+
+  // —— 音量放大开关：播放中改设置即时生效，不必等重新起播 ——
+  // 关闭走「单位增益直通」而不是拆链：createMediaElementSource 之后元素输出只走
+  // 音频图，拆链会永久静音且无法恢复直连，所以只旁路增益与限幅。
+  useEffect(() => {
+    const video = artRef.current?.video as HTMLVideoElement | undefined;
+    if (!video) return;
+    if (volumeBoost) {
+      volumeBoostRef.current = attachVolumeBoost(video) ?? volumeBoostRef.current;
+      volumeBoostRef.current?.setBoost(true);
+    } else {
+      volumeBoostRef.current?.setBoost(false);
+    }
+  }, [volumeBoost]);
 
   return (
     <div className="relative w-full h-full">

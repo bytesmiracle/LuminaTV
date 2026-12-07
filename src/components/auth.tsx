@@ -6,8 +6,6 @@ import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
 import type { AuthStatusResponse } from '@/lib/types';
 import { useToast } from './toast';
-import { Icon } from './icon';
-import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 
 /**
  * 认证上下文：
@@ -99,14 +97,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 登录前以 401 失败的查询（如豆瓣推荐）需要重新拉取
     queryClient.invalidateQueries();
     toast('验证成功', 'success');
-    // 未登录时 /api/status 不下发敏感预置源，登录成功后必须强制重新拉取最新状态再导入预置源
+    // 预置订阅（DEFAULT_SUBSCRIPTIONS）的首屏同步发生在登录之前，会 401 静默失败，
+    // 这里用缓存中的 /api/status 补跑一次（缓存缺失时回落为一次请求）
     try {
-      const status = await queryClient.fetchQuery<AuthStatusResponse>({
-        queryKey: STATUS_QUERY_KEY,
-        queryFn: () => api.status(),
-        staleTime: 0,
-      });
-      if (status) await applyEnvPresets(status);
+      const cached = queryClient.getQueryData<AuthStatusResponse>(STATUS_QUERY_KEY);
+      const status =
+        cached ??
+        (await queryClient.fetchQuery<AuthStatusResponse>({
+          queryKey: STATUS_QUERY_KEY,
+          queryFn: () => api.status(),
+          staleTime: 0,
+        }));
+      if (status) await applyEnvPresets(status, { verified: true });
     } catch {
       // 补拉预置数据失败不影响登录后的正常使用
     }
@@ -138,14 +140,19 @@ function LoginModal({
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  useFocusTrap(true, panelRef, {
-    initialFocusRef: setupRequired ? undefined : inputRef,
-    onEscape: onClose,
-  });
-  useBodyScrollLock(true);
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [onClose]);
 
   const submit = async () => {
     if (!password.trim() || loading) return;
@@ -172,24 +179,14 @@ function LoginModal({
       }}
     >
       <div
-        ref={panelRef}
-        tabIndex={-1}
-        className="relative bg-surface-raised rounded-xl p-6 w-full max-w-sm mx-4 shadow-2xl overscroll-contain outline-none"
+        className="bg-surface-raised rounded-xl p-6 w-full max-w-sm mx-4 shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-label={setupRequired ? '需要配置密码' : '访问验证'}
       >
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭"
-          className="absolute top-3 right-3 p-1.5 rounded-md text-muted hover:text-content hover:bg-hover transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-        >
-          <Icon name="close" className="w-4 h-4" />
-        </button>
         {setupRequired ? (
           <>
-            <h2 className="text-lg font-semibold text-content mb-3 pr-8">需要配置密码</h2>
+            <h2 className="text-lg font-semibold text-content mb-3">需要配置密码</h2>
             <p className="text-sm text-muted leading-relaxed">
               为确保安全，必须设置 <code className="text-accent">PASSWORD</code> 环境变量才能使用本服务。
               请联系管理员在部署配置中添加该变量后重启服务。
@@ -197,7 +194,7 @@ function LoginModal({
           </>
         ) : (
           <>
-            <h2 className="text-lg font-semibold text-content mb-1 pr-8">访问验证</h2>
+            <h2 className="text-lg font-semibold text-content mb-1">访问验证</h2>
             <p className="text-sm text-muted mb-4">请输入密码继续访问</p>
             <form
               onSubmit={(e) => {
@@ -208,21 +205,15 @@ function LoginModal({
               <input
                 ref={inputRef}
                 type="password"
-                name="password"
-                aria-label="访问密码"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="input w-full"
                 placeholder="密码"
                 autoComplete="current-password"
               />
-              {error && (
-                <p role="alert" className="mt-2 text-sm text-danger">
-                  {error}
-                </p>
-              )}
+              {error && <p className="mt-2 text-sm text-danger">{error}</p>}
               <button type="submit" className="btn-primary w-full mt-4" disabled={loading || !password.trim()}>
-                {loading ? '验证中…' : '进入'}
+                {loading ? '验证中...' : '进入'}
               </button>
             </form>
           </>

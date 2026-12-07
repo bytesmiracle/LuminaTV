@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { BodyTooLargeError, readTextWithLimit } from '@/lib/fetch-utils';
+import { readTextWithLimit } from '@/lib/upstream-limits';
 import { MAX_LIVE_SOURCES, MAX_VOD_SOURCES } from '@/lib/source-list';
 import { MAX_PUBLISH_BYTES, publishSourceList } from '@/lib/source-list-publish';
 
@@ -63,10 +63,10 @@ export async function POST(req: Request) {
 
   let raw: unknown;
   try {
-    const bodyText = await readTextWithLimit(req, MAX_PUBLISH_BYTES * 2);
+    const bodyText = await readTextWithLimit(req as unknown as Response, MAX_PUBLISH_BYTES * 2, '发布请求体');
     raw = JSON.parse(bodyText);
   } catch (err) {
-    if (err instanceof BodyTooLargeError) {
+    if (err instanceof Error && err.message.includes('体积超出上限')) {
       return NextResponse.json({ error: '请求体过大，无法发布' }, { status: 413 });
     }
     return NextResponse.json({ error: '请求内容不是合法 JSON' }, { status: 400 });

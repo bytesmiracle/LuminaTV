@@ -14,7 +14,7 @@ import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-his
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { isRelevant, normalizeTitle } from '@/lib/cms-parser';
 import { useToast } from '@/components/toast';
-import { EmptyState, ErrorState } from '@/components/states';
+import { EmptyState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
 
@@ -63,8 +63,13 @@ function HomeContent() {
     envSources.find((a) => a.key === key)?.name ??
     key;
 
-  const selectedSources = useMemo(() => {
-    // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索
+  /**
+   * 本次搜索「配置层面」实际参与的源：去重复、校验 URL、排除停用订阅。
+   * 刻意不按 sourceHealth 过滤——健康度会在流式搜索中被 onSource 实时改写，
+   * 若把它放进 queryKey / 分母，会出现 5/4 的进度、结果区被 NoSourceGuide 顶掉，
+   * 甚至触发 React Query 在搜索中途 refetch。健康度只在 queryFn 发起时取一次快照。
+   */
+  const querySources = useMemo(() => {
     const seen = new Set<string>();
     return selectedKeys
       .map((key) => resolveSource({ customAPIs, envSources }, key))
@@ -73,11 +78,14 @@ function HomeContent() {
         seen.add(s.key);
         return true;
       })
-      // 自动停用期内的源不参与搜索（到期自动恢复）
-      .filter((s) => !isSourceDisabled({ sourceHealth }, s.key))
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key));
-  }, [customAPIs, envSources, selectedKeys, sourceHealth, subscriptions]);
+  }, [customAPIs, envSources, selectedKeys, subscriptions]);
+  // 源地址 / 订阅启停 / 勾选集合变化时缓存必须失效；健康度变化不进 key。
+  const querySourceSignature = useMemo(
+    () => querySources.map((s) => `${s.key}:${s.url}`).join('|'),
+    [querySources]
+  );
   const disabledSources = useMemo(
     () => selectedKeys.filter((key) => isSourceDisabled({ sourceHealth }, key)),
     [selectedKeys, sourceHealth]
@@ -91,23 +99,18 @@ function HomeContent() {
     [selectedKeys, sourceHealth, subscriptions]
   );
 
-  // 仅将用户主动变更的订阅停用状态纳入缓存键（绝不依赖搜中实时变化的 sourceHealth，避免搜中重启）
-  const disabledSubKey = useMemo(
-    () =>
-      subscriptions
-        .filter((s) => s.enabled === false)
-        .map((s) => s.url)
-        .sort()
-        .join('|'),
-    [subscriptions]
-  );
-
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, selectedKeys, yellowFilter, disabledSubKey],
+    queryKey: ['search', urlQuery, querySourceSignature, yellowFilter],
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
     queryFn: ({ signal }) => {
       setStreamedOutcomes([]);
-      return api.search(urlQuery.slice(0, 100), selectedSources, yellowFilter, {
+      // 健康度取「请求发起时」的快照：后续 onSource 改写不会改 queryKey，
+      // 也不会让分母/空状态在搜索半途缩水。
+      const sources = querySources.filter(
+        (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
+      );
+      if (sources.length === 0) return { list: [], failures: [] };
+      return api.search(urlQuery.slice(0, 100), sources, yellowFilter, {
         signal,
         // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
         onSource: (outcome) => {
@@ -123,7 +126,7 @@ function HomeContent() {
         },
       });
     },
-    enabled: Boolean(urlQuery) && selectedSources.length > 0,
+    enabled: Boolean(urlQuery) && querySources.length > 0,
     // 5 分钟内从播放页返回时直接使用缓存，不重新搜索（服务端另有 60s 结果缓存兜底）
     staleTime: 300_000,
   });
@@ -138,7 +141,7 @@ function HomeContent() {
       inputRef.current?.focus();
       return;
     }
-    if (selectedSources.length === 0) {
+    if (querySources.length === 0) {
       toast('请先在设置中添加并勾选点播源', 'warning');
       return;
     }
@@ -178,35 +181,10 @@ function HomeContent() {
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
-  // 年度过滤
-  const [selectedYear, setSelectedYear] = useState<string>('all');
-  // 从结果中动态统计年份列表
-  const availableYears = useMemo(() => {
-    const yearsSet = new Set<string>();
-    groups.forEach((g) => {
-      if (g.year && /^\d{4}$/.test(g.year)) {
-        yearsSet.add(g.year);
-      }
-    });
-    return Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
-  }, [groups]);
-
-  // 按选中年份过滤
-  const filteredGroups = useMemo(() => {
-    if (selectedYear === 'all') return groups;
-    if (selectedYear === 'other') return groups.filter((g) => !g.year || !/^\d{4}$/.test(g.year));
-    return groups.filter((g) => g.year === selectedYear);
-  }, [groups, selectedYear]);
-
-  // 当搜索关键词变化时，重置年份过滤器
-  useEffect(() => {
-    setSelectedYear('all');
-  }, [urlQuery]);
-
-  // 分批渲染：新一次搜索（filteredGroups 变化）时重置回首批
+  // 分批渲染：新一次搜索（groups 变化）时重置回首批
   const [visibleCount, setVisibleCount] = useState(RESULT_PAGE_SIZE);
-  const visibleGroups = useMemo(() => filteredGroups.slice(0, visibleCount), [filteredGroups, visibleCount]);
-  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [filteredGroups]);
+  const visibleGroups = useMemo(() => groups.slice(0, visibleCount), [groups, visibleCount]);
+  useEffect(() => setVisibleCount(RESULT_PAGE_SIZE), [groups]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -333,7 +311,7 @@ function HomeContent() {
                 “<span className="text-content">{urlQuery}</span>” 的搜索结果
                 {isSearching ? (
                   <span className="text-faint">
-                    （已就绪 {streamedOutcomes.length}/{selectedSources.length} 个源…）
+                    （已就绪 {streamedOutcomes.length}/{querySources.length} 个源…）
                   </span>
                 ) : (
                   searchQuery.data && (
@@ -371,46 +349,7 @@ function HomeContent() {
               </div>
             )}
 
-            {/* 年份快捷过滤器 */}
-            {availableYears.length > 0 && (
-              <div className="mb-4 flex flex-wrap items-center gap-1.5 p-2 bg-chip/40 rounded-xl border border-line/60">
-                <span className="text-xs text-faint mr-1 flex items-center gap-1">
-                  <Icon name="filter" className="w-3.5 h-3.5" /> 年份:
-                </span>
-                <button
-                  type="button"
-                  className={cn(
-                    'px-2.5 py-1 rounded-lg text-xs transition-colors',
-                    selectedYear === 'all'
-                      ? 'bg-accent text-on-accent font-medium'
-                      : 'bg-chip text-muted hover:text-content hover:bg-hover'
-                  )}
-                  onClick={() => setSelectedYear('all')}
-                >
-                  全部 ({groups.length})
-                </button>
-                {availableYears.slice(0, 10).map((y) => {
-                  const count = groups.filter((g) => g.year === y).length;
-                  return (
-                    <button
-                      key={y}
-                      type="button"
-                      className={cn(
-                        'px-2.5 py-1 rounded-lg text-xs transition-colors',
-                        selectedYear === y
-                          ? 'bg-accent text-on-accent font-medium'
-                          : 'bg-chip text-muted hover:text-content hover:bg-hover'
-                      )}
-                      onClick={() => setSelectedYear(y)}
-                    >
-                      {y} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedSources.length === 0 ? (
+            {querySources.length === 0 ? (
               <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
             ) : list.length > 0 ? (
               <>
@@ -419,28 +358,24 @@ function HomeContent() {
                     <AggregatedCard
                       key={group.key}
                       group={group}
+                      sources={querySources}
                       onOpen={(item) => setDetailItem(item)}
                     />
                   ))}
                 </div>
-                {filteredGroups.length > visibleCount && (
+                {groups.length > visibleCount && (
                   <div className="flex justify-center mt-4">
                     <button
                       className="btn-ghost btn-sm"
                       onClick={() => setVisibleCount((v) => v + RESULT_PAGE_SIZE)}
                     >
-                      加载更多（还有 {filteredGroups.length - visibleCount} 部）
+                      加载更多（还有 {groups.length - visibleCount} 部）
                     </button>
                   </div>
                 )}
               </>
             ) : isSearching ? (
               <ResultsSkeleton />
-            ) : searchQuery.isError ? (
-              <ErrorState
-                message={searchQuery.error instanceof Error ? searchQuery.error.message : '搜索请求失败，请检查网络后重试'}
-                onRetry={() => void searchQuery.refetch()}
-              />
             ) : (
               <EmptyState
                 icon="search"

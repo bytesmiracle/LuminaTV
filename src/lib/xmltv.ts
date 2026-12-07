@@ -16,6 +16,9 @@ const ATTR_RE = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
 const TITLE_RE = /<title(?:\s[^>]*)?>([\s\S]*?)<\/title>/i;
 const DESC_RE = /<desc(?:\s[^>]*)?>([\s\S]*?)<\/desc>/i;
 
+/** 解压后硬上限：防止压缩炸弹把整个 Node 进程内存吃满 */
+export const MAX_XMLTV_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
+
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** 安全解码码点：畸形实体（越界/NaN）返回空串而非抛 RangeError，避免单条脏数据毁掉整份 EPG */
@@ -68,8 +71,6 @@ function extractAttrs(attrText: string): Record<string, string> {
   return attrs;
 }
 
-const MAX_XMLTV_DECOMPRESSED_BYTES = 100 * 1024 * 1024; // 100MB 上限，防 Gzip Bomb OOM
-
 /**
  * 解析 XMLTV 内容。string 直接入扫描；Buffer 自动识别 gzip（1f 8b 魔数）解压。
  * 只保留 `[now, now + windowMs]` 窗口内的节目，按频道分组并按开播时间排序。
@@ -81,10 +82,18 @@ export function parseXmltv(
 ): Map<string, EpgProgram[]> {
   let text: string;
   if (Buffer.isBuffer(content)) {
-    text =
-      content.length >= 2 && content[0] === 0x1f && content[1] === 0x8b
-        ? gunzipSync(content, { maxOutputLength: MAX_XMLTV_DECOMPRESSED_BYTES }).toString('utf8')
-        : content.toString('utf8');
+    if (content.length >= 2 && content[0] === 0x1f && content[1] === 0x8b) {
+      try {
+        text = gunzipSync(content, { maxOutputLength: MAX_XMLTV_DECOMPRESSED_BYTES }).toString('utf8');
+      } catch (err) {
+        if ((err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') {
+          throw new Error(`节目单解压后超过上限（${Math.round(MAX_XMLTV_DECOMPRESSED_BYTES / 1024 / 1024)}MB）`);
+        }
+        throw err;
+      }
+    } else {
+      text = content.toString('utf8');
+    }
   } else {
     text = content;
   }
