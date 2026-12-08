@@ -57,15 +57,38 @@ const SEED_VOD_SOURCES = [
   { name: '樱花资源', url: 'https://m3u8.apiyhzy.com/api.php/provide/vod' },
   { name: '天涯资源', url: 'https://tyyszy.com/api.php/provide/vod' },
   { name: '百度云资源', url: 'https://api.apibdzy.com/api.php/provide/vod' },
+  { name: '卧龙资源', url: 'https://collect.wolongzy.cc/api.php/provide/vod' },
+  { name: '索尼资源', url: 'https://suoniapi.com/api.php/provide/vod' },
+  { name: '红牛资源1', url: 'https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8' },
+  { name: '电影天堂', url: 'http://caiji.dyttzyapi.com/api.php/provide/vod' },
+  { name: '快车资源', url: 'https://caiji.kczyapi.com/api.php/provide/vod' },
+  { name: '闪电资源', url: 'https://sdzyapi.com/api.php/provide/vod' },
+  { name: '虎牙资源', url: 'https://www.huyaapi.com/api.php/provide/vod' },
+  { name: '飘零资源', url: 'https://p2100.net/api.php/provide/vod' },
+  { name: '魔爪资源', url: 'https://mozhuazy.com/api.php/provide/vod' },
+  { name: '爱坤资源2', url: 'https://ikunzyapi.com/api.php/provide/vod/from/ikm3u8' },
+  { name: '猫眼资源', url: 'https://api.maoyanapi.top/api.php/provide/vod' },
+  { name: '极速资源2', url: 'https://jszyapi.com/api.php/provide/vod/from/jsm3u8' },
+  { name: '豆瓣资源', url: 'https://caiji.dbzy.tv/api.php/provide/vod' },
+  { name: 'U酷资源', url: 'https://api.ukuapi88.com/api.php/provide/vod' },
+  { name: '旺旺短剧', url: 'https://wwzy.tv/api.php/provide/vod' },
 ];
 
-// 种子直播源（免费公开 FTA 直播源）
+// 种子直播源（免费公开 FTA 与社区开源直播源）
 const SEED_LIVE_SOURCES = [
   { name: '中国大陆公开电视 (iptv-org)', url: 'https://iptv-org.github.io/iptv/countries/cn.m3u' },
   { name: '香港公开电视 (iptv-org)', url: 'https://iptv-org.github.io/iptv/countries/hk.m3u' },
   { name: '台湾公开电视 (iptv-org)', url: 'https://iptv-org.github.io/iptv/countries/tw.m3u' },
+  { name: '华语公开电视合集 (iptv-org)', url: 'https://iptv-org.github.io/iptv/languages/zho.m3u' },
   { name: '国际体育公开台 (iptv-org)', url: 'https://iptv-org.github.io/iptv/categories/sports.m3u' },
   { name: '国际新闻公开台 (iptv-org)', url: 'https://iptv-org.github.io/iptv/categories/news.m3u' },
+  { name: '国际电影公开台 (iptv-org)', url: 'https://iptv-org.github.io/iptv/categories/movies.m3u' },
+  { name: '国际纪录片公开台 (iptv-org)', url: 'https://iptv-org.github.io/iptv/categories/documentary.m3u' },
+  { name: '国际娱乐公开台 (iptv-org)', url: 'https://iptv-org.github.io/iptv/categories/entertainment.m3u' },
+  { name: '开源直播精选 (YueChan/Live)', url: 'https://raw.githubusercontent.com/YueChan/Live/main/IPTV.m3u' },
+  { name: '开源直播精选 (suxuang/myIPTV)', url: 'https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u' },
+  { name: '开源直播精选 (fanmingming/live)', url: 'https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/ipv6.m3u' },
+  { name: '开源直播精选 (Guovin/iptv-api)', url: 'https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/result.m3u' },
 ];
 
 function normalizeUrl(raw) {
@@ -111,41 +134,53 @@ async function fetchTextSafe(url, timeoutMs = 8000, headers = { 'User-Agent': UA
   }
 }
 
-/** 1. 从 GitHub 近期活跃 / 高星仓库中自动发现候选点播源与直播源 */
+/** 1. 从 GitHub 近期活跃 / 高星仓库中广泛发现候选点播源与直播源 */
 async function discoverFromGitHub() {
   const vodFound = new Map();
   const liveFound = new Map();
-  const sinceDate = new Date(Date.now() - 45 * MS_PER_DAY).toISOString().slice(0, 10);
+  const sinceDate = new Date(Date.now() - 180 * MS_PER_DAY).toISOString().slice(0, 10);
 
   const repoQueries = [
-    `LibreTV OR MoonTV OR LunaTV pushed:>${sinceDate}`,
-    `TVBox vod api pushed:>${sinceDate} stars:>10`,
-    `iptv china m3u pushed:>${sinceDate} stars:>20`,
+    `LibreTV OR MoonTV OR LunaTV OR KatelyaTV pushed:>${sinceDate}`,
+    `TVBox vod OR api.php pushed:>${sinceDate} stars:>5`,
+    `maccms OR 采集站 OR 影视源 pushed:>${sinceDate}`,
+    `TVBox config json stars:>50`,
+    `iptv china m3u pushed:>${sinceDate} stars:>10`,
+    `iptv live m3u pushed:>${sinceDate} stars:>30`,
+    `chinese iptv m3u stars:>50`,
   ];
 
+  const probePaths = [
+    'config.json', 'vod.json', 'sources.json', 'tvbox.json', 'api.json', 'box.json',
+    'libretv.json', 'moontv.json', 'luna.json', 'README.md',
+    'live.m3u', 'iptv.m3u', 'cn.m3u', 'ipv4.m3u', 'index.m3u', 'all.m3u',
+    'tv/m3u/ipv6.m3u', 'output/result.m3u', 'dist/iptv.m3u',
+  ];
+
+  const seenRawUrls = new Set();
   const candidateFiles = [];
   for (const q of repoQueries) {
-    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=8`;
+    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=15`;
     const data = await fetchJsonSafe(url, 10_000, githubHeaders());
     for (const repo of data?.items || []) {
       const branch = repo.default_branch || 'main';
       const fullName = repo.full_name;
-      for (const file of ['config.json', 'vod.json', 'sources.json', 'tvbox.json', 'live.m3u', 'iptv.m3u', 'cn.m3u']) {
-        candidateFiles.push({
-          repo: fullName,
-          rawUrl: `https://raw.githubusercontent.com/${fullName}/${branch}/${file}`,
-        });
+      for (const file of probePaths) {
+        const rawUrl = `https://raw.githubusercontent.com/${fullName}/${branch}/${file}`;
+        if (seenRawUrls.has(rawUrl)) continue;
+        seenRawUrls.add(rawUrl);
+        candidateFiles.push({ repo: fullName, rawUrl });
       }
     }
   }
 
   // 并发限流抓取候选配置文件
-  const CONCURRENCY = 6;
+  const CONCURRENCY = 12;
   let idx = 0;
   async function worker() {
     while (idx < candidateFiles.length) {
       const item = candidateFiles[idx++];
-      const text = await fetchTextSafe(item.rawUrl, 6000);
+      const text = await fetchTextSafe(item.rawUrl, 5500);
       if (!text) continue;
 
       if (item.rawUrl.endsWith('.m3u')) {
@@ -158,7 +193,16 @@ async function discoverFromGitHub() {
         continue;
       }
 
-      // 从 JSON 文本中提取点播 API 与直播 M3U 链接
+      // 优先尝试结构化提取 {"name":"...", "api/url":"https://.../api.php/provide/vod"} 的真实中文源名
+      const namedRe = /"name"\s*:\s*"([^"]{2,20})"[^}]{0,160}?"(?:api|url)"\s*:\s*"(https?:\/\/[^"]+(?:api\.php\/provide\/vod|inc\/apijson\.php)[^"]*)"/gi;
+      for (const m of text.matchAll(namedRe)) {
+        const norm = normalizeUrl(m[2]);
+        if (norm && !vodFound.has(norm)) {
+          vodFound.set(norm, { name: m[1].trim(), url: norm });
+        }
+      }
+
+      // 兜底正则提取所有点播 API 与直播 M3U 链接
       for (const match of text.matchAll(VOD_URL_RE)) {
         const norm = normalizeUrl(match[0]);
         if (norm && !vodFound.has(norm)) {
@@ -434,17 +478,17 @@ async function main() {
     if (!liveMap.has(url)) liveMap.set(url, { name: s.name, url });
   }
 
-  const vodCandidates = [...vodMap.values()].slice(0, 80);
-  const liveCandidates = [...liveMap.values()].slice(0, 30);
+  const vodCandidates = [...vodMap.values()].slice(0, 220);
+  const liveCandidates = [...liveMap.values()].slice(0, 80);
 
   console.log(`[2/4] 多轮验证点播源 (${vodCandidates.length} 个)...`);
-  const vodResults = await runPool(vodCandidates, 6, async (s) => ({
+  const vodResults = await runPool(vodCandidates, 10, async (s) => ({
     source: s,
     check: await verifyVodSource(s),
   }));
 
   console.log(`[3/4] 多轮验证直播源 (${liveCandidates.length} 个)...`);
-  const liveResults = await runPool(liveCandidates, 4, async (s) => ({
+  const liveResults = await runPool(liveCandidates, 8, async (s) => ({
     source: s,
     check: await verifyLiveSource(s),
   }));

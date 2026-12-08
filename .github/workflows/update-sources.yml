@@ -52,3 +52,5 @@ jobs:
           fi
           git commit -m "chore(sources): daily auto-verified VOD & live sources update"
           git push
+          # 推送后立即刷新 jsDelivr CDN 缓存，客户端点同步可秒级拉到最新源
+          curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/sources/lumina-sources.json" || true
