@@ -69,7 +69,8 @@ export async function GET(req: NextRequest) {
 
       const upstream = await fetch(streamUrl, {
         headers: upstreamHeaders,
-        signal: combineSignal(req, 15_000),
+        // 视频流按客户端连接生命周期控制，不设固定 15s 总时长超时，避免播到一半被掐断刷屏
+        signal: req.signal,
       });
 
       if (!upstream.ok && upstream.status !== 206) {

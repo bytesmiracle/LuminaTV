@@ -19,14 +19,32 @@ export default function ErrorPage({
     console.error('[LibreTV] 页面渲染异常:', error);
   }, [error]);
 
+  const isChunkError =
+    /ChunkLoadError|Loading chunk|Failed to fetch dynamically imported module/i.test(
+      `${error.name} ${error.message}`
+    );
+
   return (
     <div className="min-h-screen flex flex-col">
-      <main className="flex-1 flex items-center justify-center px-4">
+      <main className="flex-1 flex flex-col items-center justify-center px-4 gap-3">
         <ErrorState
-          message="页面出了点问题，请重试。若持续失败请返回首页。"
-          onRetry={reset}
-          retryLabel="重试"
+          message={
+            isChunkError
+              ? '站点刚刚完成更新，请刷新页面加载最新版本。'
+              : '页面出了点问题，请重试。若持续失败请返回首页。'
+          }
+          onRetry={() => {
+            if (isChunkError) window.location.reload();
+            else reset();
+          }}
+          retryLabel={isChunkError ? '刷新页面' : '重试'}
         />
+        {error?.message && (
+          <p className="text-[11px] text-faint/80 max-w-md text-center break-all">
+            {error.name ? `${error.name}: ` : ''}
+            {error.message}
+          </p>
+        )}
       </main>
       <footer className="border-t border-line py-4">
         <p className="text-center text-xs text-faint">
