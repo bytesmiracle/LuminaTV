@@ -172,12 +172,45 @@ func pickPort(preferred int) int {
 
 // ========================= 子进程环境 =========================
 
+func loadDotEnv(envPath string) map[string]string {
+	res := make(map[string]string)
+	b, err := os.ReadFile(envPath)
+	if err != nil {
+		return res
+	}
+	for _, raw := range strings.Split(string(b), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		}
+		i := strings.IndexByte(line, '=')
+		if i <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(line[:i])
+		v := strings.TrimSpace(line[i+1:])
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		if k != "" {
+			res[k] = v
+		}
+	}
+	return res
+}
+
 func buildEnv(proxy string, port int, appDir string) []string {
 	drop := map[string]bool{
 		"HTTP_PROXY": true, "HTTPS_PROXY": true, "http_proxy": true, "https_proxy": true,
 		"NO_PROXY": true, "no_proxy": true, "NODE_USE_ENV_PROXY": true,
 	}
-	out := make([]string, 0, len(os.Environ())+6)
+	// Next.js standalone (node server.js) 不会自动读取 app/.env，
+	// 必须由启动器显式加载并注入子进程环境，确保 PASSWORD / DEFAULT_SOURCES / DEFAULT_LIVE_SOURCES / DEFAULT_SUBSCRIPTIONS 全部生效。
+	dotEnv := loadDotEnv(filepath.Join(appDir, ".env"))
+	out := make([]string, 0, len(os.Environ())+len(dotEnv)+8)
 	for _, e := range os.Environ() {
 		k := e
 		if i := strings.IndexByte(e, '='); i > 0 {
@@ -186,7 +219,25 @@ func buildEnv(proxy string, port int, appDir string) []string {
 		if drop[k] {
 			continue
 		}
+		// 若 app/.env 显式定义了该变量，以 app/.env 为准（避免宿主机旧环境变量覆盖便携包配置）
+		if _, exists := dotEnv[k]; exists {
+			continue
+		}
 		out = append(out, e)
+	}
+	portStr := strconv.Itoa(port)
+	for k, v := range dotEnv {
+		if drop[k] {
+			continue
+		}
+		if k == "DEFAULT_LIVE_SOURCES" {
+			v = strings.ReplaceAll(v, "127.0.0.1:8080/sports.m3u", "127.0.0.1:"+portStr+"/sports.m3u")
+			v = strings.ReplaceAll(v, "127.0.0.1:2026/sports.m3u", "127.0.0.1:"+portStr+"/sports.m3u")
+		}
+		out = append(out, k+"="+v)
+	}
+	if _, hasLive := dotEnv["DEFAULT_LIVE_SOURCES"]; !hasLive {
+		out = append(out, fmt.Sprintf(`DEFAULT_LIVE_SOURCES=[{"name":"体育直播","url":"http://127.0.0.1:%d/sports.m3u"}]`, port))
 	}
 	out = append(out, "NODE_USE_ENV_PROXY=1")
 	if proxy != "" {
@@ -194,26 +245,7 @@ func buildEnv(proxy string, port int, appDir string) []string {
 	} else {
 		out = append(out, "NO_PROXY=*")
 	}
-	// 仅当 .env 未配置自定义 DEFAULT_LIVE_SOURCES（或指向默认 8080 端口的 sports.m3u）时才按实际端口覆写
-	if shouldInjectDefaultLiveSources(filepath.Join(appDir, ".env")) {
-		out = append(out, fmt.Sprintf(`DEFAULT_LIVE_SOURCES=[{"name":"体育直播","url":"http://127.0.0.1:%d/sports.m3u"}]`, port))
-	}
 	return out
-}
-
-func shouldInjectDefaultLiveSources(envPath string) bool {
-	b, err := os.ReadFile(envPath)
-	if err != nil {
-		return true
-	}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "DEFAULT_LIVE_SOURCES=") {
-			val := strings.TrimPrefix(line, "DEFAULT_LIVE_SOURCES=")
-			return strings.Contains(val, "127.0.0.1:8080/sports.m3u")
-		}
-	}
-	return true
 }
 
 // ========================= 主流程 =========================

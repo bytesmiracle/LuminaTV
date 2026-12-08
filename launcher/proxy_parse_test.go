@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -52,5 +54,32 @@ func TestScutilDisabled(t *testing.T) {
 	m := re.FindStringSubmatch(sample)
 	if len(m) < 2 || strings.TrimSpace(m[1]) != "0" {
 		t.Errorf("disabled parse failed: %v", m)
+	}
+}
+
+func TestBuildEnvLoadsDotEnv(t *testing.T) {
+	dir := t.TempDir()
+	envContent := "# comment\nPASSWORD=123456\nDEFAULT_SOURCES=[{\"name\":\"A\",\"url\":\"https://a.test/vod\"}]\nDEFAULT_LIVE_SOURCES=[{\"name\":\"体育直播\",\"url\":\"http://127.0.0.1:8080/sports.m3u\"},{\"name\":\"CCTV\",\"url\":\"https://b.test/live.m3u\"}]\nDEFAULT_SUBSCRIPTIONS=[{\"name\":\"auto\",\"url\":\"https://c.test/sub.json\",\"refreshDays\":1}]\n"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	env := buildEnv("", 2028, dir)
+	kv := make(map[string]string)
+	for _, e := range env {
+		if i := strings.IndexByte(e, '='); i > 0 {
+			kv[e[:i]] = e[i+1:]
+		}
+	}
+	if kv["PASSWORD"] != "123456" {
+		t.Fatalf("PASSWORD = %q, want 123456", kv["PASSWORD"])
+	}
+	if !strings.Contains(kv["DEFAULT_SOURCES"], "https://a.test/vod") {
+		t.Fatalf("DEFAULT_SOURCES missing: %q", kv["DEFAULT_SOURCES"])
+	}
+	if !strings.Contains(kv["DEFAULT_LIVE_SOURCES"], "127.0.0.1:2028/sports.m3u") || !strings.Contains(kv["DEFAULT_LIVE_SOURCES"], "https://b.test/live.m3u") {
+		t.Fatalf("DEFAULT_LIVE_SOURCES port rewrite or merge failed: %q", kv["DEFAULT_LIVE_SOURCES"])
+	}
+	if !strings.Contains(kv["DEFAULT_SUBSCRIPTIONS"], "https://c.test/sub.json") {
+		t.Fatalf("DEFAULT_SUBSCRIPTIONS missing: %q", kv["DEFAULT_SUBSCRIPTIONS"])
 	}
 }
