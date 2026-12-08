@@ -1,231 +1,375 @@
 {
   "name": "LibreTV-SourceList",
   "version": 2,
-  "updatedAt": "2026-12-08T12:01:01.789Z",
+  "updatedAt": "2026-12-08T12:31:13.249Z",
   "sources": [
     {
       "key": "auto_1",
+      "name": "爱坤资源2",
+      "url": "https://ikunzyapi.com/api.php/provide/vod/from/ikm3u8",
+      "detail": "https://ikunzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_2",
       "name": "发现·hsckzy",
       "url": "https://hsckzy.xyz/api.php/provide/vod",
       "detail": "https://hsckzy.xyz",
       "isAdult": false
     },
     {
-      "key": "auto_2",
+      "key": "auto_3",
       "name": "发现·apilsbzy1",
       "url": "https://apilsbzy1.com/api.php/provide/vod",
       "detail": "https://apilsbzy1.com",
       "isAdult": false
     },
     {
-      "key": "auto_3",
+      "key": "auto_4",
       "name": "发现·hsckzy888",
       "url": "https://hsckzy888.com/api.php/provide/vod",
       "detail": "https://hsckzy888.com",
       "isAdult": false
     },
     {
-      "key": "auto_4",
-      "name": "发现·apiyutu",
-      "url": "https://apiyutu.com/api.php/provide/vod",
-      "detail": "https://apiyutu.com",
+      "key": "auto_5",
+      "name": "非凡资源站",
+      "url": "https://ffzy5.tv/api.php/provide/vod",
+      "detail": "https://ffzy5.tv",
       "isAdult": false
     },
     {
-      "key": "auto_5",
+      "key": "auto_6",
       "name": "发现·jkunzyapi",
       "url": "https://jkunzyapi.com/api.php/provide/vod",
       "detail": "https://jkunzyapi.com",
       "isAdult": false
     },
     {
-      "key": "auto_6",
+      "key": "auto_7",
+      "name": "发现·apiyutu",
+      "url": "https://apiyutu.com/api.php/provide/vod",
+      "detail": "https://apiyutu.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_8",
+      "name": "❤ikun资源",
+      "url": "https://ikunzyapi.com/api.php/provide/vod/from/ikm3u8/at/json",
+      "detail": "https://ikunzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_9",
+      "name": "大众影视",
+      "url": "https://cdn.dzzyapi.com/api.php/provide/vod",
+      "detail": "https://cdn.dzzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_10",
       "name": "发现·ddapi",
       "url": "https://api.ddapi.cc/api.php/provide/vod",
       "detail": "https://api.ddapi.cc",
       "isAdult": false
     },
     {
-      "key": "auto_7",
+      "key": "auto_11",
+      "name": "🥗┃非凡┃采集",
+      "url": "http://cj.ffzyapi.com/api.php/provide/vod",
+      "detail": "http://cj.ffzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_12",
+      "name": "金鹰 | 采集",
+      "url": "https://jyzyapi.com/api.php/provide/vod",
+      "detail": "https://jyzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_13",
       "name": "发现·douapi",
       "url": "https://api.douapi.cc/api.php/provide/vod",
       "detail": "https://api.douapi.cc",
       "isAdult": false
     },
     {
-      "key": "auto_8",
+      "key": "auto_14",
       "name": "发现·155api",
       "url": "https://155api.com/api.php/provide/vod",
       "detail": "https://155api.com",
       "isAdult": false
     },
     {
-      "key": "auto_9",
+      "key": "auto_15",
       "name": "发现·beiyong",
       "url": "https://beiyong.slapibf.com/api.php/provide/vod",
       "detail": "https://beiyong.slapibf.com",
       "isAdult": false
     },
     {
-      "key": "auto_10",
+      "key": "auto_16",
       "name": "发现·apidanaizi",
       "url": "https://apidanaizi.com/api.php/provide/vod",
       "detail": "https://apidanaizi.com",
       "isAdult": false
     },
     {
-      "key": "auto_11",
+      "key": "auto_17",
       "name": "发现·jipinvip1",
       "url": "https://jipinvip1.com/api.php/provide/vod",
       "detail": "https://jipinvip1.com",
       "isAdult": false
     },
     {
-      "key": "auto_12",
-      "name": "iKun资源",
-      "url": "https://ikunzyapi.com/api.php/provide/vod",
-      "detail": "https://ikunzyapi.com",
+      "key": "auto_18",
+      "name": "发现·91md",
+      "url": "https://91md.me/api.php/provide/vod",
+      "detail": "https://91md.me",
+      "isAdult": true
+    },
+    {
+      "key": "auto_19",
+      "name": "魔都资源",
+      "url": "https://www.mdzyapi.com/api.php/provide/vod?ac=list",
+      "detail": "https://www.mdzyapi.com",
       "isAdult": false
     },
     {
-      "key": "auto_13",
+      "key": "auto_20",
       "name": "发现·slapibf",
       "url": "https://slapibf.com/api.php/provide/vod",
       "detail": "https://slapibf.com",
       "isAdult": false
     },
     {
-      "key": "auto_14",
-      "name": "发现·360zyzz",
-      "url": "https://360zyzz.com/api.php/provide/vod",
-      "detail": "https://360zyzz.com",
-      "isAdult": false
-    },
-    {
-      "key": "auto_15",
-      "name": "发现·fhapi9",
-      "url": "http://fhapi9.com/api.php/provide/vod",
-      "detail": "http://fhapi9.com",
-      "isAdult": false
-    },
-    {
-      "key": "auto_16",
-      "name": "发现·hongniuzy2",
-      "url": "http://hongniuzy2.com/api.php/provide/vod",
-      "detail": "http://hongniuzy2.com",
-      "isAdult": false
-    },
-    {
-      "key": "auto_17",
-      "name": "樱花资源",
-      "url": "https://m3u8.apiyhzy.com/api.php/provide/vod",
-      "detail": "https://m3u8.apiyhzy.com",
-      "isAdult": false
-    },
-    {
-      "key": "auto_18",
-      "name": "发现·json",
-      "url": "https://json.xingba222.com/api.php/provide/vod",
-      "detail": "https://json.xingba222.com",
-      "isAdult": false
-    },
-    {
-      "key": "auto_19",
-      "name": "红牛资源",
-      "url": "https://www.hongniuzy2.com/api.php/provide/vod",
-      "detail": "https://www.hongniuzy2.com",
-      "isAdult": false
-    },
-    {
-      "key": "auto_20",
-      "name": "发现·heiliaozyapi",
-      "url": "https://heiliaozyapi.com/api.php/provide/vod",
-      "detail": "https://heiliaozyapi.com",
-      "isAdult": false
-    },
-    {
       "key": "auto_21",
-      "name": "发现·thzy1",
-      "url": "https://thzy1.me/api.php/provide/vod",
-      "detail": "https://thzy1.me",
-      "isAdult": true
-    },
-    {
-      "key": "auto_22",
-      "name": "发现·fqzy",
-      "url": "https://fqzy.me/api.php/provide/vod",
-      "detail": "https://fqzy.me",
-      "isAdult": false
-    },
-    {
-      "key": "auto_23",
       "name": "发现·moduapi",
       "url": "https://caiji.moduapi.cc/api.php/provide/vod",
       "detail": "https://caiji.moduapi.cc",
       "isAdult": false
     },
     {
+      "key": "auto_22",
+      "name": "发现·hongniuzy2",
+      "url": "http://hongniuzy2.com/api.php/provide/vod",
+      "detail": "http://hongniuzy2.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_23",
+      "name": "发现·xingba222",
+      "url": "https://xingba222.com/api.php/provide/vod",
+      "detail": "https://xingba222.com",
+      "isAdult": false
+    },
+    {
       "key": "auto_24",
+      "name": "发现·ckzy",
+      "url": "https://ckzy.me/api.php/provide/vod",
+      "detail": "https://ckzy.me",
+      "isAdult": true
+    },
+    {
+      "key": "auto_25",
+      "name": "红牛资源1",
+      "url": "https://www.hongniuzy2.com/api.php/provide/vod/from/hnm3u8",
+      "detail": "https://www.hongniuzy2.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_26",
+      "name": "樱花资源",
+      "url": "https://m3u8.apiyhzy.com/api.php/provide/vod",
+      "detail": "https://m3u8.apiyhzy.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_27",
+      "name": "发现·fhapi9",
+      "url": "http://fhapi9.com/api.php/provide/vod",
+      "detail": "http://fhapi9.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_28",
+      "name": "🎬非凡资源",
+      "url": "https://api.ffzyapi.com/api.php/provide/vod",
+      "detail": "https://api.ffzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_29",
+      "name": "红牛资源",
+      "url": "https://www.hongniuzy2.com/api.php/provide/vod",
+      "detail": "https://www.hongniuzy2.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_30",
+      "name": "发现·heiliaozyapi",
+      "url": "https://www.heiliaozyapi.com/api.php/provide/vod",
+      "detail": "https://www.heiliaozyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_31",
+      "name": "发现·json",
+      "url": "https://json.xingba222.com/api.php/provide/vod",
+      "detail": "https://json.xingba222.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_32",
+      "name": "发现·naixxzy",
+      "url": "https://naixxzy.com/api.php/provide/vod",
+      "detail": "https://naixxzy.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_33",
+      "name": "发现·apilj",
+      "url": "https://apilj.com/api.php/provide/vod",
+      "detail": "https://apilj.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_34",
+      "name": "iKun资源",
+      "url": "https://ikunzyapi.com/api.php/provide/vod",
+      "detail": "https://ikunzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_35",
+      "name": "发现·shayuapi",
+      "url": "https://shayuapi.com/api.php/provide/vod",
+      "detail": "https://shayuapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_36",
+      "name": "紅牛資源",
+      "url": "http://hongniuzy2.com/api.php/provide/vod/from/hnm3u8",
+      "detail": "http://hongniuzy2.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_37",
+      "name": "发现·heiliaozyapi",
+      "url": "https://heiliaozyapi.com/api.php/provide/vod",
+      "detail": "https://heiliaozyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_38",
+      "name": "发现·thzy1",
+      "url": "https://thzy1.me/api.php/provide/vod",
+      "detail": "https://thzy1.me",
+      "isAdult": true
+    },
+    {
+      "key": "auto_39",
+      "name": "发现·jingpinx",
+      "url": "https://www.jingpinx.com/api.php/provide/vod",
+      "detail": "https://www.jingpinx.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_40",
+      "name": "发现·fqzy",
+      "url": "https://fqzy.me/api.php/provide/vod",
+      "detail": "https://fqzy.me",
+      "isAdult": false
+    },
+    {
+      "key": "auto_41",
       "name": "发现·rycjapi",
       "url": "http://cj.rycjapi.com/api.php/provide/vod",
       "detail": "http://cj.rycjapi.com",
       "isAdult": false
     },
     {
-      "key": "auto_25",
+      "key": "auto_42",
+      "name": "发现·lbapi9",
+      "url": "https://lbapi9.com/api.php/provide/vod",
+      "detail": "https://lbapi9.com",
+      "isAdult": true
+    },
+    {
+      "key": "auto_43",
       "name": "发现·maoyanapi",
       "url": "https://api.maoyanapi.top/api.php/provide/vod",
       "detail": "https://api.maoyanapi.top",
       "isAdult": true
     },
     {
-      "key": "auto_26",
-      "name": "金鹰资源",
-      "url": "https://jinyingzy.com/api.php/provide/vod",
-      "detail": "https://jinyingzy.com",
+      "key": "auto_44",
+      "name": "非凡资源",
+      "url": "https://cj.ffzyapi.com/api.php/provide/vod",
+      "detail": "https://cj.ffzyapi.com",
       "isAdult": false
     },
     {
-      "key": "auto_27",
+      "key": "auto_45",
+      "name": "发现·360zyzz",
+      "url": "https://360zyzz.com/api.php/provide/vod",
+      "detail": "https://360zyzz.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_46",
+      "name": "魔都资源",
+      "url": "https://www.mdzyapi.com/api.php/provide/vod",
+      "detail": "https://www.mdzyapi.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_47",
       "name": "如意资源",
       "url": "https://cj.rycjapi.com/api.php/provide/vod",
       "detail": "https://cj.rycjapi.com",
       "isAdult": false
     },
     {
-      "key": "auto_28",
-      "name": "发现·iqiyizyapi",
-      "url": "https://iqiyizyapi.com/api.php/provide/vod",
-      "detail": "https://iqiyizyapi.com",
-      "isAdult": false
-    },
-    {
-      "key": "auto_29",
+      "key": "auto_48",
       "name": "360资源",
       "url": "https://360zy.com/api.php/provide/vod",
       "detail": "https://360zy.com",
       "isAdult": false
     },
     {
-      "key": "auto_30",
-      "name": "魔都资源",
-      "url": "https://www.mdzyapi.com/api.php/provide/vod",
-      "detail": "https://www.mdzyapi.com",
+      "key": "auto_49",
+      "name": "金鹰资源",
+      "url": "https://jinyingzy.com/api.php/provide/vod",
+      "detail": "https://jinyingzy.com",
+      "isAdult": false
+    },
+    {
+      "key": "auto_50",
+      "name": "发现·iqiyizyapi",
+      "url": "https://iqiyizyapi.com/api.php/provide/vod",
+      "detail": "https://iqiyizyapi.com",
       "isAdult": false
     }
   ],
   "liveSources": [
     {
+      "name": "国际电影公开台 (iptv-org)",
+      "url": "https://iptv-org.github.io/iptv/categories/movies.m3u"
+    },
+    {
+      "name": "社区直播 (CCSH/IPTV)",
+      "url": "https://raw.githubusercontent.com/CCSH/IPTV/main/live.m3u"
+    },
+    {
       "name": "国际体育公开台 (iptv-org)",
       "url": "https://iptv-org.github.io/iptv/categories/sports.m3u"
     },
     {
-      "name": "社区直播 (hejm2000/moontv-live)",
-      "url": "https://raw.githubusercontent.com/hejm2000/moontv-live/main/iptv.m3u"
-    },
-    {
-      "name": "国际新闻公开台 (iptv-org)",
-      "url": "https://iptv-org.github.io/iptv/categories/news.m3u"
+      "name": "发现直播·raw.githubusercontent.com",
+      "url": "https://raw.githubusercontent.com/CCSH/IPTV/refs/heads/main/live_lite.m3u"
     },
     {
       "name": "中国大陆公开电视 (iptv-org)",
@@ -236,16 +380,56 @@
       "url": "https://iptv-org.github.io/iptv/countries/hk.m3u"
     },
     {
+      "name": "国际娱乐公开台 (iptv-org)",
+      "url": "https://iptv-org.github.io/iptv/categories/entertainment.m3u"
+    },
+    {
+      "name": "发现直播·raw.githubusercontent.com",
+      "url": "https://raw.githubusercontent.com/CCSH/IPTV/refs/heads/main/live.m3u"
+    },
+    {
+      "name": "社区直播 (hejm2000/moontv-live)",
+      "url": "https://raw.githubusercontent.com/hejm2000/moontv-live/main/iptv.m3u"
+    },
+    {
       "name": "发现直播·cdn.jsdelivr.net",
       "url": "https://cdn.jsdelivr.net/gh/hejm2000/moontv-live@main/iptv.m3u"
+    },
+    {
+      "name": "国际纪录片公开台 (iptv-org)",
+      "url": "https://iptv-org.github.io/iptv/categories/documentary.m3u"
+    },
+    {
+      "name": "国际新闻公开台 (iptv-org)",
+      "url": "https://iptv-org.github.io/iptv/categories/news.m3u"
+    },
+    {
+      "name": "开源直播精选 (Guovin/iptv-api)",
+      "url": "https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/result.m3u"
+    },
+    {
+      "name": "发现直播·raw.githubusercontent.com",
+      "url": "https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/ipv4/result.m3u"
+    },
+    {
+      "name": "发现直播·iptv-org.github.io",
+      "url": "https://iptv-org.github.io/iptv/languages/zho.m3u"
+    },
+    {
+      "name": "发现直播·dearbulut.github.io",
+      "url": "https://dearbulut.github.io/iptv/playlists/country/tr.m3u"
+    },
+    {
+      "name": "发现直播·ngrch.github.io",
+      "url": "https://ngrch.github.io/iptv/music.m3u"
     },
     {
       "name": "发现直播·raw.githubusercontent.com",
       "url": "https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u"
     },
     {
-      "name": "发现直播·iptv-org.github.io",
-      "url": "https://iptv-org.github.io/iptv/languages/zho.m3u"
+      "name": "发现直播·anbola.github.io",
+      "url": "https://anbola.github.io/tvbox/lives/public.m3u"
     },
     {
       "name": "发现直播·raw.githubusercontent.com",
@@ -258,6 +442,10 @@
     {
       "name": "发现直播·gh-proxy.com",
       "url": "https://gh-proxy.com/raw.githubusercontent.com/vbskycn/iptv/refs/heads/master/tv/iptv4.m3u"
+    },
+    {
+      "name": "发现直播·gh-proxy.org",
+      "url": "https://gh-proxy.org/https://raw.githubusercontent.com/jn950/live/main/tv/holive.m3u"
     }
   ]
 }
