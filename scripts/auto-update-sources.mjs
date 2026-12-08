@@ -23,6 +23,8 @@ const REPORT_MD_PATH = path.join(SOURCES_DIR, 'REPORT.md');
 
 const RETIRE_AFTER_DAYS = 7;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+/** 是否扫描并收录伦理/成人专站（默认 false 关闭；设为 true/1 时才纳入，并标注 isAdult: true） */
+const SCAN_ADULT_SOURCES = /^(1|true|yes|on)$/i.test((process.env.SCAN_ADULT_SOURCES || '').trim());
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const ADULT_RE =
@@ -198,9 +200,17 @@ async function verifyVodSource(source) {
     return { ok: false, reason: `片量过少 (${total})` };
   }
 
-  // 检测成人特征（命中则打标隔离，不混入普通源）
-  const classNames = (listData.class || []).map((c) => c.type_name || '').join(' ');
-  const isAdult = ADULT_RE.test(`${source.name} ${classNames}`);
+  // 检测是否为纯成人源：仅当源名称本身命中成人词，或分类中缺少正常电影/剧集主力分类且成人分类占比 >= 40% 时才判为成人源
+  // （综合影视站常含一个「伦理片」子分类，客户端已有成人内容过滤，不应把整个综合站误杀为成人源）
+  const classList = (listData.class || []).map((c) => String(c.type_name || '').trim()).filter(Boolean);
+  const classNames = classList.join(' ');
+  const hasMainstreamClass = /电影|连续剧|国产剧|电视剧|动漫|综艺|纪录片/.test(classNames);
+  const adultClassCount = classList.filter((name) => ADULT_RE.test(name)).length;
+  const adultRatio = classList.length > 0 ? adultClassCount / classList.length : 0;
+  const isAdult =
+    ADULT_RE.test(source.name) ||
+    (!hasMainstreamClass && adultClassCount > 0) ||
+    adultRatio >= 0.4;
 
   // 第 2 轮：ac=videolist&pg=1 验存在真实 .m3u8 播放链
   const detailData = await fetchJsonSafe(`${source.url}${sep}ac=videolist&pg=1`, 8000);
@@ -469,9 +479,9 @@ async function main() {
 
   ledger.updatedAt = new Date(now).toISOString();
 
-  // 生成对外订阅的纯净列表（排除已淘汰 & 隔离成人源，按平均延迟升序排列）
+  // 生成对外订阅列表（排除已淘汰源；默认不收录纯伦理/成人专站，仅当 SCAN_ADULT_SOURCES=true 时才包含并保留 isAdult 标记）
   const activeVod = Object.values(ledger.vod)
-    .filter((v) => !v.retired && !v.isAdult && v.lastOkAt)
+    .filter((v) => !v.retired && (SCAN_ADULT_SOURCES || !v.isAdult) && v.lastOkAt)
     .sort((a, b) => (a.avgMs || 99999) - (b.avgMs || 99999));
 
   const activeLive = Object.values(ledger.live)
@@ -490,7 +500,7 @@ async function main() {
       name: v.name,
       url: v.url,
       detail: new URL(v.url).origin,
-      isAdult: false,
+      isAdult: Boolean(v.isAdult),
     })),
     liveSources: activeLive.map((l) => ({
       name: l.name,
@@ -502,7 +512,8 @@ async function main() {
     `# 光影 · LuminaTV 每日源巡检报告`,
     ``,
     `- 更新时间：\`${ledger.updatedAt}\``,
-    `- 活跃非成人点播源：**${activeVod.length}** 个（已淘汰连续 ${RETIRE_AFTER_DAYS} 天失败源：${retiredVod.length} 个）`,
+    `- 伦理/成人专站扫描：**${SCAN_ADULT_SOURCES ? '已开启' : '已关闭（默认）'}**`,
+    `- 活跃点播源：**${activeVod.length}** 个（已淘汰连续 ${RETIRE_AFTER_DAYS} 天失败源：${retiredVod.length} 个）`,
     `- 活跃公开直播源：**${activeLive.length}** 个（已淘汰连续 ${RETIRE_AFTER_DAYS} 天失败源：${retiredLive.length} 个）`,
     `- 订阅地址：直接将本仓库 \`sources/lumina-sources.json\` 的 Raw 链接填入「设置 → 订阅」即可每日自动同步。`,
     ``,
