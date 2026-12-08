@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { guardRequest } from '@/lib/api-guard';
 import { readTextWithLimit } from '@/lib/upstream-limits';
 
 export const dynamic = 'force-dynamic';
@@ -51,10 +52,13 @@ function isAllowedDoubanVideoUrl(raw: string): boolean {
  *    仅放行 vt*.doubanio.com 官方预告片域名，透传 Range 请求实现浏览器边下边播与自动缓存。
  */
 export async function GET(req: NextRequest) {
+  const guarded = guardRequest(req);
+  if (guarded) return guarded;
+
   const sp = req.nextUrl.searchParams;
   const streamUrl = sp.get('stream');
 
-  // 模式 2：官方预告片 MP4 流式代理（严格白名单防 SSRF）
+  // 模式 2：官方预告片 MP4 流式代理（严格白名单 + 重定向二次校验防 SSRF）
   if (streamUrl) {
     if (!isAllowedDoubanVideoUrl(streamUrl)) {
       return NextResponse.json({ error: '不支持的视频来源' }, { status: 400 });
@@ -67,14 +71,31 @@ export async function GET(req: NextRequest) {
       const range = req.headers.get('range');
       if (range) upstreamHeaders.Range = range;
 
-      const upstream = await fetch(streamUrl, {
-        headers: upstreamHeaders,
-        // 视频流按客户端连接生命周期控制，不设固定 15s 总时长超时，避免播到一半被掐断刷屏
-        signal: req.signal,
-      });
+      let targetUrl = streamUrl;
+      let upstream: Response | null = null;
+      for (let hop = 0; hop < 3; hop++) {
+        const res = await fetch(targetUrl, {
+          headers: upstreamHeaders,
+          redirect: 'manual',
+          // 视频流按客户端连接生命周期控制，不设固定总时长超时，避免播到一半被掐断刷屏
+          signal: req.signal,
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location');
+          if (!loc) return new NextResponse(null, { status: 502 });
+          const nextUrl = new URL(loc, targetUrl).toString();
+          if (!isAllowedDoubanVideoUrl(nextUrl)) {
+            return NextResponse.json({ error: '不允许的重定向目标' }, { status: 403 });
+          }
+          targetUrl = nextUrl;
+          continue;
+        }
+        upstream = res;
+        break;
+      }
 
-      if (!upstream.ok && upstream.status !== 206) {
-        return new NextResponse(null, { status: upstream.status });
+      if (!upstream || (!upstream.ok && upstream.status !== 206) || !upstream.body) {
+        return new NextResponse(null, { status: upstream?.status || 502 });
       }
 
       const outHeaders = new Headers();

@@ -17,6 +17,7 @@ import type { DoubanItem, SourceConfig } from '@/lib/types';
 import { SmartImage } from './smart-image';
 import { DoubanCard } from './video-card';
 import { Icon, type IconName } from './icon';
+import { useInView } from './use-in-view';
 import { useWatchlistStore } from '@/lib/watchlist';
 
 interface PortalHomeProps {
@@ -109,7 +110,15 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     .map((s) => s.key)
     .join(',');
 
-  // 各楼层数据并行拉取 + 长缓存
+  // 折叠下方楼层按需懒加载：首屏只发 3 个核心请求（电影、剧集、平台热播），
+  // 滚到对应楼层附近再触发网络请求，显著降低首屏并发与代理压力。
+  const { ref: latestRef, inView: latestInView } = useInView<HTMLDivElement>(true, 40);
+  const { ref: commentaryRef, inView: commentaryInView } = useInView<HTMLDivElement>(true, 40);
+  const { ref: animeRef, inView: animeInView } = useInView<HTMLDivElement>(true, 40);
+  const { ref: varietyRef, inView: varietyInView } = useInView<HTMLDivElement>(true, 40);
+  const { ref: topRatedRef, inView: topRatedInView } = useInView<HTMLDivElement>(true, 40);
+
+  // 首屏核心数据并行拉取 + 长缓存
   const moviesQuery = useQuery({
     queryKey: ['portal-movies'],
     queryFn: ({ signal }) => api.doubanDiscover({ category: '电影', sort: 'U', range: '0,10', start: 0 }, signal),
@@ -125,37 +134,40 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
   const animeQuery = useQuery({
     queryKey: ['portal-anime'],
     queryFn: ({ signal }) => api.doubanDiscover({ category: '动漫', sort: 'U', range: '0,10', start: 0 }, signal),
+    enabled: animeInView,
     staleTime: 10 * 60_000,
   });
 
   const varietyQuery = useQuery({
     queryKey: ['portal-variety'],
     queryFn: ({ signal }) => api.doubanDiscover({ category: '综艺', sort: 'U', range: '0,10', start: 0 }, signal),
+    enabled: varietyInView,
     staleTime: 10 * 60_000,
   });
 
   const topRatedQuery = useQuery({
     queryKey: ['portal-top-rated'],
     queryFn: ({ signal }) => api.doubanDiscover({ category: '电影', sort: 'S', range: '8,10', start: 0 }, signal),
+    enabled: topRatedInView,
     staleTime: 10 * 60_000,
   });
 
   const latestQuery = useQuery({
     queryKey: ['portal-latest', sourceKeySig, yellowFilter],
     queryFn: ({ signal }) => api.latest(activeSources, 1, yellowFilter, signal, 'latest'),
-    enabled: activeSources.length > 0,
+    enabled: activeSources.length > 0 && latestInView,
     staleTime: 3 * 60_000,
   });
 
   const allSourceKeySig = activeSources
-    .slice(0, 24)
+    .slice(0, 16)
     .map((s) => s.key)
     .join(',');
 
   const commentaryQuery = useQuery({
     queryKey: ['portal-commentary', allSourceKeySig, yellowFilter],
-    queryFn: ({ signal }) => api.latest(activeSources, 1, yellowFilter, signal, 'commentary'),
-    enabled: activeSources.length > 0,
+    queryFn: ({ signal }) => api.latest(activeSources.slice(0, 16), 1, yellowFilter, signal, 'commentary'),
+    enabled: activeSources.length > 0 && commentaryInView,
     staleTime: 5 * 60_000,
   });
 
@@ -397,15 +409,16 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           )}
         </section>
 
-        {/* 4. 楼层：最新入库（来自活跃点播源） */}
+        {/* 4. 楼层：最新入库（来自活跃点播源，滚动到视口再懒加载） */}
         {activeSources.length > 0 && (
-          <section aria-label="最新入库">
-            <RailHeader
-              title="最新入库"
-              subtitle="主力资源站刚刚更新"
-              onMore={() => onOpenDiscover('__latest__')}
-            />
-            {latestQuery.isLoading ? (
+          <div ref={latestRef}>
+            <section aria-label="最新入库">
+              <RailHeader
+                title="最新入库"
+                subtitle="主力资源站刚刚更新"
+                onMore={() => onOpenDiscover('__latest__')}
+              />
+              {!latestInView || latestQuery.isLoading ? (
               <RailSkeleton count={8} />
             ) : latestQuery.data?.items?.length ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
@@ -462,18 +475,20 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                 ))}
               </div>
             ) : null}
-          </section>
+            </section>
+          </div>
         )}
 
-        {/* 4.5 楼层：影视解说（聚合现有源的电影/影视解说分类，点击直达秒播） */}
-        {activeSources.length > 0 && (commentaryQuery.isLoading || (commentaryQuery.data?.items?.length ?? 0) > 0) && (
-          <section aria-label="影视解说">
-            <RailHeader
-              title="影视解说"
-              subtitle="几分钟速看高分电影与热剧 · 点击直接秒播"
-              onMore={() => onOpenDiscover('__commentary__')}
-            />
-            {commentaryQuery.isLoading ? (
+        {/* 4.5 楼层：影视解说（聚合现有源的电影/影视解说分类，滚动到视口再懒加载） */}
+        {activeSources.length > 0 && (!commentaryInView || commentaryQuery.isLoading || (commentaryQuery.data?.items?.length ?? 0) > 0) && (
+          <div ref={commentaryRef}>
+            <section aria-label="影视解说">
+              <RailHeader
+                title="影视解说"
+                subtitle="几分钟速看高分电影与热剧 · 点击直接秒播"
+                onMore={() => onOpenDiscover('__commentary__')}
+              />
+              {!commentaryInView || commentaryQuery.isLoading ? (
               <RailSkeleton count={8} />
             ) : commentaryQuery.data?.items?.length ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
@@ -522,7 +537,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                 })}
               </div>
             ) : null}
-          </section>
+            </section>
+          </div>
         )}
 
         {/* 5. 楼层：热播电影 */}
@@ -545,35 +561,41 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           onMore={() => onOpenDiscover('电视剧')}
         />
 
-        {/* 7. 楼层：热门动漫 */}
-        <DoubanRail
-          title="热门动漫"
-          subtitle="新番连载与经典动画"
-          items={(animeQuery.data?.items ?? []).slice(0, 16)}
-          loading={animeQuery.isLoading}
-          onPick={onPickTitle}
-          onMore={() => onOpenDiscover('动漫')}
-        />
+        {/* 7. 楼层：热门动漫（滚动懒加载） */}
+        <div ref={animeRef}>
+          <DoubanRail
+            title="热门动漫"
+            subtitle="新番连载与经典动画"
+            items={(animeQuery.data?.items ?? []).slice(0, 16)}
+            loading={!animeInView || animeQuery.isLoading}
+            onPick={onPickTitle}
+            onMore={() => onOpenDiscover('动漫')}
+          />
+        </div>
 
-        {/* 8. 楼层：热门综艺 */}
-        <DoubanRail
-          title="热门综艺"
-          subtitle="真人秀 · 脱口秀 · 晚会"
-          items={(varietyQuery.data?.items ?? []).slice(0, 16)}
-          loading={varietyQuery.isLoading}
-          onPick={onPickTitle}
-          onMore={() => onOpenDiscover('综艺')}
-        />
+        {/* 8. 楼层：热门综艺（滚动懒加载） */}
+        <div ref={varietyRef}>
+          <DoubanRail
+            title="热门综艺"
+            subtitle="真人秀 · 脱口秀 · 晚会"
+            items={(varietyQuery.data?.items ?? []).slice(0, 16)}
+            loading={!varietyInView || varietyQuery.isLoading}
+            onPick={onPickTitle}
+            onMore={() => onOpenDiscover('综艺')}
+          />
+        </div>
 
-        {/* 9. 楼层：高分佳片 */}
-        <DoubanRail
-          title="豆瓣高分佳片"
-          subtitle="8.0 分以上口碑精选"
-          items={(topRatedQuery.data?.items ?? []).slice(0, 16)}
-          loading={topRatedQuery.isLoading}
-          onPick={onPickTitle}
-          onMore={() => onOpenDiscover('电影')}
-        />
+        {/* 9. 楼层：高分佳片（滚动懒加载） */}
+        <div ref={topRatedRef}>
+          <DoubanRail
+            title="豆瓣高分佳片"
+            subtitle="8.0 分以上口碑精选"
+            items={(topRatedQuery.data?.items ?? []).slice(0, 16)}
+            loading={!topRatedInView || topRatedQuery.isLoading}
+            onPick={onPickTitle}
+            onMore={() => onOpenDiscover('电影')}
+          />
+        </div>
       </div>
     </div>
   );
@@ -609,16 +631,20 @@ function HeroCarousel({
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
+  const [tabHidden, setTabHidden] = useState(false);
   const [muted, setMuted] = useState(true);
   const [videoReadyId, setVideoReadyId] = useState<string | null>(null);
   const [videoFailedId, setVideoFailedId] = useState<string | null>(null);
 
-  // 尊重系统「减弱动态效果」偏好（prefers-reduced-motion）
+  // 尊重系统「减弱动态效果」偏好 + 标签页切到后台时自动暂停预览与轮播，省电省流量
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (typeof window === 'undefined') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       setUserPaused(true);
     }
+    const onVis = () => setTabHidden(document.hidden);
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
   const queryClient = useQueryClient();
@@ -645,42 +671,43 @@ function HeroCarousel({
     retry: 1,
   });
 
-  // 错峰预拉取其余焦点影片（电影与剧集），鼠标滑过底部海报条时秒切高清剧照与预告片
+  // 仅预拉取紧邻的后 2 部焦点片，避免首屏一次性突发十几个豆瓣请求
   useEffect(() => {
     if (items.length <= 1) return;
     const timers: ReturnType<typeof setTimeout>[] = [];
-    items.forEach((item, idx) => {
-      if (idx === 0) return;
+    for (let offset = 1; offset <= Math.min(2, items.length - 1); offset++) {
+      const nextItem = items[(currentIdx + offset) % items.length];
       const t = setTimeout(() => {
         void queryClient.prefetchQuery({
-          queryKey: ['hero-media', item.id, item.isTv],
-          queryFn: ({ signal }) => fetchHeroMedia(item, signal),
+          queryKey: ['hero-media', nextItem.id, nextItem.isTv],
+          queryFn: ({ signal }) => fetchHeroMedia(nextItem, signal),
           staleTime: 15 * 60_000,
         });
-      }, idx * 250);
+      }, offset * 350);
       timers.push(t);
-    });
+    }
     return () => timers.forEach(clearTimeout);
-  }, [items, queryClient]);
+  }, [items, currentIdx, queryClient]);
 
   const media = mediaQuery.data;
+  const effectivePaused = userPaused || tabHidden;
   const isVideoReady = Boolean(
-    !userPaused && current && videoReadyId === current.id && videoFailedId !== current.id
+    !effectivePaused && current && videoReadyId === current.id && videoFailedId !== current.id
   );
   const trailerStreamUrl =
-    !userPaused && media?.trailerUrl && current && videoFailedId !== current.id
+    !effectivePaused && media?.trailerUrl && current && videoFailedId !== current.id
       ? `/api/hero-media?stream=${encodeURIComponent(media.trailerUrl)}`
       : null;
 
   useEffect(() => {
-    if (items.length <= 1 || paused || userPaused) return;
+    if (items.length <= 1 || paused || effectivePaused) return;
     // 正在播放预告片片段时延长自动轮播间隔至 14s，方便观看片段
     const intervalMs = isVideoReady ? 14000 : 6500;
     const timer = setInterval(() => {
       setActiveIndex((i) => (i + 1) % items.length);
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [items.length, paused, userPaused, isVideoReady]);
+  }, [items.length, paused, effectivePaused, isVideoReady]);
 
   if (loading || !current) {
     return (
@@ -753,7 +780,7 @@ function HeroCarousel({
             muted={muted}
             loop
             playsInline
-            preload="auto"
+            preload="metadata"
             onCanPlay={() => setVideoReadyId(current.id)}
             onError={() => setVideoFailedId(current.id)}
             className={cn(

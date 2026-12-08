@@ -9,8 +9,8 @@ export const runtime = 'nodejs';
 
 /** 单次拉取最多并发的主力源数量：兼顾覆盖面与首屏响应速度 */
 const MAX_LATEST_SOURCES = 6;
-/** 解说模式最多探测的源数量（不同资源站的解说分类分布较分散） */
-const MAX_COMMENTARY_PROBE_SOURCES = 24;
+/** 解说模式最多探测的源数量（控制冷启动探测耗时） */
+const MAX_COMMENTARY_PROBE_SOURCES = 16;
 const LATEST_CACHE_TTL = 3 * 60 * 1000;
 const COMMENTARY_CLASS_CACHE_TTL = 60 * 60 * 1000;
 const COMMENTARY_CLASS_RE = /影视解说|电影解说|剧集解说|短片解说|解说/;
@@ -65,7 +65,7 @@ async function discoverCommentaryTypeId(
   try {
     const sep = base.includes('?') ? '&' : '?';
     const res = await fetchUpstream(`${base}${sep}ac=list`, {
-      timeoutMs: 5000,
+      timeoutMs: 3500,
       headers: cmsRequestHeaders(),
       signal,
     });

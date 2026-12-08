@@ -114,6 +114,15 @@ export function LivePortal({
 
   const [tab, setTab] = useState<LiveTab>(initialTab);
   const [subCategory, setSubCategory] = useState<string>(initialSub);
+
+  // 浏览器前进/后退或外部链接带 ?region=&sub= 跳转时同步内部状态
+  useEffect(() => {
+    const nextTab: LiveTab = urlRegion && validTabs.includes(urlRegion) ? urlRegion : 'domestic';
+    const nextSub = searchParams.get('sub') || '全部';
+    setTab((prev) => (prev === nextTab ? prev : nextTab));
+    setSubCategory((prev) => (prev === nextSub ? prev : nextSub));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlRegion, searchParams]);
   const [rawKeyword, setRawKeyword] = useState('');
   const [keyword, setKeyword] = useState('');
   const [sortMode, setSortMode] = useState<LiveSortMode>('default');
