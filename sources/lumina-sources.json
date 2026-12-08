@@ -1,9 +1,17 @@
 {
   "name": "LibreTV-SourceList",
   "version": 2,
-  "updatedAt": "2026-12-08T09:33:02.018Z",
+  "updatedAt": "2026-12-08T11:52:19.030Z",
   "sources": [],
   "liveSources": [
+    {
+      "name": "发现直播·iptv-org.github.io",
+      "url": "https://iptv-org.github.io/iptv/languages/zho.m3u"
+    },
+    {
+      "name": "国际体育公开台 (iptv-org)",
+      "url": "https://iptv-org.github.io/iptv/categories/sports.m3u"
+    },
     {
       "name": "社区直播 (hejm2000/moontv-live)",
       "url": "https://raw.githubusercontent.com/hejm2000/moontv-live/main/iptv.m3u"
@@ -23,6 +31,22 @@
     {
       "name": "发现直播·cdn.jsdelivr.net",
       "url": "https://cdn.jsdelivr.net/gh/hejm2000/moontv-live@main/iptv.m3u"
+    },
+    {
+      "name": "发现直播·raw.githubusercontent.com",
+      "url": "https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u"
+    },
+    {
+      "name": "发现直播·raw.githubusercontent.com",
+      "url": "https://raw.githubusercontent.com/onlinem3u/publicdomainm3u/main/movies.m3u"
+    },
+    {
+      "name": "发现直播·gh-proxy.com",
+      "url": "https://gh-proxy.com/raw.githubusercontent.com/vbskycn/iptv/refs/heads/master/tv/iptv4.m3u"
+    },
+    {
+      "name": "发现直播·live.zbds.top",
+      "url": "https://live.zbds.top/tv/iptv4.m3u"
     }
   ]
 }
