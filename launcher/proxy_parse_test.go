@@ -59,7 +59,7 @@ func TestScutilDisabled(t *testing.T) {
 
 func TestBuildEnvLoadsDotEnv(t *testing.T) {
 	dir := t.TempDir()
-	envContent := "# comment\nPASSWORD=123456\nDEFAULT_SOURCES=[{\"name\":\"A\",\"url\":\"https://a.test/vod\"}]\nDEFAULT_LIVE_SOURCES=[{\"name\":\"体育直播\",\"url\":\"http://127.0.0.1:8080/sports.m3u\"},{\"name\":\"CCTV\",\"url\":\"https://b.test/live.m3u\"}]\nDEFAULT_SUBSCRIPTIONS=[{\"name\":\"auto\",\"url\":\"https://c.test/sub.json\",\"refreshDays\":1}]\n"
+	envContent := "# comment\nPASSWORD=123456\nDEFAULT_SOURCES=[{\"name\":\"A\",\"url\":\"https://a.test/vod\"}]\nDEFAULT_LIVE_SOURCES=[{\"name\":\"CCTV\",\"url\":\"https://b.test/live.m3u\"}]\nDEFAULT_SUBSCRIPTIONS=[{\"name\":\"auto\",\"url\":\"https://c.test/sub.json\",\"refreshDays\":1}]\n"
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envContent), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +76,8 @@ func TestBuildEnvLoadsDotEnv(t *testing.T) {
 	if !strings.Contains(kv["DEFAULT_SOURCES"], "https://a.test/vod") {
 		t.Fatalf("DEFAULT_SOURCES missing: %q", kv["DEFAULT_SOURCES"])
 	}
-	if !strings.Contains(kv["DEFAULT_LIVE_SOURCES"], "127.0.0.1:2028/sports.m3u") || !strings.Contains(kv["DEFAULT_LIVE_SOURCES"], "https://b.test/live.m3u") {
-		t.Fatalf("DEFAULT_LIVE_SOURCES port rewrite or merge failed: %q", kv["DEFAULT_LIVE_SOURCES"])
+	if !strings.Contains(kv["DEFAULT_LIVE_SOURCES"], "https://b.test/live.m3u") {
+		t.Fatalf("DEFAULT_LIVE_SOURCES missing: %q", kv["DEFAULT_LIVE_SOURCES"])
 	}
 	if !strings.Contains(kv["DEFAULT_SUBSCRIPTIONS"], "https://c.test/sub.json") {
 		t.Fatalf("DEFAULT_SUBSCRIPTIONS missing: %q", kv["DEFAULT_SUBSCRIPTIONS"])

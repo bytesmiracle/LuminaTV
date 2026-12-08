@@ -78,6 +78,8 @@ interface PlayerShellProps {
    * 关闭后收起即完全隐藏。类名同步见 lib/mini-progress-bar.ts。
    */
   miniProgressBar?: boolean;
+  /** 强制经服务器 /api/proxy 中转播放（默认 false，优先直连） */
+  proxyPlayback?: boolean;
   /** 中段两步态的起点：由页面层持有，面板与快捷键共用同一份状态 */
   pendingStart: number | null;
   /** 更新中段起点；null 表示取消或已消费 */
@@ -120,6 +122,7 @@ export function PlayerShell({
   autoSkipSegments,
   volumeBoost,
   miniProgressBar = true,
+  proxyPlayback = false,
   pendingStart,
   onPendingStart,
   onPlayerApi,
@@ -151,23 +154,107 @@ export function PlayerShell({
 
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
-    url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
+    url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar, proxyPlayback,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
     onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
   });
   propsRef.current = {
-    url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
+    url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar, proxyPlayback,
     pendingStart, onPendingStart, onPlayerApi, onRecordSegment,
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
     onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
   };
 
+  /** 格式化分辨率标签 */
+  const formatQualityLabel = (height?: number, bitrate?: number): string => {
+    let base = '标清';
+    if (height && height >= 2100) base = '4K';
+    else if (height && height >= 1400) base = '2K';
+    else if (height && height >= 1000) base = '1080P';
+    else if (height && height >= 700) base = '720P';
+    else if (height && height >= 460) base = '480P';
+    else if (height && height > 0) base = `${height}P`;
+    else if (bitrate && bitrate > 0) base = `${(bitrate / 1_000_000).toFixed(1)}M`;
+    if (height && bitrate && bitrate > 0) {
+      return `${base} · ${(bitrate / 1_000_000).toFixed(1)}M`;
+    }
+    return base;
+  };
+
+  /** 同步播放器控制栏「画质」切换控件：多码率源支持直接切档省带宽，单码率源展示当前分辨率并支持一键换源 */
+  const updateQualityControl = (hls: Hls | null, singleHeight?: number) => {
+    const art = artRef.current;
+    if (!art?.controls) return;
+    const levels = hls?.levels ?? [];
+    if (hls && levels.length > 1) {
+      const sorted = levels
+        .map((lvl, idx) => ({ idx, height: lvl.height || 0, bitrate: lvl.bitrate || 0 }))
+        .sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+      const selector = [
+        { default: hls.currentLevel === -1, html: '自动（推荐）', level: -1 },
+        ...sorted.map((item) => ({
+          default: hls.currentLevel === item.idx,
+          html: formatQualityLabel(item.height, item.bitrate),
+          level: item.idx,
+        })),
+      ];
+      const curLabel =
+        hls.currentLevel === -1
+          ? '自动'
+          : formatQualityLabel(levels[hls.currentLevel]?.height);
+      const opts = {
+        name: 'quality',
+        position: 'right' as const,
+        index: 10,
+        html: curLabel,
+        tooltip: '切换画质（低档位更省带宽更流畅）',
+        selector,
+        onSelect: (item: { html: string; level: number }) => {
+          hls.currentLevel = item.level;
+          showHint(item.level === -1 ? '画质：自动适配网速' : `已切换画质：${item.html}`);
+          return item.level === -1 ? '自动' : item.html.split(' · ')[0];
+        },
+      };
+      if (art.controls.quality) art.controls.update(opts);
+      else art.controls.add(opts);
+      return;
+    }
+
+    const label = singleHeight && singleHeight > 0 ? formatQualityLabel(singleHeight) : '单画质';
+    const singleOpts = {
+      name: 'quality',
+      position: 'right' as const,
+      index: 10,
+      html: label,
+      tooltip: '当前源仅单码率，点击可切换其他更流畅的线路',
+      selector: [
+        { default: true, html: `${label}（当前源仅单码率）`, action: 'noop' },
+        ...(propsRef.current.onRequestSwitchSource
+          ? [{ default: false, html: '切换其他更流畅的源 →', action: 'switch' }]
+          : []),
+      ],
+      onSelect: (item: { action: string }) => {
+        if (item.action === 'switch') {
+          propsRef.current.onRequestSwitchSource?.(artRef.current?.currentTime ?? 0);
+        }
+        return label;
+      },
+    };
+    if (art.controls.quality) art.controls.update(singleOpts);
+    else art.controls.add(singleOpts);
+  };
+
   /** 上报实测画质：多次上报取大值由调用方决定，这里只管把拿到的高度传出去 */
   const reportQuality = (height: number) => {
-    if (height > 0) propsRef.current.onQuality?.(height);
+    if (height > 0) {
+      propsRef.current.onQuality?.(height);
+      if ((hlsRef.current?.levels?.length ?? 0) <= 1) {
+        updateQualityControl(hlsRef.current, height);
+      }
+    }
   };
 
   // 跨集共享、每次换集重置的播放链路状态
@@ -236,6 +323,43 @@ export function PlayerShell({
     };
   };
 
+  const nextPrefetchNotifiedRef = useRef<string | null>(null);
+
+  /** 按当前集是否走了代理来对齐下一集预取地址，确保缓存 key 100% 命中 */
+  const resolveNextMediaUrl = (rawNextUrl: string) => {
+    if (
+      (propsRef.current.proxyPlayback || currentMediaUrlRef.current.startsWith('/api/proxy')) &&
+      !rawNextUrl.startsWith('/api/proxy')
+    ) {
+      return `/api/proxy?url=${encodeURIComponent(rawNextUrl)}`;
+    }
+    return rawNextUrl;
+  };
+
+  /** 主动预热下一集前 7 分钟（420s）：幂等调用，温和并发 2，不抢占当前集播放带宽 */
+  const ensureNextEpisodePrefetch = () => {
+    const p = propsRef.current;
+    if (!p.nextUrl || !p.nextEpisodeKey) return;
+    const targetUrl = resolveNextMediaUrl(p.nextUrl);
+    const targetKey = p.nextEpisodeKey;
+    getNextEpisodePrefetcher().ensure({
+      m3u8Url: targetUrl,
+      currentTime: 0,
+      episodeKey: targetKey,
+      horizonSeconds: 420,
+      concurrency: 2,
+      onProgress: (stats) => {
+        if (
+          (stats.state === 'done' || stats.cached >= 3) &&
+          nextPrefetchNotifiedRef.current !== targetKey
+        ) {
+          nextPrefetchNotifiedRef.current = targetKey;
+          showHint('已提前缓冲下一集，切集秒播');
+        }
+      },
+    });
+  };
+
   // 当前集预取（episodeKey 缺省 = 关闭，见 ensure 内部 settings.enabled 判断）
   const ensurePrefetch = (mediaUrl: string, currentTime: number, horizonSeconds?: number) => {
     const p = propsRef.current;
@@ -248,12 +372,7 @@ export function PlayerShell({
       onProgress: (stats) => {
         // 当前集预取完成且存在下一集：用独立预取器预热下一集前 7 分钟
         if (stats.state === 'done' && p.nextUrl && p.nextEpisodeKey) {
-          getNextEpisodePrefetcher().ensure({
-            m3u8Url: p.nextUrl,
-            currentTime: 0,
-            episodeKey: p.nextEpisodeKey,
-            horizonSeconds: 420,
-          });
+          ensureNextEpisodePrefetch();
         }
       },
     });
@@ -414,7 +533,10 @@ export function PlayerShell({
    * 自动改走同源 cookie 鉴权的 /api/proxy 重试一次。
    * 注意：不销毁 ArtPlayer，只重建播放链路，从而保留网页全屏等播放器状态。
    */
-  const setupHls = (video: HTMLVideoElement, mediaUrl: string, allowProxyFallback: boolean) => {
+  const setupHls = (video: HTMLVideoElement, rawMediaUrl: string, allowProxyFallback: boolean) => {
+    const forceProxy = Boolean(propsRef.current.proxyPlayback) && !rawMediaUrl.startsWith('/api/proxy');
+    const mediaUrl = forceProxy ? `/api/proxy?url=${encodeURIComponent(rawMediaUrl)}` : rawMediaUrl;
+    const canFallback = forceProxy ? false : allowProxyFallback;
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
     hlsRef.current?.destroy();
@@ -441,6 +563,7 @@ export function PlayerShell({
         .map((level) => level.height)
         .filter((h): h is number => typeof h === 'number' && h > 0);
       if (heights.length > 0) reportQuality(Math.max(...heights));
+      updateQualityControl(hls, heights.length > 0 ? Math.max(...heights) : undefined);
       // 进度恢复复用媒体事件那套：duration 未就绪时不消费标记，挂事件重试
       triggerRestore();
     });
@@ -469,7 +592,7 @@ export function PlayerShell({
           // 前两次重试保留直连；达到退避阈值或清单级错误时升级为代理形式
           // （同源 cookie 鉴权，规避 CORS/防盗链/分片被拒）
           if (
-            allowProxyFallback &&
+            canFallback &&
             !mediaUrl.startsWith('/api/proxy') &&
             (decision.attempt >= 2 || data.details === 'manifestLoadError')
           ) {
@@ -748,6 +871,15 @@ export function PlayerShell({
         ensurePrefetch(currentMediaUrlRef.current, art.currentTime);
       }
 
+      // 看连续剧时主动提前缓冲下一集：播放进度 >= 65% 或剩余不足 3 分钟（180s）即启动预热
+      if (
+        Number.isFinite(art.duration) &&
+        art.duration > 60 &&
+        (art.currentTime / art.duration >= 0.65 || art.duration - art.currentTime <= 180)
+      ) {
+        ensureNextEpisodePrefetch();
+      }
+
       // —— 跳过片段判定 ——
       const p = propsRef.current;
       const current = art.currentTime;
@@ -814,14 +946,20 @@ export function PlayerShell({
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
       // waiting 触发的限速在此解除，否则黄金窗口会被 500ms 轮询冻结
       getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime, 0);
+      if (Number.isFinite(art.duration) && art.duration > 60 && art.currentTime / art.duration >= 0.5) {
+        ensureNextEpisodePrefetch();
+      }
     });
     art.on('video:waiting', () => {
-      // 卡顿：预取临时让出带宽给播放
+      // 卡顿：当前集与下一集预取同时让出带宽给播放
       getVideoPrefetcher().setThrottled(true);
+      getNextEpisodePrefetcher().setThrottled(true);
     });
     art.on('video:playing', () => {
       getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
     });
     art.on('video:ended', () => {
       // finishBySkip 已经手动走过结束链路：这里不能重复触发 onEnded

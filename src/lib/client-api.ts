@@ -117,6 +117,24 @@ export const api = {
 
   logout: () => request<{ success: boolean }>('/api/auth', { method: 'DELETE' }),
 
+  changePassword: async (currentPassword: string, newPassword: string) => {
+    const res = await fetch('/api/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      persisted?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new ApiError(data?.error || `修改失败 (${res.status})`, res.status);
+    }
+    return data as { success: boolean; persisted: boolean; message: string };
+  },
+
   /**
    * 聚合搜索。传入 onSource 时走 /api/search?stream=1 的 NDJSON 流：
    * 每个源结算立即回调（健康源结果不再等坏源超时），最终以聚合结果 resolve。

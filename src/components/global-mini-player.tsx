@@ -1,0 +1,465 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import Hls from 'hls.js';
+import { useMiniPlayerStore, type MiniPlayerSession } from '@/lib/mini-player';
+import { useAppStore } from '@/lib/store';
+import { Icon } from './icon';
+
+const MIN_WIDTH = 260;
+const MAX_WIDTH = 760;
+const DEFAULT_WIDTH = 370;
+
+export const LIVE_RESTORE_EVENT = 'luminatv:live-restore-theater';
+
+function widthStorageKey(mode: 'vod' | 'live') {
+  return `lumina-mini-player-width-${mode}`;
+}
+
+/**
+ * 单个独立的跨页可拖拽、可缩放悬浮小窗：
+ * - 点播（vod）与直播（live）各持独立实例、位置、尺寸与播放流，互不覆盖；
+ * - 任意点击/拖拽/缩放立即调用 onFocus 将自身置顶覆盖另一个悬浮窗。
+ */
+function MiniPlayerCard({
+  session,
+  isFront,
+  onFocus,
+  onClose,
+}: {
+  session: MiniPlayerSession;
+  isFront: boolean;
+  onFocus: () => void;
+  onClose: () => void;
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const updateMiniTime = useMiniPlayerStore((s) => s.updateMiniTime);
+  const miniPlayerAutoPlay = useAppStore((s) => s.miniPlayerAutoPlay);
+
+  const cardRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const dragRef = useRef<{ offsetX: number; offsetY: number; width: number; height: number } | null>(null);
+  const resizeRef = useRef<{
+    startX: number;
+    startWidth: number;
+    startLeft: number;
+    dir: 'se' | 'sw' | 'e' | 'w';
+  } | null>(null);
+
+  const isLive = session.mode === 'live';
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [width, setWidth] = useState<number>(DEFAULT_WIDTH);
+  const [paused, setPaused] = useState(false);
+
+  // 读取各自上次记忆的小窗宽度
+  useEffect(() => {
+    try {
+      const saved = parseInt(localStorage.getItem(widthStorageKey(session.mode)) || '', 10);
+      if (Number.isFinite(saved) && saved >= MIN_WIDTH && saved <= MAX_WIDTH) {
+        setWidth(saved);
+      }
+    } catch { /* 忽略 */ }
+  }, [session.mode]);
+
+  // 挂载 HLS / 原生视频（各自独立生命周期）
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const shouldAutoPlay = session.mode === 'live' ? true : miniPlayerAutoPlay;
+    setPaused(!shouldAutoPlay);
+
+    const rawUrl = session.url;
+    const proxyPrefix = session.mode === 'live' ? '/api/live/stream?url=' : '/api/proxy?url=';
+    const buildProxy = (u: string) => `${proxyPrefix}${encodeURIComponent(u)}`;
+    const startUrl =
+      session.proxyPlayback && !rawUrl.startsWith('/api/')
+        ? buildProxy(rawUrl)
+        : rawUrl;
+    const seekTarget = session.mode === 'vod' ? Math.max(0, session.currentTime || 0) : 0;
+    let restored = false;
+    let nativeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const onLoadedMeta = () => {
+      if (session.mode === 'vod' && !restored && seekTarget > 1 && Number.isFinite(video.duration) && seekTarget < video.duration - 1) {
+        try {
+          video.currentTime = seekTarget;
+        } catch { /* 忽略 */ }
+      }
+      restored = true;
+      if (shouldAutoPlay) {
+        video.play().catch(() => {});
+      } else {
+        video.pause();
+      }
+    };
+    const onPlay = () => {
+      if (nativeTimer) {
+        clearTimeout(nativeTimer);
+        nativeTimer = null;
+      }
+      setPaused(false);
+    };
+    const onPause = () => setPaused(true);
+    const onTimeUpdate = () => {
+      if (session.mode === 'vod' && Number.isFinite(video.currentTime)) {
+        updateMiniTime('vod', video.currentTime);
+      }
+    };
+
+    video.addEventListener('loadedmetadata', onLoadedMeta);
+    video.addEventListener('play', onPlay);
+    video.addEventListener('pause', onPause);
+    video.addEventListener('timeupdate', onTimeUpdate);
+
+    const isAppleNativeHls =
+      session.mode === 'live' &&
+      Boolean(video.canPlayType('application/vnd.apple.mpegurl')) &&
+      !/Chrome|Chromium|Edg/i.test(navigator.userAgent);
+
+    const mountNative = (srcUrl: string, allowFallback: boolean) => {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      if (nativeTimer) {
+        clearTimeout(nativeTimer);
+        nativeTimer = null;
+      }
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch { /* 忽略 */ }
+
+      const onErr = () => {
+        video.removeEventListener('error', onErr);
+        if (allowFallback && !srcUrl.startsWith('/api/')) {
+          mountNative(buildProxy(rawUrl), false);
+        }
+      };
+      video.addEventListener('error', onErr, { once: true });
+      if (allowFallback && !srcUrl.startsWith('/api/')) {
+        nativeTimer = setTimeout(() => {
+          if (video.paused && video.readyState < 2) {
+            mountNative(buildProxy(rawUrl), false);
+          }
+        }, 5000);
+      }
+      video.src = srcUrl;
+      video.load();
+      if (shouldAutoPlay) video.play().catch(() => {});
+    };
+
+    const mountHls = (srcUrl: string, allowProxyFallback: boolean) => {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+
+      if (/\.(mp4|webm|m4v|mov)(\?|$)/i.test(srcUrl) || isAppleNativeHls) {
+        mountNative(srcUrl, allowProxyFallback);
+        return;
+      }
+
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          maxBufferLength: 20,
+          maxMaxBufferLength: 40,
+          startPosition: seekTarget > 1 ? seekTarget : -1,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(srcUrl);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (data.fatal && allowProxyFallback && !srcUrl.startsWith('/api/')) {
+            mountHls(buildProxy(rawUrl), false);
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        mountNative(srcUrl, allowProxyFallback);
+      }
+    };
+
+    mountHls(startUrl, !startUrl.startsWith('/api/'));
+
+    return () => {
+      if (nativeTimer) clearTimeout(nativeTimer);
+      video.removeEventListener('loadedmetadata', onLoadedMeta);
+      video.removeEventListener('play', onPlay);
+      video.removeEventListener('pause', onPause);
+      video.removeEventListener('timeupdate', onTimeUpdate);
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch { /* 忽略 */ }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.url, session.mode, session.proxyPlayback, miniPlayerAutoPlay, updateMiniTime]);
+
+  // 拖拽移动 & 拖拽缩放大小
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (d) {
+        const maxX = Math.max(8, window.innerWidth - d.width - 8);
+        const maxY = Math.max(8, window.innerHeight - d.height - 8);
+        setPos({
+          x: Math.min(maxX, Math.max(8, e.clientX - d.offsetX)),
+          y: Math.min(maxY, Math.max(8, e.clientY - d.offsetY)),
+        });
+        return;
+      }
+      const r = resizeRef.current;
+      if (r) {
+        const maxAllowed = Math.min(MAX_WIDTH, window.innerWidth - 24);
+        if (r.dir === 'se' || r.dir === 'e') {
+          const nextW = Math.min(maxAllowed, Math.max(MIN_WIDTH, Math.round(r.startWidth + (e.clientX - r.startX))));
+          setWidth(nextW);
+        } else {
+          const delta = r.startX - e.clientX;
+          const nextW = Math.min(maxAllowed, Math.max(MIN_WIDTH, Math.round(r.startWidth + delta)));
+          const actualDelta = nextW - r.startWidth;
+          const nextLeft = Math.max(8, r.startLeft - actualDelta);
+          setWidth(nextW);
+          setPos((prev) => (prev ? { ...prev, x: nextLeft } : prev));
+        }
+      }
+    };
+    const onUp = () => {
+      if (resizeRef.current) {
+        try {
+          const currentW = cardRef.current?.getBoundingClientRect().width;
+          if (currentW) localStorage.setItem(widthStorageKey(session.mode), String(Math.round(currentW)));
+        } catch { /* 忽略 */ }
+      }
+      dragRef.current = null;
+      resizeRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [session.mode]);
+
+  const startDrag = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      const rect = cardRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      onFocus();
+      e.preventDefault();
+      dragRef.current = {
+        offsetX: e.clientX - rect.left,
+        offsetY: e.clientY - rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    },
+    [onFocus]
+  );
+
+  const startResize = useCallback(
+    (dir: 'se' | 'sw' | 'e' | 'w') => (e: React.PointerEvent<HTMLDivElement>) => {
+      const rect = cardRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      onFocus();
+      e.preventDefault();
+      e.stopPropagation();
+      if (!pos) {
+        setPos({ x: rect.left, y: rect.top });
+      }
+      resizeRef.current = {
+        startX: e.clientX,
+        startWidth: rect.width,
+        startLeft: rect.left,
+        dir,
+      };
+    },
+    [pos, onFocus]
+  );
+
+  const returnToFull = () => {
+    if (session.mode === 'live') {
+      const target = session.watchHref;
+      onClose();
+      if (pathname === '/live') {
+        window.dispatchEvent(new CustomEvent(LIVE_RESTORE_EVENT));
+      } else {
+        router.push(target);
+      }
+      return;
+    }
+    const cur = Math.floor(videoRef.current?.currentTime || session.currentTime || 0);
+    let target = session.watchHref;
+    try {
+      const u = new URL(target, window.location.origin);
+      if (cur > 2) u.searchParams.set('position', String(cur));
+      target = `${u.pathname}${u.search}`;
+    } catch { /* 忽略 */ }
+    onClose();
+    router.push(target);
+  };
+
+  // 默认停靠位置错开：直播右上角、点播右下角，双窗共存时天然不重叠
+  const defaultPosStyle = isLive
+    ? { top: '72px', right: '20px' }
+    : { right: '20px', bottom: '20px' };
+
+  return (
+    <div
+      ref={cardRef}
+      role="region"
+      aria-label={`${isLive ? '直播' : '点播'}悬浮小窗：${session.title}`}
+      onPointerDownCapture={onFocus}
+      style={{
+        ...(pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : defaultPosStyle),
+        width: `${width}px`,
+        maxWidth: 'calc(100vw - 16px)',
+      }}
+      className={`fixed rounded-2xl border-2 bg-surface overflow-hidden transition-shadow ${
+        isFront
+          ? 'z-[62] border-accent/80 shadow-[0_22px_55px_-10px_rgba(0,0,0,0.82)]'
+          : 'z-[60] border-line/80 shadow-[0_14px_38px_-12px_rgba(0,0,0,0.65)]'
+      }`}
+    >
+      {/* 可拖拽顶部栏 */}
+      <div
+        onPointerDown={startDrag}
+        title="按住拖动悬浮小窗位置（拖拉边角可缩放大小）"
+        className="flex items-center justify-between gap-2 px-3 py-2 border-b border-line bg-surface-raised cursor-grab active:cursor-grabbing select-none"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              isLive ? 'bg-rose-500 animate-pulse' : paused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
+            }`}
+          />
+          <span className="text-[10px] px-1 py-0.5 rounded bg-chip text-faint shrink-0">
+            {isLive ? '直播' : '点播'}
+          </span>
+          <span className="text-xs font-semibold text-content truncate">{session.title}</span>
+          {session.episodeLabel && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-chip text-muted shrink-0 max-w-[76px] truncate">
+              {session.episodeLabel}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={returnToFull}
+            className="btn-ghost btn-sm text-[11px] px-2 py-0.5"
+            title={isLive ? '还原为直播大窗' : '回到完整播放页继续观看'}
+          >
+            {isLive ? '还原大窗' : '回到播放'}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`关闭${isLive ? '直播' : '点播'}悬浮小窗`}
+            title="停止并关闭小窗"
+            className="rounded-lg p-1 text-muted hover:text-content hover:bg-hover transition-colors"
+          >
+            <Icon name="close" className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* 16:9 悬浮视频区 */}
+      <div className="relative aspect-video w-full bg-black">
+        <video
+          ref={videoRef}
+          controls
+          playsInline
+          className="w-full h-full object-contain"
+        />
+        {paused && !isLive && (
+          <button
+            type="button"
+            onClick={() => videoRef.current?.play().catch(() => {})}
+            className="absolute inset-0 flex items-center justify-center bg-black/35 hover:bg-black/25 transition-colors"
+            aria-label="继续播放"
+          >
+            <span className="px-3 py-1.5 rounded-full bg-black/75 border border-white/20 text-xs text-white font-medium shadow-lg">
+              已暂停 · 点击继续播放
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* 左右边缘 & 左下/右下角缩放手柄 */}
+      <div
+        onPointerDown={startResize('w')}
+        className="absolute top-10 bottom-3 left-0 w-1.5 cursor-ew-resize"
+        title="拖拽调整宽度"
+      />
+      <div
+        onPointerDown={startResize('e')}
+        className="absolute top-10 bottom-3 right-0 w-1.5 cursor-ew-resize"
+        title="拖拽调整宽度"
+      />
+      <div
+        onPointerDown={startResize('sw')}
+        className="absolute bottom-0 left-0 w-4 h-4 cursor-nesw-resize"
+        title="拖拽缩放小窗"
+      />
+      <div
+        onPointerDown={startResize('se')}
+        className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize flex items-end justify-end p-0.5 text-white/50 hover:text-accent"
+        title="拖拽缩放小窗"
+      >
+        <svg className="w-2.5 h-2.5" viewBox="0 0 10 10" fill="currentColor" aria-hidden>
+          <path d="M9 1L1 9h2l6-6V1zm0 4L5 9h2l2-2V5z" />
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 全局悬浮窗容器：同时独立挂载「点播小窗」与「直播小窗」，允许两者共存，谁被操作谁置顶。
+ */
+export function GlobalMiniPlayer() {
+  const pathname = usePathname();
+  const vod = useMiniPlayerStore((s) => s.vod);
+  const live = useMiniPlayerStore((s) => s.live);
+  const activeMode = useMiniPlayerStore((s) => s.activeMode);
+  const closeMiniPlayer = useMiniPlayerStore((s) => s.closeMiniPlayer);
+  const bringToFront = useMiniPlayerStore((s) => s.bringToFront);
+
+  // 回到 /watch 点播播放页时只收起「点播」小窗，不干扰「直播」小窗
+  useEffect(() => {
+    if (pathname === '/watch' && vod) {
+      closeMiniPlayer('vod');
+    }
+  }, [pathname, vod, closeMiniPlayer]);
+
+  return (
+    <>
+      {vod && pathname !== '/watch' && (
+        <MiniPlayerCard
+          session={vod}
+          isFront={activeMode === 'vod' || !live}
+          onFocus={() => bringToFront('vod')}
+          onClose={() => closeMiniPlayer('vod')}
+        />
+      )}
+      {live && (
+        <MiniPlayerCard
+          session={live}
+          isFront={activeMode === 'live' || !vod || pathname === '/watch'}
+          onFocus={() => bringToFront('live')}
+          onClose={() => closeMiniPlayer('live')}
+        />
+      )}
+    </>
+  );
+}

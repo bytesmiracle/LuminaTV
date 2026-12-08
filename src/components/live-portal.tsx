@@ -613,9 +613,9 @@ const LiveChannelCard = memo(function LiveChannelCard({
         }
       }}
       className={cn(
-        'group card relative p-3.5 cursor-pointer flex flex-col justify-between gap-2.5 text-left',
+        'group card relative p-3.5 cursor-pointer flex flex-col justify-between gap-2.5 text-left transition-all',
         'hover:border-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
-        active && 'border-accent ring-1 ring-accent/40 bg-accent/5'
+        active && 'border-2 border-accent ring-2 ring-accent/40 bg-accent/10 shadow-[0_0_24px_-4px_rgba(245,158,11,0.45)]'
       )}
     >
       <div className="flex items-start gap-2.5 min-w-0">
@@ -644,6 +644,12 @@ const LiveChannelCard = memo(function LiveChannelCard({
             {channel.name}
           </div>
           <div className="flex items-center gap-1 mt-1 flex-wrap">
+            {active && (
+              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-accent text-on-accent font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+                播放中
+              </span>
+            )}
             {showRegion && (
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-chip text-muted font-medium">
                 {regionLabel(region)}

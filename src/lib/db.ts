@@ -129,6 +129,7 @@ export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<vo
     const oldest = await db.history.orderBy('timestamp').limit(count - MAX_HISTORY).toArray();
     await db.history.bulkDelete(oldest.map((o) => o.id));
   }
+  notifyHistoryChanged();
 }
 
 export async function updateHistoryProgress(
@@ -148,13 +149,30 @@ export async function updateHistoryProgress(
   });
 }
 
+const HISTORY_CHANGED_EVENT = 'luminatv:history-changed';
+
+function notifyHistoryChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(HISTORY_CHANGED_EVENT));
+  }
+}
+
+/** 订阅观看历史变更（新增 / 删除 / 清空），供首页「猜你在追」实时同步 */
+export function onHistoryChanged(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(HISTORY_CHANGED_EVENT, listener);
+  return () => window.removeEventListener(HISTORY_CHANGED_EVENT, listener);
+}
+
 export async function removeHistory(sourceKey: string, vodId: string): Promise<void> {
   await db.history.delete(`${sourceKey}_${vodId}`);
+  notifyHistoryChanged();
 }
 
 export async function clearAllHistory(): Promise<void> {
   // 一并清进度表：否则从历史重新打开时可能取到已清空的旧进度
   await Promise.all([db.history.clear(), db.progress.clear()]);
+  notifyHistoryChanged();
 }
 
 export function progressKeyOf(sourceKey: string, vodId: string, episodeIndex: number): string {

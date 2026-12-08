@@ -217,12 +217,16 @@ function elapsed(start: number): number {
   return Math.round(performance.now() - start);
 }
 
+const PROPRIETARY_DRM_RE = /ARCVIDEO-PROTECT|CHINADRM|WIDEVINE/i;
+
 /**
- * 分片吞吐采样：Range 拉 128KB（或 2.5s 截止），按实际收到的字节数估算 kbps。
- * 与分片可达性检查是两次独立请求（前者只取响应头即 cancel）。
- * 服务器忽略 Range 时按整段返回，读到 THROUGHPUT_BYTES 即停，不影响估算。
+ * 分片吞吐采样 + 私有 DRM 魔数检测：Range 拉 128KB（或 2.5s 截止），按实际收到的字节数估算 kbps，
+ * 并检查前 64 字节是否包含当虹等广电私有加密头（如 ARCVIDEO-PROTECT），防止加密台被误判为「绿点可播」。
  */
-async function measureThroughput(segmentUrl: string, referer?: string): Promise<number | undefined> {
+async function measureThroughput(
+  segmentUrl: string,
+  referer?: string
+): Promise<{ kbps?: number; drmHeader?: string }> {
   const start = performance.now();
   try {
     const { res } = await fetchUpstreamWithMeta(segmentUrl, {
@@ -236,9 +240,10 @@ async function measureThroughput(segmentUrl: string, referer?: string): Promise<
       },
       allowPrivate: true,
     });
-    if (!res.ok || !res.body) return undefined;
+    if (!res.ok || !res.body) return {};
     const reader = res.body.getReader();
     let bytes = 0;
+    let drmHeader: string | undefined;
     for (;;) {
       const remaining = THROUGHPUT_BUDGET_MS - (performance.now() - start);
       if (remaining <= 0) break;
@@ -247,16 +252,26 @@ async function measureThroughput(segmentUrl: string, referer?: string): Promise<
         new Promise<null>((resolve) => setTimeout(() => resolve(null), remaining)),
       ]);
       if (!chunk || chunk.done) break;
-      bytes += chunk.value?.length ?? 0;
+      const val = chunk.value;
+      if (val && bytes === 0) {
+        const headAscii = Buffer.from(val.subarray(0, 64)).toString('ascii');
+        const m = headAscii.match(PROPRIETARY_DRM_RE);
+        if (m) {
+          drmHeader = m[0].toUpperCase();
+          break;
+        }
+      }
+      bytes += val?.length ?? 0;
       if (bytes >= THROUGHPUT_BYTES) break;
     }
     try { await reader.cancel(); } catch { /* 忽略 */ }
     try { await res.body.cancel(); } catch { /* 忽略 */ }
+    if (drmHeader) return { drmHeader };
     const secs = (performance.now() - start) / 1000;
-    if (bytes <= 0 || secs < 0.05) return undefined;
-    return Math.round((bytes * 8) / secs / 1000);
+    if (bytes <= 0 || secs < 0.05) return {};
+    return { kbps: Math.round((bytes * 8) / secs / 1000) };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -365,11 +380,22 @@ async function probeOne(url: string): Promise<ProbeOutcome> {
         error: `分片响应 ${segment.status}`,
       };
     }
-    // 分片可达：采样实际吞吐，识别「可达但限速」的源（绿点却播不了的主因）
-    const kbps =
+    // 分片可达：采样实际吞吐并检测私有 DRM 加密头，识别「可达但限速 / 商业加密」的源
+    const sample =
       remaining() > THROUGHPUT_MIN_REMAINING_MS
         ? await measureThroughput(segmentUrl, referer)
-        : undefined;
+        : {};
+    if (sample.drmHeader) {
+      return {
+        url,
+        ok: false,
+        status: segment.status,
+        ms: segmentMs,
+        level: 'segment',
+        codec,
+        error: `私有加密流（${sample.drmHeader}），第三方播放器无法解码`,
+      };
+    }
     return {
       url,
       ok: true,
@@ -377,7 +403,7 @@ async function probeOne(url: string): Promise<ProbeOutcome> {
       ms: segmentMs,
       level: 'segment',
       codec,
-      kbps,
+      kbps: sample.kbps,
     };
   } catch (err) {
     const timedOut = performance.now() >= deadline;

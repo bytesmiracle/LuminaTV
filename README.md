@@ -22,11 +22,11 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🎬 影院级门户与双主题美学</h3>
+      <h3>🎬 影院级门户与左右双栏剧场</h3>
       <ul>
-        <li><strong>暗夜影院 &amp; 晨光画报</strong>：一键切换沉浸暗色与高级暖白浅色双主题。</li>
-        <li><strong>动态宽屏 Hero 舞台</strong>：高清剧照 + 预告片流式预览，搭配 8 卡胶片预览条。</li>
-        <li><strong>六大平台热播 + 影视解说</strong>：腾讯视频、爱奇艺、优酷、芒果TV、B站、Netflix 热榜与速看解说直达。</li>
+        <li><strong>暗夜影院 &amp; 晨光画报</strong>：一键切换沉浸暗色与高级暖白浅色双主题，猜你在追支持悬停单删与全部清除。</li>
+        <li><strong>居中双栏点播剧场</strong>：左播右控（选集 / 内嵌测速换源 / 简介），下一集提前后台缓冲，支持画质切换与跳过片头片尾。</li>
+        <li><strong>独立双悬浮小窗</strong>：点播小窗与直播小窗各自独立共存、自由拖拽移动与边角缩放，操作哪个哪个置顶。</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -48,10 +48,10 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>💻 零依赖桌面便携版 &amp; 家庭共享</h3>
+      <h3>💻 原生桌面客户端 &amp; 家庭局域网共享</h3>
       <ul>
-        <li><strong>解压即用（~50 MB）</strong>：内置 Node 22 运行时 + Go 原生跨平台启动器，无需安装任何环境。</li>
-        <li><strong>专业桌面体验</strong>：系统托盘驻留、关闭窗口默认行为选择、窗口尺寸位置记忆恢复、GitHub 新版自动提醒。</li>
+        <li><strong>macOS 原生 .dmg 安装包</strong>：Swift + WKWebView 原生窗口、顶部菜单栏托盘、拖拽安装即用，内附首次安全放行指引。</li>
+        <li><strong>观影零门槛</strong>：打开即看无需登录；管理密码仅保护「设置中心」（默认 <code>123456</code>，支持在线修改密码）。</li>
         <li><strong>局域网共享 &amp; 开机自启</strong>：一键开启后台静默自启，同局域网手机/平板/电视浏览器直接访问 <code>:2026</code>。</li>
       </ul>
     </td>
@@ -73,6 +73,21 @@
     <td width="50%" align="center">
       <img src="docs/screenshots/home-light.png" alt="晨光画报首页" />
       <br /><sub><b>晨光画报（Light Theme）</b> · 柔和暖白画报质感，日间浏览更舒适</sub>
+    </td>
+  </tr>
+</table>
+
+### 🎞️ 居中双栏点播剧场 & ⚙️ 统一设置中心
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/vod-theater.png" alt="居中双栏点播剧场" />
+      <br /><sub><b>居中双栏点播剧场</b> · 左侧 16:9 沉浸播放、右侧内嵌选集 / 测速换源 / 简介，一键缩为悬浮小窗</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/settings-modal.png" alt="设置中心" />
+      <br /><sub><b>居中双栏设置中心</b> · 订阅同步、点播/直播源批量测活、播放缓存与在线改密一站管理</sub>
     </td>
   </tr>
 </table>
@@ -103,12 +118,22 @@
 | 平台 | 发行包 | 体积 | 启动方式 |
 | :--- | :--- | :---: | :--- |
 | **Windows 10 / 11 (x64)** | `LuminaTV-Windows-x64.zip` | ~52 MB | 解压后双击 **`LuminaTV.exe`** |
-| **macOS Apple Silicon (M1–M4)** | `LuminaTV-macOS-arm64.zip` | ~58 MB | 首次双击 `install-mac.command`，之后双击 **`LuminaTV.app`** |
+| **macOS Apple Silicon (M1–M4)** | `LuminaTV-macOS-arm64.dmg` | ~74 MB | 打开 DMG 拖入 **`Applications`** 即可（原生窗口 + 顶部菜单栏托盘） |
 | **Linux / NAS / 服务器** | `LuminaTV-Linux-Deploy.tar.gz` | ~17 MB | 解压后运行 `sudo bash install.sh`（自动注册 systemd 自启） |
+
+> [!TIP]
+> **macOS 首次打开安全提示说明（仅首次需要）**
+> 本项目为开源免费软件，macOS 客户端采用本地自签名（未走付费 Apple 公证）。从网络下载后首次启动如遇系统拦截：
+> - **提示「无法验证开发者 / Apple 无法检查恶意软件」**：点「完成」→ 打开 **系统设置 → 隐私与安全性** → 拉到底部点击 **「仍要打开」** → 输入密码放行。
+> - **提示「“LuminaTV”已损坏，无法打开」**（Apple Silicon 常见隔离标记提示，文件本身完好）：打开「终端」粘贴运行以下一行命令即可解除隔离并启动：
+> ```bash
+> xattr -cr /Applications/LuminaTV.app && open /Applications/LuminaTV.app
+> ```
+> （`.dmg` 镜像内也附带了 `首次安装说明.txt`，方便离线查阅。）
 
 > 💡 **家庭局域网共享**：默认监听 `2026` 端口并开启局域网访问（`lan=true`）。电脑运行后，同一 Wi-Fi 下的手机、iPad 或智能电视浏览器打开 `http://<电脑局域网IP>:2026` 即可同步观影！
 >
-> 🔁 **一键开机自启**：Windows 双击 `开机自启-Windows.bat`，macOS 双击 `开机自启-macOS.command`，即可让服务开机静默常驻后台。
+> 🔁 **开机自启与托盘**：macOS 版可直接在屏幕右上角菜单栏托盘一键开关「开机自启」与「局域网共享」；Windows 版支持双击 `开机自启-Windows.bat` 注册开机静默自启。
 
 ### 方式二：源码本地运行（开发者）
 

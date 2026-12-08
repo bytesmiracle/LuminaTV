@@ -129,6 +129,8 @@ export interface AuthStatusResponse {
   passwordRequired: boolean;
   /** 当前会话是否已验证 */
   verified: boolean;
+  /** 是否为「仅设置需要密码」模式（观影免登录） */
+  settingsOnlyAuth?: boolean;
   /** 服务端是否已启用出站代理（供前端对无代理用户展示友好引导） */
   proxyActive?: boolean;
   version: string;

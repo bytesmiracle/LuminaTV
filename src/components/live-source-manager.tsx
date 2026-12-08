@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '@/lib/store';
 import { useToast } from './toast';
 import { api } from '@/lib/client-api';
@@ -43,6 +43,54 @@ export function LiveSourceManager() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<LiveFilter>('all');
   const { tests, runTest } = useSourceTests();
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const batchCancelRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      batchCancelRef.current = true;
+    };
+  }, []);
+
+  const runBatchTest = async () => {
+    if (batchProgress) {
+      batchCancelRef.current = true;
+      setBatchProgress(null);
+      toast('已停止批量测活', 'info');
+      return;
+    }
+    const targets = rows.map((r) => r.url);
+    if (targets.length === 0) return;
+    batchCancelRef.current = false;
+    setBatchProgress({ done: 0, total: targets.length });
+    let cursor = 0;
+    let done = 0;
+    let okCount = 0;
+    const concurrency = Math.min(4, targets.length);
+    const worker = async () => {
+      while (cursor < targets.length && !batchCancelRef.current) {
+        const u = targets[cursor++];
+        try {
+          await runTest(u, async () => {
+            const res = await api.liveTest(u);
+            if (res.ok) okCount++;
+            return res;
+          });
+        } catch {
+          /* 单条失败继续测下一条 */
+        }
+        done++;
+        if (!batchCancelRef.current) {
+          setBatchProgress({ done, total: targets.length });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, worker));
+    if (!batchCancelRef.current) {
+      setBatchProgress(null);
+      toast(`批量测活完成：${okCount} 个可用，${targets.length - okCount} 个异常`, okCount > 0 ? 'success' : 'warning');
+    }
+  };
 
   const rows = useMemo<LiveRow[]>(() => {
     const preset: LiveRow[] = store.liveEnvSources.map((s) => ({
@@ -171,9 +219,19 @@ export function LiveSourceManager() {
               ))}
               <span className="ml-auto text-[11px] text-faint">显示 {rows.length} 个</span>
             </div>
-            <button className="btn-ghost btn-sm" onClick={toggleAll} disabled={rows.length === 0}>
-              {allEnabled ? '全部停用' : '全部启用'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button className="btn-ghost btn-sm" onClick={toggleAll} disabled={rows.length === 0}>
+                {allEnabled ? '全部停用' : '全部启用'}
+              </button>
+              <button
+                className={cn('btn-sm', batchProgress ? 'btn-danger' : 'btn-ghost')}
+                onClick={() => void runBatchTest()}
+                disabled={rows.length === 0}
+              >
+                <Icon name="bolt" className="w-3.5 h-3.5" />
+                {batchProgress ? `停止测活 (${batchProgress.done}/${batchProgress.total})` : `批量测活 (${rows.length})`}
+              </button>
+            </div>
           </div>
 
           {rows.length === 0 ? (

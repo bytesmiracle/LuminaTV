@@ -1,11 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Drawer } from './drawer';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from './confirm-dialog';
 import { Dropdown, type DropdownOption } from './dropdown';
 import { Icon, type IconName } from './icon';
 import { LiveSourceManager } from './live-source-manager';
+import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 import {
   HealthBadge,
   SearchInput,
@@ -40,176 +40,299 @@ import { describeParseStats } from '@/lib/tvbox-parser';
 import { buildTvboxConfig } from '@/lib/tvbox-export';
 
 /**
- * 设置抽屉：顶部两级导航。
- * - 一级按性质分组：源管理 / 偏好设置 / 数据；
- * - 二级为该分组下的具体面板，每次只渲染一类内容，避免源很多时长距离滚动。
- * 选中位置记忆到 localStorage，再次打开回到上次所在面板。
+ * 居中双栏大弹窗设置中心：
+ * 左侧清晰分组直达（不再折叠两级标签），右侧宽敞内容区，支持键盘 ESC、焦点陷阱与上次标签记忆。
  */
 
-type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'home' | 'io';
+type SettingsTab = 'subs' | 'vod' | 'live' | 'playback' | 'home' | 'security' | 'io';
 
-const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
-  { id: 'sources', label: '源管理', icon: 'link' },
-  { id: 'prefs', label: '偏好设置', icon: 'gear' },
-  { id: 'data', label: '数据', icon: 'download' },
+interface NavGroup {
+  group: string;
+  items: { id: SettingsTab; label: string; desc: string; icon: IconName }[];
+}
+
+const SETTINGS_NAV: NavGroup[] = [
+  {
+    group: '源与订阅',
+    items: [
+      { id: 'subs', label: '订阅与更新', desc: '管理 GitHub Actions 每日巡检源与自定义远程订阅，一键拉取最新可用源', icon: 'refresh' },
+      { id: 'vod', label: '点播源管理', desc: '勾选启用点播采集站、批量探活测速或手动添加自定义接口', icon: 'link' },
+      { id: 'live', label: '直播源管理', desc: '管理电视直播 M3U 播放列表与 EPG 节目单来源', icon: 'bolt' },
+    ],
+  },
+  {
+    group: '观影体验',
+    items: [
+      { id: 'playback', label: '播放与缓存', desc: '配置广告过滤、自动连播、下一集提前缓冲与本地分片缓存空间', icon: 'bolt' },
+      { id: 'home', label: '首页与显示', desc: '定制首页推荐榜单、自定义栏目以及海报封面图加载方式', icon: 'home' },
+    ],
+  },
+  {
+    group: '系统与安全',
+    items: [
+      { id: 'security', label: '安全与密码', desc: '修改设置访问密码、查看保护模式或立即重新锁定设置', icon: 'gear' },
+      { id: 'io', label: '备份与恢复', desc: '导出/导入完整配置快照、导出 TVBox 配置或恢复出厂设置', icon: 'download' },
+    ],
+  },
 ];
 
-const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> = {
-  sources: [
-    { id: 'vod', label: '点播源' },
-    { id: 'live', label: '直播源' },
-    { id: 'subs', label: '数据源订阅' },
-  ],
-  prefs: [
-    { id: 'playback', label: '播放与过滤' },
-    { id: 'image', label: '封面图加载' },
-    { id: 'home', label: '首页与内容' },
-  ],
-  data: [{ id: 'io', label: '配置导入导出' }],
-};
-
-const TAB_STORAGE_KEY = 'libretv-settings-tab';
+const ALL_NAV_ITEMS = SETTINGS_NAV.flatMap((g) => g.items);
+const TAB_STORAGE_KEY = 'lumina-settings-tab-v2';
 
 export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [primary, setPrimary] = useState<PrimaryTab>('sources');
-  const [secondary, setSecondary] = useState<Record<PrimaryTab, SecondaryTab>>({
-    sources: 'vod',
-    prefs: 'playback',
-    data: 'io',
-  });
+  const [activeTab, setActiveTab] = useState<SettingsTab>('subs');
+  const panelRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
-  // 挂载后读取上次位置（不在渲染期读 localStorage，避免 SSR/hydration 不一致）
+  useBodyScrollLock(open);
+  useFocusTrap(open, panelRef, { onEscape: onClose });
+
+  // 挂载后读取上次所在设置分栏
   useEffect(() => {
     try {
-      const raw = localStorage.getItem(TAB_STORAGE_KEY);
-      if (!raw) return;
-      const saved = JSON.parse(raw) as {
-        primary?: PrimaryTab;
-        secondary?: Partial<Record<PrimaryTab, SecondaryTab>>;
-      };
-      // 旧版把「数据源订阅」放在「数据」下，现已迁至「源管理」：自动重定向到新位置
-      const migratedSubs = saved.secondary?.data === 'subs';
-      const targetPrimary = migratedSubs && saved.primary === 'data' ? 'sources' : saved.primary;
-      if (targetPrimary && SECONDARY_TABS[targetPrimary]) setPrimary(targetPrimary);
-      setSecondary((prev) => {
-        const next = { ...prev };
-        if (migratedSubs) next.sources = 'subs';
-        for (const key of Object.keys(SECONDARY_TABS) as PrimaryTab[]) {
-          const v = saved.secondary?.[key];
-          if (v && SECONDARY_TABS[key].some((t) => t.id === v)) next[key] = v;
-        }
-        return next;
-      });
+      const saved = localStorage.getItem(TAB_STORAGE_KEY) as SettingsTab | null;
+      if (saved && ALL_NAV_ITEMS.some((t) => t.id === saved)) {
+        setActiveTab(saved);
+      }
     } catch {
-      /* 本地记录损坏时忽略，回到默认面板 */
+      /* 忽略 */
     }
   }, []);
 
   useEffect(() => {
     try {
-      localStorage.setItem(TAB_STORAGE_KEY, JSON.stringify({ primary, secondary }));
+      localStorage.setItem(TAB_STORAGE_KEY, activeTab);
     } catch {
-      /* 隐私模式等无法写入时忽略 */
+      /* 忽略 */
     }
-  }, [primary, secondary]);
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [activeTab]);
 
-  const current = secondary[primary];
+  if (!open) return null;
+
+  const currentMeta = ALL_NAV_ITEMS.find((t) => t.id === activeTab) ?? ALL_NAV_ITEMS[0];
 
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title="设置"
-      resetScrollKey={current}
-      mobileFull
-      subheader={
-        <div className="space-y-2">
-          <TabRow tabs={PRIMARY_TABS} value={primary} onChange={setPrimary} variant="primary" ariaLabel="设置分类" />
-          {/* 分组下只有一项时无需二级导航，直接展示该面板 */}
-          {SECONDARY_TABS[primary].length > 1 && (
-            <TabRow
-              tabs={SECONDARY_TABS[primary]}
-              value={current}
-              onChange={(id) => setSecondary((prev) => ({ ...prev, [primary]: id }))}
-              variant="secondary"
-              ariaLabel="设置项"
-            />
-          )}
-        </div>
-      }
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-6 bg-black/65 backdrop-blur-sm animate-fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      {current === 'vod' && <VodSourcesPanel />}
-      {current === 'live' && <LiveSourceManager />}
-      {current === 'playback' && <PlaybackPanel />}
-      {current === 'image' && <ImagePanel />}
-      {current === 'home' && <HomePanel />}
-      {current === 'subs' && <SourceSubscriptions />}
-      {current === 'io' && <ConfigIoPanel />}
-    </Drawer>
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置中心"
+        className="w-full max-w-4xl h-[90vh] sm:h-[82vh] max-h-[780px] bg-surface-raised border border-line rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+      >
+        {/* 顶部标题栏 */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-line bg-surface/60 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-accent/15 text-accent flex items-center justify-center shrink-0">
+              <Icon name="gear" className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-content leading-tight">设置中心</h2>
+              <p className="text-xs text-muted truncate hidden sm:block">源订阅、播放缓冲、界面显示与安全密码一站管理</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭设置"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-content hover:bg-hover transition-colors"
+          >
+            <Icon name="close" className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 主体双栏 */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+          {/* 左侧导航栏（桌面纵排 / 移动端顶部横滑） */}
+          <nav
+            aria-label="设置导航"
+            className="md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-line bg-surface/35 p-2.5 md:p-3 overflow-x-auto md:overflow-y-auto"
+          >
+            <div className="flex md:flex-col gap-1 md:gap-4 min-w-max md:min-w-0">
+              {SETTINGS_NAV.map((group) => (
+                <div key={group.group} className="flex md:flex-col gap-1">
+                  <div className="hidden md:block px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted/80">
+                    {group.group}
+                  </div>
+                  {group.items.map((item) => {
+                    const active = item.id === activeTab;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setActiveTab(item.id)}
+                        aria-current={active ? 'page' : undefined}
+                        className={cn(
+                          'flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-colors text-left',
+                          active
+                            ? 'bg-accent text-on-accent shadow-sm'
+                            : 'text-muted hover:text-content hover:bg-hover'
+                        )}
+                      >
+                        <Icon name={item.icon} className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </nav>
+
+          {/* 右侧内容区 */}
+          <div ref={contentRef} className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6">
+            <div className="mb-5 pb-3.5 border-b border-line/70">
+              <h3 className="text-base font-semibold text-content">{currentMeta.label}</h3>
+              <p className="text-xs text-muted mt-1 leading-relaxed">{currentMeta.desc}</p>
+            </div>
+
+            {activeTab === 'subs' && <SourceSubscriptions />}
+            {activeTab === 'vod' && <VodSourcesPanel />}
+            {activeTab === 'live' && <LiveSourceManager />}
+            {activeTab === 'playback' && <PlaybackPanel />}
+            {activeTab === 'home' && (
+              <div className="space-y-8">
+                <HomePanel />
+                <div className="pt-6 border-t border-line/70">
+                  <ImagePanel />
+                </div>
+              </div>
+            )}
+            {activeTab === 'security' && <SecurityPanel onLocked={onClose} />}
+            {activeTab === 'io' && <ConfigIoPanel />}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
-/** 一级/二级导航条（role=tablist，左右方向键切换） */
-function TabRow<T extends string>({
-  tabs,
-  value,
-  onChange,
-  variant,
-  ariaLabel,
-}: {
-  tabs: { id: T; label: string; icon?: IconName }[];
-  value: T;
-  onChange: (id: T) => void;
-  variant: 'primary' | 'secondary';
-  ariaLabel: string;
-}) {
-  const move = (dir: 1 | -1) => {
-    const idx = tabs.findIndex((t) => t.id === value);
-    onChange(tabs[(idx + dir + tabs.length) % tabs.length].id);
+/** 安全与密码面板：在线修改访问密码并持久化至 .env，支持一键重新锁定设置 */
+function SecurityPanel({ onLocked }: { onLocked: () => void }) {
+  const { settingsOnlyAuth, verified, logout } = useAuth();
+  const { toast } = useToast();
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!currentPassword) {
+      setError('请输入当前密码');
+      return;
+    }
+    if (newPassword.length < 4) {
+      setError('新密码至少需要 4 位字符');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('两次输入的新密码不一致');
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setError('新密码不能与当前密码相同');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      toast(res.message || '密码修改成功', res.persisted ? 'success' : 'info');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '修改密码失败';
+      setError(msg);
+    } finally {
+      setSubmitting(false);
+    }
   };
+
   return (
-    <div
-      role="tablist"
-      aria-label={ariaLabel}
-      className={cn('flex w-full gap-1', variant === 'primary' && 'p-0.5 bg-chip rounded-lg')}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          move(1);
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          move(-1);
-        }
-      }}
-    >
-      {tabs.map((t) => {
-        const active = t.id === value;
-        return (
+    <div className="space-y-6 max-w-lg">
+      <div className="rounded-xl border border-line bg-surface/50 p-4 flex items-start justify-between gap-3">
+        <div>
+          <div className="text-sm font-medium text-content">
+            当前保护模式：{settingsOnlyAuth ? '观影免登录 · 仅设置需密码' : '全站密码保护'}
+          </div>
+          <p className="text-xs text-muted mt-1 leading-relaxed">
+            {settingsOnlyAuth
+              ? '日常打开软件即可直接搜片、点播与看电视直播；只有进入「设置中心」或执行配置发布时需要验证密码。'
+              : '访问站点与设置均需验证密码。'}
+          </p>
+        </div>
+        {verified && (
           <button
-            key={t.id}
-            role="tab"
-            aria-selected={active}
-            className={cn(
-              // 两级导航都等宽撑满一行（原先二级按内容宽度、超宽才横滚，与一级不一致）
-              'flex-1 min-w-0 inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md transition-colors',
-              variant === 'primary'
-                ? cn(
-                    'px-2 py-1.5 text-xs',
-                    active ? 'bg-surface-raised text-accent font-medium shadow-sm' : 'text-muted hover:text-content'
-                  )
-                : cn(
-                    'px-2.5 py-1 text-xs',
-                    active ? 'bg-accent/10 text-accent font-medium' : 'text-muted hover:text-content hover:bg-hover'
-                  )
-            )}
-            onClick={() => onChange(t.id)}
+            type="button"
+            className="btn-ghost btn-sm shrink-0 text-xs"
+            onClick={async () => {
+              await logout();
+              onLocked();
+            }}
           >
-            {t.icon && <Icon name={t.icon} className="w-3.5 h-3.5" />}
-            {t.label}
+            立即锁定设置
           </button>
-        );
-      })}
+        )}
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-4 rounded-xl border border-line bg-surface/40 p-4 sm:p-5">
+        <SectionTitle title="修改访问密码" />
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs text-muted mb-1">当前密码</label>
+            <input
+              type="password"
+              className="input w-full"
+              placeholder="输入当前密码（默认 123456）"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-muted mb-1">新密码（至少 4 位）</label>
+            <input
+              type="password"
+              className="input w-full"
+              placeholder="输入新密码"
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-muted mb-1">确认新密码</label>
+            <input
+              type="password"
+              className="input w-full"
+              placeholder="再次输入新密码"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+            />
+          </div>
+        </div>
+        {error && <p className="text-xs text-danger">{error}</p>}
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-[11px] text-muted">修改后立即生效并自动写入配置文件，无需重启</span>
+          <button
+            type="submit"
+            className="btn-primary btn-sm"
+            disabled={submitting || !currentPassword || !newPassword || !confirmPassword}
+          >
+            {submitting ? '保存中…' : '保存新密码'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
@@ -603,6 +726,18 @@ function PlaybackPanel() {
           description="控制栏收起后，在画面底边常驻一条 3px 进度线，不开控件也能瞄一眼进度。关闭后鼠标移开即完全隐藏（全屏观影不留任何控件），需要看进度时把鼠标移回画面即可"
           checked={store.miniProgressBar}
           onChange={(v) => store.updateSettings({ miniProgressBar: v })}
+        />
+        <ToggleRow
+          label="视频播放经服务器中转"
+          description="默认关闭（局域网手机/平板/电视与本机均优先直连视频源，节省主机带宽；仅直连失败时自动回退中转）。开启后点播视频直接经服务端代理中转，适合主机已开代理、局域网其他设备无代理的场景"
+          checked={store.proxyPlayback}
+          onChange={(v) => store.updateSettings({ proxyPlayback: v })}
+        />
+        <ToggleRow
+          label="离开播放页悬浮小窗继续播放"
+          description="看剧时点击主页、点播或返回离开播放页，播放器会自动缩小为可拖拽悬浮小窗。默认关闭（转为小窗后自动暂停，不打扰浏览）；开启后离开播放页仍继续播放"
+          checked={store.miniPlayerAutoPlay}
+          onChange={(v) => store.updateSettings({ miniPlayerAutoPlay: v })}
         />
       </div>
 

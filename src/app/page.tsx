@@ -48,8 +48,18 @@ const SEARCH_SORT_OPTIONS: Array<{ value: SearchSortMode; label: string }> = [
   { value: 'year', label: '年份最新' },
 ];
 
+const ADULT_TYPE_RE =
+  /伦理|倫理|福利|色情|成人|情色|里番|写真|寫真|三级|三級|午夜|禁片|18\+|无码|無碼|有码|有碼|av解说|\bav\b|探花|网曝|網曝|主播视讯|主播秀色|国产主播|国产专区|国产自拍|国产传媒|反差|母狗|精品网红|教师学生|偷拍|自拍|乱伦|亂倫|人妻|熟女|少妇|少婦|嫩模|丝袜|絲襪|制服|调教|調教|中出|内射|內射|颜射|口爆|肛交|群p|3p|\bsm\b|抖阴|麻豆|糖心|蜜桃|天美|果冻|星空传媒|精东|精東|91|黑料|吃瓜|重口|猎奇|学生妹|强奸|迷奸|换妻|约炮|绿帽|巨乳|美乳|白虎|潮吹|女优|女優|理论片|韩国主播|欧美无码|肉番|h动漫|本子|ai换脸|网红泄密|门事件|大象传媒|兔子先生|皇家华人|香蕉视频|草莓视频|杏吧|萝莉|蘿莉|情趣|诱惑|极品|网黄|福利姬|推特|onlyfans|porn|xxx/i;
+
+const ADULT_TITLE_RE =
+  /母狗|大鸡巴|探花|操小|爆操|白虎穴|嫩小穴|肉棒|舔食|潮吹|内射|颜射|口爆|乱伦|无码|無碼|有码|有碼|中出|群p|丝袜诱惑|福利姬|91沈先生|麻豆传媒|糖心vlog|网曝门|黑料吃瓜|后入|嫩逼|骚逼|强奸|迷奸|约炮|换妻|绿帽|自拍流出|泄密|裸聊|脱衣舞|啪啪/i;
+
 function isAdultItem(item: SearchResultItem): boolean {
-  return isAdultSourceConfig({ isAdult: item.isAdult, name: item.sourceName });
+  return (
+    isAdultSourceConfig({ isAdult: item.isAdult, name: item.sourceName, url: item.sourceUrl }) ||
+    ADULT_TYPE_RE.test(item.typeName || '') ||
+    ADULT_TITLE_RE.test(item.name || '')
+  );
 }
 
 function parseValidYear(raw?: string): number {
@@ -149,12 +159,16 @@ function HomeContent() {
    * 甚至触发 React Query 在搜索中途 refetch。健康度只在 queryFn 发起时取一次快照。
    */
   const querySources = useMemo(() => {
-    const seen = new Set<string>();
+    const seenKeys = new Set<string>();
+    const seenUrls = new Set<string>();
     return selectedKeys
       .map((key) => resolveSource({ customAPIs, envSources }, key))
       .filter((s): s is NonNullable<typeof s> => {
-        if (!s || !validateSourceUrl(s.url) || seen.has(s.key)) return false;
-        seen.add(s.key);
+        if (!s || !validateSourceUrl(s.url) || seenKeys.has(s.key)) return false;
+        const normUrl = s.url.trim().toLowerCase().replace(/\/+$/, '');
+        if (seenUrls.has(normUrl)) return false;
+        seenKeys.add(s.key);
+        seenUrls.add(normUrl);
         return true;
       })
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
@@ -262,13 +276,33 @@ function HomeContent() {
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
-  // 动态提取本次搜索结果中的类型、年份、地区选项
+  // 先按成人源筛选过滤出当前可见分组，再据此动态生成「类型 / 年代 / 地区」筛选标签（避免「不看」时还露出成人分类）
+  const adultFilteredGroups = useMemo(() => {
+    const out: typeof groups = [];
+    for (const g of groups) {
+      if (adultFilter === 'exclude') {
+        const cleanItems = g.items.filter((i) => !isAdultItem(i));
+        if (cleanItems.length === 0) continue;
+        out.push(cleanItems.length === g.items.length ? g : { ...g, items: cleanItems });
+      } else if (adultFilter === 'only') {
+        const adultItems = g.items.filter(isAdultItem);
+        if (adultItems.length === 0) continue;
+        out.push(adultItems.length === g.items.length ? g : { ...g, items: adultItems });
+      } else {
+        out.push(g);
+      }
+    }
+    return out;
+  }, [groups, adultFilter]);
+
+  // 动态提取当前可见结果中的类型、年份、地区选项
   const { availableTypes, availableYears, availableAreas } = useMemo(() => {
     const typeCounts = new Map<string, number>();
     const yearCounts = new Map<string, number>();
     const areaCounts = new Map<string, number>();
-    for (const g of groups) {
-      if (g.typeName) typeCounts.set(g.typeName, (typeCounts.get(g.typeName) ?? 0) + 1);
+    for (const g of adultFilteredGroups) {
+      const typeName = g.items[0]?.typeName || g.typeName;
+      if (typeName) typeCounts.set(typeName, (typeCounts.get(typeName) ?? 0) + 1);
       const y = parseValidYear(g.year);
       if (y) yearCounts.set(String(y), (yearCounts.get(String(y)) ?? 0) + 1);
       const areas = new Set(
@@ -292,7 +326,7 @@ function HomeContent() {
         .slice(0, 14)
         .map(([area, count]) => ({ area, count })),
     };
-  }, [groups]);
+  }, [adultFilteredGroups]);
 
   // 关闭成人源开关时重置成人源子筛选
   useEffect(() => {
@@ -300,19 +334,15 @@ function HomeContent() {
   }, [adultSourcesEnabled]);
 
   const filteredGroups = useMemo(() => {
-    const out = groups.filter((g) => {
-      if (typeFilter !== 'all' && g.typeName !== typeFilter) return false;
-      if (yearFilter !== 'all' && String(parseValidYear(g.year)) !== yearFilter) return false;
-      if (areaFilter !== 'all' && !g.items.some((i) => i.area?.trim() === areaFilter)) return false;
-      if (!groupMatchesQuality(g.items, qualityMap, qualityFilter)) return false;
-      if (adultSourcesEnabled) {
-        const hasAdult = g.items.some(isAdultItem);
-        const allAdult = g.items.every(isAdultItem);
-        if (adultFilter === 'exclude' && allAdult) return false;
-        if (adultFilter === 'only' && !hasAdult) return false;
-      }
-      return true;
-    });
+    const out: typeof groups = [];
+    for (const group of adultFilteredGroups) {
+      const groupTypeName = group.items[0]?.typeName || group.typeName;
+      if (typeFilter !== 'all' && groupTypeName !== typeFilter) continue;
+      if (yearFilter !== 'all' && String(parseValidYear(group.year)) !== yearFilter) continue;
+      if (areaFilter !== 'all' && !group.items.some((i) => i.area?.trim() === areaFilter)) continue;
+      if (!groupMatchesQuality(group.items, qualityMap, qualityFilter)) continue;
+      out.push(group);
+    }
     if (sortMode === 'sources') {
       return [...out].sort((a, b) => b.items.length - a.items.length);
     }
@@ -320,7 +350,7 @@ function HomeContent() {
       return [...out].sort((a, b) => parseValidYear(b.year) - parseValidYear(a.year));
     }
     return out;
-  }, [groups, typeFilter, yearFilter, areaFilter, qualityMap, qualityFilter, adultSourcesEnabled, adultFilter, sortMode]);
+  }, [adultFilteredGroups, typeFilter, yearFilter, areaFilter, qualityMap, qualityFilter, sortMode]);
 
   const hasSecondaryFilters =
     typeFilter !== 'all' ||
@@ -768,6 +798,7 @@ function HomeContent() {
         {/* 点播片库多维筛选（点击顶栏「点播」或门户楼层「更多 ›」进入） */}
         {isDiscoverTab && (
           <RecommendSection
+            forceCatalog
             initialCategory={urlCat || undefined}
             onPick={(title) => {
               setInput(title);

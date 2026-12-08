@@ -105,8 +105,13 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
     let destroyed = false;
     /** 原生播放注册的 error 监听清理函数（切台/销毁时调用） */
     let nativeCleanup: (() => void) | null = null;
+    let nativeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanupEngines = () => {
+      if (nativeFallbackTimer) {
+        clearTimeout(nativeFallbackTimer);
+        nativeFallbackTimer = null;
+      }
       hlsRef.current?.destroy();
       hlsRef.current = null;
       if (mpegtsRef.current) {
@@ -121,37 +126,77 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
     };
 
     /**
-     * 原生播放：mp4/webm 等容器交给 <video> 直接播放。
-     * 也作为 HLS 两级都失败后的兜底——覆盖"地址没有 .m3u8 后缀但内容其实是 MP4"的源。
-     * 直连失败（CORS/混合内容）时再走一次代理。
+     * 原生播放：macOS WKWebView / Safari 原生 AVFoundation HLS 硬解（支持 H.265/HEVC/AC-3/MPEG-TS）
+     * 及 mp4/webm 直链容器。
+     * 直连失败或 5 秒无响应时自动切到 /api/live/stream 服务端代理通道重试。
      */
     const setupNative = (
       video: HTMLVideoElement,
       mediaUrl: string,
       allowProxyFallback: boolean,
-      failMessage?: string
+      failMessage?: string,
+      fallbackToHlsOnFail = false
     ) => {
       cleanupEngines();
-      const onError = () => {
-        video.removeEventListener('error', onError);
-        nativeCleanup = null;
-        if (disposed || destroyed) return;
+      // 彻底清理此前 hls.js 挂载的 blob: MediaSource，防止 AVFoundation 卡在旧状态
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch { /* 忽略 */ }
+
+      let settled = false;
+      const tryNext = () => {
+        if (settled || disposed || destroyed || playbackStarted) return;
+        settled = true;
+        cleanupEngines();
         if (allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
-          showHint('直连失败，改用代理重试...');
-          setupNative(video, proxyUrl(url), false, failMessage);
+          showHint('直连无响应，改用服务端代理重试...');
+          setupNative(video, proxyUrl(url), false, failMessage, fallbackToHlsOnFail);
           return;
         }
-        setError(failMessage || '该地址不是可播放的直播流（内容可能是文件或错误提示）');
+        if (fallbackToHlsOnFail && Hls.isSupported()) {
+          showHint('原生播放失败，尝试 HLS 引擎...');
+          setupHls(video, proxyUrl(url), 'proxy', true);
+          return;
+        }
+        setError(failMessage || '该频道暂不可播，请尝试其他频道');
+      };
+
+      const onError = () => tryNext();
+      const onCanPlay = () => {
+        if (nativeFallbackTimer) {
+          clearTimeout(nativeFallbackTimer);
+          nativeFallbackTimer = null;
+        }
+        video.play().catch(() => {});
       };
       video.addEventListener('error', onError);
-      nativeCleanup = () => video.removeEventListener('error', onError);
+      video.addEventListener('canplay', onCanPlay);
+      nativeCleanup = () => {
+        video.removeEventListener('error', onError);
+        video.removeEventListener('canplay', onCanPlay);
+      };
+
+      // AVFoundation 直连某些跨域/需代理 IPTV 源可能长时间挂起而不触发 error，5 秒未起播自动切代理
+      if (allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
+        nativeFallbackTimer = setTimeout(() => {
+          if (!playbackStarted && !disposed && !destroyed) tryNext();
+        }, 5000);
+      }
+
       video.src = mediaUrl;
       video.load();
       video.play().catch(() => {});
     };
 
     /** HLS 直播参数：小缓冲、快速追帧；与点播（大缓冲、进度恢复）刻意区分 */
-    const setupHls = (video: HTMLVideoElement, mediaUrl: string, stage: 'direct' | 'proxy') => {
+    const setupHls = (
+      video: HTMLVideoElement,
+      mediaUrl: string,
+      stage: 'direct' | 'proxy',
+      skipNativeFallback = false
+    ) => {
       cleanupEngines();
       let liveNetRetryCount = 0;
       let mediaRecoverCount = 0;
@@ -172,14 +217,50 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       hlsRef.current = hls;
       hls.loadSource(mediaUrl);
       hls.attachMedia(video);
+      const canNativeHls = !skipNativeFallback && Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
       hls.on(Hls.Events.MANIFEST_PARSED, (_evt, manifestData) => {
-        // H.265 检测：大量国内 IPTV 源为 HEVC 编码，Chromium 内核通常无法软解
+        // H.265 检测：大量国内 IPTV 源为 HEVC 编码；Safari / macOS WKWebView 原生 AVFoundation 可硬件解码，直接走服务端代理原生硬解
         const videoCodecs = (manifestData.levels || []).map((l) => l.videoCodec || '').join(',');
         if (/hvc1|hev1|hevc/i.test(videoCodecs)) {
+          if (canNativeHls) {
+            showHint('检测到 H.265 直播流，切换系统原生硬解...');
+            setupNative(video, proxyUrl(url), false, '直播流解码失败，请尝试其他频道', false);
+            return;
+          }
           const support = video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
           if (!support) {
-            showHint('该频道为 H.265 编码，当前浏览器可能无法解码，建议用 Edge/Safari');
+            showHint('该频道为 H.265 编码，当前浏览器可能无法解码，建议用 Safari/Edge');
           }
+        }
+        // 多码率直播流：在控制栏挂载画质切换控件（支持降档省带宽）
+        const art = artRef.current;
+        if (art?.controls && hls.levels.length > 1) {
+          const fmt = (h?: number, br?: number) => {
+            const base =
+              h && h >= 2100 ? '4K' : h && h >= 1000 ? '1080P' : h && h >= 700 ? '720P' : h && h > 0 ? `${h}P` : '标清';
+            return br && br > 0 ? `${base} · ${(br / 1_000_000).toFixed(1)}M` : base;
+          };
+          const sorted = hls.levels
+            .map((lvl, idx) => ({ idx, h: lvl.height || 0, br: lvl.bitrate || 0 }))
+            .sort((a, b) => b.h - a.h || b.br - a.br);
+          const qOpts = {
+            name: 'quality',
+            position: 'right' as const,
+            index: 10,
+            html: '自动',
+            tooltip: '切换直播画质',
+            selector: [
+              { default: true, html: '自动', level: -1 },
+              ...sorted.map((it) => ({ default: false, html: fmt(it.h, it.br), level: it.idx })),
+            ],
+            onSelect: (item: { html: string; level: number }) => {
+              hls.currentLevel = item.level;
+              showHint(item.level === -1 ? '画质：自动' : `已切换画质：${item.html}`);
+              return item.level === -1 ? '自动' : item.html.split(' · ')[0];
+            },
+          };
+          if (art.controls.quality) art.controls.update(qOpts);
+          else art.controls.add(qOpts);
         }
         video.play().catch(() => {});
       });
@@ -188,10 +269,21 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         const httpCode = data.response?.code;
         const codeHint = httpCode ? `（HTTP ${httpCode}）` : '';
         if (!data.fatal) return;
-        // 媒体错误：起播前后统一尝试恢复，次数受限防止无限 recover 循环
+        // 媒体解码错误：先尝试 hls.js 自愈（含音频解码器切换）；若支持原生 HLS（macOS 客户端 / Safari）则自动走代理切换系统原生硬解
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          if (mediaRecoverCount < 2) {
+          if (canNativeHls) {
+            showHint('切换系统原生硬解播放...');
+            setupNative(video, proxyUrl(url), false, '直播流解码失败，该频道可能已失效或编码不兼容', false);
+            return;
+          }
+          if (mediaRecoverCount === 0) {
             mediaRecoverCount++;
+            hls.recoverMediaError();
+            return;
+          }
+          if (mediaRecoverCount === 1) {
+            mediaRecoverCount++;
+            hls.swapAudioCodec();
             hls.recoverMediaError();
             return;
           }
@@ -332,7 +424,16 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       moreVideoAttr: { playsInline: true },
       customType: {
         m3u8: (video: HTMLVideoElement) => {
-          setupHls(video, url, 'direct');
+          // macOS WKWebView / Safari 优先使用原生 AVFoundation HLS 硬件解码（完美支持 H.265/HEVC/AC-3/MPEG-TS），
+          // 5 秒直连无响应自动切服务端代理，原生失败再兜底 hls.js
+          const isAppleNativeHls =
+            Boolean(video.canPlayType('application/vnd.apple.mpegurl')) &&
+            !/Chrome|Chromium|Edg/i.test(navigator.userAgent);
+          if (isAppleNativeHls) {
+            setupNative(video, url, true, '直播流加载失败，该频道可能已失效，请尝试其他频道', true);
+          } else {
+            setupHls(video, url, 'direct');
+          }
         },
         flv: (video: HTMLVideoElement) => {
           void setupFlv(video, url, true);
@@ -361,8 +462,10 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       }
     });
     art.on('video:error', () => {
-      // mpegts 走自身 ERROR 事件；这里兜底其它未知错误
-      if (!mpegtsRef.current) setError('视频播放失败，请尝试其他频道');
+      // mpegts / setupNative / hls 各自管理错误与代理回退；这里仅兜底未接管的未知错误
+      if (!mpegtsRef.current && !nativeCleanup && !hlsRef.current) {
+        setError('视频播放失败，请尝试其他频道');
+      }
     });
     art.on('ready', () => {
       // 直播隐藏进度条（ArtPlayer 无原生 isLive 开关）
@@ -372,12 +475,12 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       } catch { /* 忽略 */ }
     });
 
-    // 15s 内未起播则提示
+    // 20s 内未起播则提示（给直连 5s -> 代理 -> 引擎回退留足时间）
     const startTimer = setTimeout(() => {
       if (!playbackStarted && !disposed && !destroyed) {
         setError('频道加载超时，可能该源已失效，请尝试其他频道');
       }
-    }, 15000);
+    }, 20000);
 
     return () => {
       disposed = true;

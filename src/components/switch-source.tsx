@@ -6,7 +6,7 @@ import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { useAppStore, resolveSource } from '@/lib/store';
-import { qualityKey, qualityLabel } from '@/lib/quality';
+import { qualityKey } from '@/lib/quality';
 import { useToast } from './toast';
 import { Icon } from './icon';
 import { SmartImage } from './smart-image';
@@ -16,8 +16,8 @@ import { QualityBadge } from './quality-badge';
 import { useQualityProbe } from './use-quality-probe';
 
 /**
- * 换源面板：跨源按标题搜索 → 匹配同名/同前缀资源 → 并发测速（详情接口耗时）→ 按速度排序展示。
- * 切换时保留当前集数索引（旧版 switchToResource 逻辑的去 DOM 化重写）。
+ * 换源面板：跨源按标题搜索 → 匹配同名/同前缀资源 → 并发测速（详情接口耗时）→ 多列卡片网格展示，支持一键直切。
+ * 切换时保留当前集数索引。
  */
 
 interface Candidate {
@@ -26,11 +26,13 @@ interface Candidate {
   ms?: number;
   ok?: boolean;
   episodes?: number;
-  /** 测速失败原因：失败源点开后至少能知道是超时、还是源站直接拒绝 */
+  /** 测速失败原因：失败源至少能知道是超时、还是源站直接拒绝 */
   error?: string;
 }
 
-/** 候选条目的稳定标识：选中态必须绑它，绑数组下标会在测速结果重排后指错源 */
+type SortBy = 'speed' | 'quality' | 'episodes';
+
+/** 候选条目的稳定标识 */
 const candidateKey = (c: Candidate) => `${c.source.key}_${c.result.vodId}`;
 
 const isCurrentCandidate = (c: Candidate, sourceKey: string, vodId: string) =>
@@ -54,18 +56,17 @@ export function SwitchSourceModal({
   const { toast } = useToast();
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [phase, setPhase] = useState<'searching' | 'testing' | 'done'>('searching');
-  /** 封面加载失败记录（按卡片 key）；失败后降级为占位图标，避免破图 */
-  const [imgFailed, setImgFailed] = useState<Record<string, boolean>>({});
-  /** 当前选中的候选：存稳定 key 而不是下标，测速重排后仍然指向同一个源 */
-  const [selectedKey, setSelectedKey] = useState('');
-  /** 正在单独重测的候选 key：失败源给一次重试机会，失败原因不能只是死路 */
+  /** 顶部封面加载失败记录 */
+  const [coverFailed, setCoverFailed] = useState(false);
+  /** 正在单独重测的候选 key */
   const [retestingKey, setRetestingKey] = useState('');
+  /** 过滤与排序状态 */
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const [sortBy, setSortBy] = useState<SortBy>('speed');
+  const [keyword, setKeyword] = useState('');
   /** 重测的在途请求：换片重搜/关闭面板时中止，避免卸载后 setState */
   const retestAbortRef = useRef<AbortController | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const tabBarRef = useRef<HTMLDivElement>(null);
-  /** Tab 栏左右是否还有内容：没有渐隐提示，用户不知道右边还藏着源 */
-  const [tabEdges, setTabEdges] = useState({ left: false, right: false });
 
   // 打开时把焦点移入弹窗、Tab 圈闭在弹窗内、关闭后归还焦点
   useFocusTrap(true, panelRef);
@@ -83,7 +84,6 @@ export function SwitchSourceModal({
   }, [store]);
 
   useEffect(() => {
-    // 弹窗打开期间锁定背景滚动；Esc 关闭（与其它弹窗一致）
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
@@ -100,20 +100,17 @@ export function SwitchSourceModal({
   }, [onClose]);
 
   useEffect(() => {
-    // 关闭弹窗时中止在途请求：否则 N 个源的搜索 + N 个详情测速会继续占用网络与后端
     const controller = new AbortController();
     let cancelled = false;
 
     (async () => {
-      // 1) 并行搜索所有选中源
       setPhase('searching');
+      setCoverFailed(false);
       try {
         const { list } = await api.search(currentTitle, sources, store.yellowFilter, { signal: controller.signal });
         if (cancelled) return;
 
-        // 匹配口径：优先完全同名，其次名称以标题开头（兼容「小偷 HD」「小偷[电影解说]」这类修饰名）。
-        // 都没有则不展示该源——不再兜底取搜索第一条，避免把搜到的其他影片（如搜「小偷」
-        // 命中的《宝贝 小偷与大盗》）误当成换源目标。
+        // 匹配口径：优先完全同名，其次名称以标题开头
         const title = currentTitle.trim();
         const matched: Candidate[] = [];
         for (const s of sources) {
@@ -124,7 +121,7 @@ export function SwitchSourceModal({
           if (exact) matched.push({ source: s, result: exact });
         }
 
-        // 2) 并发测速（详情接口耗时）并获取集数
+        // 并发测速（详情接口耗时）并获取集数
         setPhase('testing');
         await Promise.all(
           matched.map(async (c) => {
@@ -140,7 +137,6 @@ export function SwitchSourceModal({
         setCandidates(matched);
         setPhase('done');
       } catch (err) {
-        // 主动中止不算失败，不提示
         const aborted = err instanceof DOMException && err.name === 'AbortError';
         if (!cancelled && !aborted) {
           toast(err instanceof Error ? err.message : '换源搜索失败', 'error');
@@ -152,7 +148,6 @@ export function SwitchSourceModal({
     return () => {
       cancelled = true;
       controller.abort();
-      // 换片重搜 / 关闭面板时，单独发起的重测也要跟着停
       retestAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -160,59 +155,58 @@ export function SwitchSourceModal({
 
   const { qualities, probing, progress, probe, retry } = useQualityProbe(sources);
 
-  // 测速完成后补探画质：用户正是在这里比较来源，「快」和「清楚」要能一起看。
-  // 只探测速成功的候选——详情接口都打不通的源，再花 8s 探 m3u8 没有意义。
+  // 测速完成后补探画质：只探测速成功的候选
   useEffect(() => {
     if (phase !== 'done') return;
     const targets = candidates.filter((c) => c.ok).map((c) => c.result);
     if (targets.length > 0) probe(targets);
   }, [phase, candidates, probe]);
 
-  const sorted = useMemo(() => [...candidates].sort((a, b) => {
-    const aCurrent = isCurrentCandidate(a, currentSourceKey, currentVodId);
-    const bCurrent = isCurrentCandidate(b, currentSourceKey, currentVodId);
-    if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
-    const msA = a.ok ? a.ms ?? 99_999 : 99_999;
-    const msB = b.ok ? b.ms ?? 99_999 : 99_999;
-    return msA - msB;
-  }), [candidates, currentSourceKey, currentVodId]);
+  const availableCount = useMemo(() => candidates.filter((c) => c.ok).length, [candidates]);
 
-  /**
-   * 面板展示的源：优先用户点过的那个；还没点过时先落到「第一个可切换的源」——
-   * 打开面板的目的就是换源，默认停在「当前播放中」等于让用户多点一次。
-   */
-  const selected =
-    sorted.find((c) => candidateKey(c) === selectedKey) ??
-    sorted.find((c) => !isCurrentCandidate(c, currentSourceKey, currentVodId) && c.ok) ??
-    sorted[0];
-  const selectedCandidateKey = selected ? candidateKey(selected) : '';
+  const headerCover = useMemo(() => {
+    const cur = candidates.find((c) => isCurrentCandidate(c, currentSourceKey, currentVodId) && c.result.pic);
+    return cur?.result.pic ?? candidates.find((c) => c.result.pic)?.result.pic ?? '';
+  }, [candidates, currentSourceKey, currentVodId]);
 
-  useEffect(() => {
-    const el = tabBarRef.current;
-    if (!el) return;
-    const update = () =>
-      setTabEdges({
-        left: el.scrollLeft > 4,
-        right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4,
-      });
-    update();
-    el.addEventListener('scroll', update, { passive: true });
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => {
-      el.removeEventListener('scroll', update);
-      ro.disconnect();
-    };
-  }, [sorted.length]);
+  const visibleList = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    const filtered = candidates.filter((c) => {
+      if (onlyAvailable && !c.ok && !isCurrentCandidate(c, currentSourceKey, currentVodId)) {
+        return false;
+      }
+      if (q) {
+        const hay = `${c.source.name} ${c.result.remarks ?? ''} ${c.result.name ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
 
-  // 默认选中项常落在可视区外：滚进视野，否则高亮等于不存在
-  useEffect(() => {
-    const bar = tabBarRef.current;
-    if (!bar) return;
-    const active = bar.querySelector<HTMLElement>('[data-active="true"]');
-    if (!active) return;
-    bar.scrollTo({ left: active.offsetLeft - (bar.clientWidth - active.clientWidth) / 2, behavior: 'smooth' });
-  }, [selectedCandidateKey]);
+    return [...filtered].sort((a, b) => {
+      const aCurrent = isCurrentCandidate(a, currentSourceKey, currentVodId);
+      const bCurrent = isCurrentCandidate(b, currentSourceKey, currentVodId);
+      if (aCurrent !== bCurrent) return aCurrent ? -1 : 1;
+
+      // 可用源始终排在失败源之前
+      const aOk = Boolean(a.ok);
+      const bOk = Boolean(b.ok);
+      if (aOk !== bOk) return aOk ? -1 : 1;
+
+      if (sortBy === 'quality') {
+        const qa = qualities[qualityKey(a.source.key, a.result.vodId)]?.height ?? 0;
+        const qb = qualities[qualityKey(b.source.key, b.result.vodId)]?.height ?? 0;
+        if (qa !== qb) return qb - qa;
+      } else if (sortBy === 'episodes') {
+        const ea = a.episodes ?? 0;
+        const eb = b.episodes ?? 0;
+        if (ea !== eb) return eb - ea;
+      }
+
+      const msA = a.ok ? a.ms ?? 99_999 : 99_999;
+      const msB = b.ok ? b.ms ?? 99_999 : 99_999;
+      return msA - msB;
+    });
+  }, [candidates, currentSourceKey, currentVodId, onlyAvailable, keyword, sortBy, qualities]);
 
   const retest = async (c: Candidate) => {
     const key = candidateKey(c);
@@ -230,7 +224,6 @@ export function SwitchSourceModal({
             : x
         )
       );
-      // 重测成功说明源只是刚才抖了一下：强制补一次画质，否则会撞上失败冷却（2 分钟内不再探）
       if (r.ok) retry([c.result]);
     } finally {
       if (retestAbortRef.current === controller) {
@@ -246,7 +239,7 @@ export function SwitchSourceModal({
       return;
     }
     const targetIndex = currentIndex < c.episodes ? currentIndex : 0;
-    onClose(); // 先关闭面板，避免路由参数变化后弹窗残留旧数据
+    onClose();
     router.push(
       buildWatchUrl({
         sourceKey: c.source.key,
@@ -261,7 +254,7 @@ export function SwitchSourceModal({
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex items-end sm:items-center justify-center bg-black/80 sm:py-10 sm:px-4 animate-fade-in"
+      className="fixed inset-0 z-[65] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:py-8 sm:px-4 animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -269,193 +262,309 @@ export function SwitchSourceModal({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className="bg-surface-raised rounded-t-2xl sm:rounded-xl w-full max-w-3xl shadow-2xl p-5 pb-[calc(1.25rem_+_env(safe-area-inset-bottom))] sm:pb-5 max-h-[92vh] sm:max-h-[85vh] flex flex-col overflow-hidden animate-slide-up outline-none"
+        className="bg-surface-raised border border-line/60 rounded-t-2xl sm:rounded-2xl w-full max-w-4xl shadow-2xl pb-[calc(1rem_+_env(safe-area-inset-bottom))] sm:pb-0 max-h-[92vh] sm:max-h-[84vh] flex flex-col overflow-hidden animate-slide-up outline-none"
         role="dialog"
         aria-modal="true"
         aria-label={`换源：${currentTitle}`}
       >
-        <div className="sm:hidden mx-auto mb-3 h-1 w-10 shrink-0 rounded-full bg-line" aria-hidden />
-        {/* 标题固定在滚动区之外：比 sticky 更省事，也不会有背景覆盖不到 padding 的缝隙 */}
-        <div className="shrink-0 mb-4 flex items-center justify-between">
-          <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-content truncate" title={currentTitle}>
-              {currentTitle}
-            </h2>
-            <p className="text-xs text-faint">
-              {phase === 'searching'
-                ? '正在搜索各资源...'
-                : phase === 'testing'
-                  ? '正在测试各资源速率...'
-                  : `共 ${sorted.length} 个来源 · ${sorted.filter((c) => c.ok).length} 个可用`}
-            </p>
-            {phase === 'done' && progress.total > 0 && (
-              <p className="text-xs text-faint tabular-nums mt-0.5">
-                {progress.done < progress.total
-                  ? `画质探测中 ${progress.done}/${progress.total}`
-                  : progress.known > 0
-                    ? `画质已探到 ${progress.known}/${progress.total}`
-                    : // 一个都没探到不等于失败：多为单码率/直链，说清楚省得用户以为坏了
-                      '源站未提供画质'}
-              </p>
-            )}
+        <div className="sm:hidden mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-line" aria-hidden />
+
+        {/* 顶部标题区：封面缩略图 + 片名 + 探测状态 + 关闭按钮 */}
+        <div className="shrink-0 px-5 pt-4 pb-3.5 border-b border-line/60 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="shrink-0 w-10 h-14 rounded-lg overflow-hidden bg-chip border border-line/50 hidden sm:flex items-center justify-center">
+              {headerCover && !coverFailed ? (
+                <SmartImage
+                  url={headerCover}
+                  mode={store.imageProxyMode}
+                  customProxy={store.customImageProxy}
+                  alt={currentTitle}
+                  className="w-full h-full object-cover"
+                  onExhausted={() => setCoverFailed(true)}
+                />
+              ) : (
+                <Icon name="link" className="w-4 h-4 text-faint" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-base sm:text-lg font-semibold text-content truncate" title={currentTitle}>
+                  切换资源 · {currentTitle}
+                </h2>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-faint">
+                <span>
+                  {phase === 'searching'
+                    ? '正在全源检索同名资源...'
+                    : phase === 'testing'
+                      ? '正在并发测速与获取集数...'
+                      : `共 ${candidates.length} 个来源 · ${availableCount} 个可用`}
+                </span>
+                {phase === 'done' && progress.total > 0 && (
+                  <span className="tabular-nums">
+                    {progress.done < progress.total
+                      ? `· 画质探测中 ${progress.done}/${progress.total}`
+                      : progress.known > 0
+                        ? `· 已识别画质 ${progress.known}/${progress.total}`
+                        : '· 源站未提供分辨率'}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
-          <button className="p-1.5 rounded-md text-muted hover:text-content hover:bg-hover" onClick={onClose} aria-label="关闭">
+
+          <button
+            type="button"
+            className="shrink-0 p-1.5 rounded-lg text-muted hover:text-content hover:bg-hover transition-colors"
+            onClick={onClose}
+            aria-label="关闭"
+          >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
         </div>
 
-        {/* 内容区独占剩余高度并自己滚动：标题与拖拽条始终可见，不随内容滚走 */}
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-thin">
-        {phase !== 'done' ? (
-          <LoadingState label={phase === 'searching' ? '搜索各资源中...' : '测速中...'} />
-        ) : sorted.length === 0 ? (
-          <EmptyState variant="plain" title="其他点播源未找到同名资源" />
-        ) : (
-          <>
-            {/* 横向 Tab：源多时比网格省纵向空间，手机上可直接滑动 */}
-            <div className="relative">
-              <div
-                ref={tabBarRef}
-                className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-thin"
-                role="tablist"
-                aria-label="选择播放源"
-              >
-                {sorted.map((c) => {
-                  const isCurrent = isCurrentCandidate(c, currentSourceKey, currentVodId);
-                  const key = candidateKey(c);
-                  const active = selected === c;
-                  const qLabel = qualityLabel(qualities[qualityKey(c.source.key, c.result.vodId)]?.height);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      role="tab"
-                      data-active={active}
-                      aria-selected={active}
-                      className={cn(
-                        'shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs border transition-colors',
-                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
-                        active ? 'border-accent bg-accent/10 text-accent' : 'border-line bg-chip text-muted hover:bg-hover'
-                      )}
-                      onClick={() => setSelectedKey(key)}
-                    >
-                      <span className="max-w-[8rem] truncate font-medium">{c.source.name}</span>
-                      {isCurrent && <span className="text-[10px] opacity-80">当前</span>}
-                      {qLabel && <span className="text-[10px] tabular-nums opacity-70">{qLabel}</span>}
-                      {c.ok ? (
-                        <span
-                          className={cn(
-                            'w-1.5 h-1.5 rounded-full shrink-0',
-                            (c.ms ?? 0) > 2000 ? 'bg-warning-solid' : 'bg-success-solid'
-                          )}
-                          title={`${c.ms}ms`}
-                        />
-                      ) : (
-                        <span className="text-[10px] text-danger">失败</span>
-                      )}
-                    </button>
-                  );
-                })}
+        {/* 筛选与排序工具栏：全部/仅看可用 + 排序方式 + 快捷搜索 */}
+        {phase === 'done' && candidates.length > 0 && (
+          <div className="shrink-0 px-5 py-2.5 border-b border-line/40 bg-card/40 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex rounded-lg bg-chip p-0.5 border border-line/50 text-xs">
+                <button
+                  type="button"
+                  className={cn(
+                    'px-2.5 py-1 rounded-md transition-colors',
+                    !onlyAvailable ? 'bg-surface-raised text-content font-medium shadow-sm' : 'text-muted hover:text-content'
+                  )}
+                  onClick={() => setOnlyAvailable(false)}
+                >
+                  全部 ({candidates.length})
+                </button>
+                <button
+                  type="button"
+                  className={cn(
+                    'px-2.5 py-1 rounded-md transition-colors',
+                    onlyAvailable ? 'bg-surface-raised text-content font-medium shadow-sm' : 'text-muted hover:text-content'
+                  )}
+                  onClick={() => setOnlyAvailable(true)}
+                >
+                  仅看可用 ({availableCount})
+                </button>
               </div>
-              {/* 左右渐隐：提示这一栏还能横向滑 */}
-              {tabEdges.left && (
-                <div className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-surface-raised to-transparent" />
-              )}
-              {tabEdges.right && (
-                <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-surface-raised to-transparent" />
-              )}
+
+              <div className="inline-flex rounded-lg bg-chip p-0.5 border border-line/50 text-xs">
+                {(
+                  [
+                    ['speed', '速度优先'],
+                    ['quality', '画质优先'],
+                    ['episodes', '集数最多'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={cn(
+                      'px-2.5 py-1 rounded-md transition-colors',
+                      sortBy === key ? 'bg-accent/15 text-accent font-medium' : 'text-muted hover:text-content'
+                    )}
+                    onClick={() => setSortBy(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* 选中源详情：封面降到缩略图，只留速度/集数两项真正要比的数据 */}
-            {selected && (() => {
-              const c = selected;
-              const isCurrent = isCurrentCandidate(c, currentSourceKey, currentVodId);
-              const key = candidateKey(c);
-              const coverFailed = imgFailed[key] ?? false;
-              const qKey = qualityKey(c.source.key, c.result.vodId);
-              return (
-                <div className="mt-3 flex items-start gap-3 p-3 bg-card rounded-lg">
-                  <div className="shrink-0 w-20 aspect-[2/3] rounded-md overflow-hidden bg-chip">
-                    {c.result.pic && !coverFailed ? (
-                      <SmartImage
-                        url={c.result.pic}
-                        mode={store.imageProxyMode}
-                        customProxy={store.customImageProxy}
-                        alt={c.result.name}
-                        className="w-full h-full object-cover"
-                        onExhausted={() => setImgFailed((prev) => ({ ...prev, [key]: true }))}
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-faint">
-                        <Icon name="link" className="w-5 h-5" />
-                      </div>
+            {candidates.length > 6 && (
+              <div className="relative w-full sm:w-44">
+                <input
+                  type="text"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder="筛选来源名称..."
+                  className="w-full h-7 pl-2.5 pr-7 rounded-lg bg-chip border border-line/60 text-xs text-content placeholder:text-faint focus:outline-none focus:border-accent/60"
+                />
+                {keyword && (
+                  <button
+                    type="button"
+                    onClick={() => setKeyword('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-faint hover:text-content p-0.5"
+                    aria-label="清空筛选"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 主体多列卡片网格：纯纵向滚动，彻底告别横向滚动条 */}
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-5 scrollbar-thin">
+          {phase !== 'done' ? (
+            <LoadingState label={phase === 'searching' ? '搜索各资源中...' : '并发测速中...'} />
+          ) : candidates.length === 0 ? (
+            <EmptyState variant="plain" title="其他点播源未找到同名资源" />
+          ) : visibleList.length === 0 ? (
+            <EmptyState variant="plain" title="当前筛选条件下暂无匹配来源" />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {visibleList.map((c) => {
+                const isCurrent = isCurrentCandidate(c, currentSourceKey, currentVodId);
+                const key = candidateKey(c);
+                const qKey = qualityKey(c.source.key, c.result.vodId);
+                const canDirectSwitch = !isCurrent && Boolean(c.ok) && Boolean(c.episodes);
+                const speedColor = !c.ok
+                  ? 'text-danger'
+                  : (c.ms ?? 0) > 2000
+                    ? 'text-warning'
+                    : 'text-success';
+                const dotColor = !c.ok
+                  ? 'bg-danger-solid'
+                  : (c.ms ?? 0) > 2000
+                    ? 'bg-warning-solid'
+                    : 'bg-success-solid';
+
+                return (
+                  <div
+                    key={key}
+                    role={canDirectSwitch ? 'button' : undefined}
+                    tabIndex={canDirectSwitch ? 0 : undefined}
+                    onClick={canDirectSwitch ? () => switchTo(c) : undefined}
+                    onKeyDown={
+                      canDirectSwitch
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              switchTo(c);
+                            }
+                          }
+                        : undefined
+                    }
+                    className={cn(
+                      'group relative flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 transition-all',
+                      isCurrent
+                        ? 'border-accent/70 bg-accent/10 shadow-sm'
+                        : canDirectSwitch
+                          ? 'border-line/70 bg-card hover:border-accent/60 hover:bg-hover/70 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50'
+                          : 'border-line/50 bg-card/60 opacity-80'
                     )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h3 className="text-sm font-semibold text-content truncate" title={c.source.name}>
-                        {c.source.name}
-                      </h3>
-                      <QualityBadge entry={qualities[qKey]} loading={probing[qKey]} onRetry={() => retry([c.result])} />
-                      {isCurrent && (
-                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent">播放中</span>
-                      )}
-                    </div>
-                    <div className="mt-2 grid grid-cols-2 gap-2 sm:max-w-[16rem]">
-                      <div className="rounded-md bg-chip px-2 py-1.5">
-                        <div className="text-[10px] text-faint">速度</div>
-                        <div
-                          className={cn(
-                            'text-xs font-medium tabular-nums',
-                            !c.ok ? 'text-danger' : (c.ms ?? 0) > 2000 ? 'text-warning' : 'text-success'
-                          )}
-                        >
-                          {c.ok ? `${c.ms}ms` : '不可用'}
+                  >
+                    {/* 第一行：源名称 + 画质徽章 + 当前态 */}
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={cn('w-2 h-2 rounded-full shrink-0', dotColor)}
+                            aria-hidden
+                          />
+                          <h3
+                            className={cn(
+                              'text-sm font-semibold truncate',
+                              isCurrent ? 'text-accent' : 'text-content'
+                            )}
+                            title={c.source.name}
+                          >
+                            {c.source.name}
+                          </h3>
                         </div>
+                        {c.result.remarks && (
+                          <p
+                            className="mt-0.5 pl-3.5 text-[11px] text-faint truncate"
+                            title={c.result.remarks}
+                          >
+                            {c.result.remarks}
+                          </p>
+                        )}
                       </div>
-                      <div className="rounded-md bg-chip px-2 py-1.5">
-                        <div className="text-[10px] text-faint">集数</div>
-                        <div className="text-xs font-medium text-content">
+
+                      <div
+                        className="shrink-0 flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <QualityBadge
+                          entry={qualities[qKey]}
+                          loading={probing[qKey]}
+                          onRetry={() => retry([c.result])}
+                        />
+                        {isCurrent && (
+                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-accent/20 text-accent">
+                            播放中
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 第二行：速度 / 集数 + 操作按钮 */}
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-line/40">
+                      <div className="flex items-center gap-2.5 text-xs tabular-nums min-w-0">
+                        <span className={cn('font-medium', speedColor)}>
+                          {c.ok ? `${c.ms}ms` : '测速失败'}
+                        </span>
+                        <span className="text-line">·</span>
+                        <span className="text-muted truncate">
                           {c.episodes ? `${c.episodes} 集` : '无资源'}
-                        </div>
+                        </span>
+                      </div>
+
+                      <div className="shrink-0 flex items-center gap-1.5">
+                        {isCurrent ? (
+                          <span className="text-[11px] text-accent/90 font-medium">当前源</span>
+                        ) : c.ok ? (
+                          <button
+                            type="button"
+                            disabled={!c.episodes}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              switchTo(c);
+                            }}
+                            className="px-2.5 py-1 rounded-md text-xs font-medium bg-accent/15 text-accent group-hover:bg-accent group-hover:text-white transition-colors disabled:opacity-40"
+                          >
+                            切换
+                          </button>
+                        ) : (
+                          <>
+                            {!!c.episodes && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  switchTo(c);
+                                }}
+                                className="px-2 py-1 rounded-md text-[11px] text-warning bg-warning/10 hover:bg-warning/20 transition-colors"
+                                title="测速未通过，但已拿到剧集列表，可尝试播放"
+                              >
+                                仍尝试
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={retestingKey === key}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void retest(c);
+                              }}
+                              className="px-2 py-1 rounded-md text-[11px] text-muted bg-chip hover:bg-hover hover:text-content transition-colors disabled:opacity-50"
+                            >
+                              {retestingKey === key ? '重测中...' : '重测'}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                      {isCurrent ? (
-                        <span className="text-xs text-accent">当前正在播放</span>
-                      ) : (
-                        <>
-                          <button type="button" className="btn-primary btn-sm" disabled={!c.episodes} onClick={() => switchTo(c)}>
-                            切换到此源
-                          </button>
-                          {/* 测速失败但拿得到集数：允许点。详情接口偶发超时很常见，别把能播的源挡在外面 */}
-                          {!c.ok && !!c.episodes && <span className="text-xs text-warning">测速未通过，仍可尝试</span>}
-                        </>
-                      )}
-                      {!c.ok && (
-                        <button
-                          type="button"
-                          className="btn-ghost btn-sm"
-                          disabled={retestingKey === key}
-                          onClick={() => void retest(c)}
-                        >
-                          {retestingKey === key ? '重测中...' : '重新测速'}
-                        </button>
-                      )}
-                    </div>
+
                     {!c.ok && c.error && (
-                      <p className="mt-1 text-[11px] text-faint line-clamp-1" title={c.error}>
-                        {c.error}
+                      <p className="text-[11px] text-faint/90 truncate -mt-1" title={c.error}>
+                        原因：{c.error}
                       </p>
                     )}
                   </div>
-                </div>
-              );
-            })()}
-          </>
-        )}
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </div>

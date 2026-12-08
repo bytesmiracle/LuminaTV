@@ -28,7 +28,10 @@ const SCAN_ADULT_SOURCES = /^(1|true|yes|on)$/i.test((process.env.SCAN_ADULT_SOU
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const ADULT_RE =
-  /成人|色情|伦理|倫理|福利|写真|寫真|av|porn|xxx|18\+|麻豆|精东|精東|萝莉|人妻|无码|無碼|中文字幕.*女优|色播/i;
+  /成人|色情|伦理|倫理|福利|写真|寫真|av解说|\bav\b|porn|xxx|18\+|麻豆|精东|精東|萝莉|蘿莉|人妻|熟女|少妇|无码|無碼|有码|有碼|色播|探花|网曝|主播视讯|主播秀色|国产主播|国产专区|国产自拍|国产传媒|反差|母狗|精品网红|教师学生|偷拍|乱伦|丝袜|制服|调教|中出|内射|颜射|口爆|群p|3p|\bsm\b|抖阴|糖心|蜜桃|天美|果冻|91|黑料|吃瓜|强奸|迷奸|换妻|约炮|绿帽|巨乳|白虎|潮吹|女优|女優|里番|肉番|h动漫|ai换脸|门事件|杏吧|福利姬/i;
+
+const ADULT_HOST_RE =
+  /(?:hsckzy|lsbzy|jkunzy|apiyutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|91md|semao|madou|tangxin|laoya|caoliu|senlin|porn|xxx)/i;
 
 const VOD_URL_RE = /https?:\/\/[a-zA-Z0-9.-]+\/(?:api\.php\/provide\/vod|inc\/apijson\.php)(?:\/at\/json)?\/?/g;
 const LIVE_URL_RE = /https?:\/\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=-]+\.m3u8?(?:\?[^\s"'<>]*)?/gi;
@@ -244,17 +247,20 @@ async function verifyVodSource(source) {
     return { ok: false, reason: `片量过少 (${total})` };
   }
 
-  // 检测是否为纯成人源：仅当源名称本身命中成人词，或分类中缺少正常电影/剧集主力分类且成人分类占比 >= 40% 时才判为成人源
+  // 检测是否为纯成人源：域名/名称命中成人特征，或不含非成人的主流电影/剧集分类且存在成人分类，或成人分类占比 >= 35%
   // （综合影视站常含一个「伦理片」子分类，客户端已有成人内容过滤，不应把整个综合站误杀为成人源）
   const classList = (listData.class || []).map((c) => String(c.type_name || '').trim()).filter(Boolean);
   const classNames = classList.join(' ');
-  const hasMainstreamClass = /电影|连续剧|国产剧|电视剧|动漫|综艺|纪录片/.test(classNames);
+  const hasMainstreamClass = classList.some(
+    (name) => !ADULT_RE.test(name) && /电影|连续剧|国产剧|电视剧|动漫|综艺|纪录片|动作片|喜剧片|科幻片/.test(name)
+  );
   const adultClassCount = classList.filter((name) => ADULT_RE.test(name)).length;
   const adultRatio = classList.length > 0 ? adultClassCount / classList.length : 0;
   const isAdult =
     ADULT_RE.test(source.name) ||
+    ADULT_HOST_RE.test(source.url) ||
     (!hasMainstreamClass && adultClassCount > 0) ||
-    adultRatio >= 0.4;
+    adultRatio >= 0.35;
 
   // 第 2 轮：ac=videolist&pg=1 验存在真实 .m3u8 播放链
   const detailData = await fetchJsonSafe(`${source.url}${sep}ac=videolist&pg=1`, 8000);

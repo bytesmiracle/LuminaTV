@@ -24,7 +24,30 @@ export interface AggregatedGroup {
   items: SearchResultItem[];
 }
 
-function buildGroup(name: string, year: string | undefined, items: SearchResultItem[]): AggregatedGroup {
+function normalizeTitleKey(raw: string): string {
+  return raw
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*[\[(（【](?:hd|tc|ts|bd|4k|2k|1080p|720p|蓝光|超清|高清|抢先版|枪版|国语|中字)[\])）】]\s*$/gi, '')
+    .replace(/[\s:：·・\-_—'",.!?！？/]+/g, '');
+}
+
+function dedupeItems(items: SearchResultItem[]): SearchResultItem[] {
+  const seen = new Set<string>();
+  const out: SearchResultItem[] = [];
+  for (const item of items) {
+    const normSrc = (item.sourceUrl || item.sourceKey || '').trim().toLowerCase().replace(/\/+$/, '');
+    const idKey = `${normSrc}|${item.vodId}`;
+    if (seen.has(idKey)) continue;
+    seen.add(idKey);
+    out.push(item);
+  }
+  return out;
+}
+
+function buildGroup(name: string, year: string | undefined, rawItems: SearchResultItem[]): AggregatedGroup {
+  const items = dedupeItems(rawItems);
   return {
     key: `${name}|${year ?? ''}|${items.map((i) => `${i.sourceKey}_${i.vodId}`).join(',')}`,
     name,
@@ -39,29 +62,70 @@ function buildGroup(name: string, year: string | undefined, items: SearchResultI
 }
 
 /**
- * 把扁平的跨源搜索结果按「同名影片」聚合：
- * - 以名称分桶；桶内年份不一致时（同名翻拍）按年份拆分，无年份的条目并入年份桶；
- * - 保持传入顺序（搜索结果已按名称排序）。
+ * 把扁平的跨源搜索结果按「同名影片」智能去重聚合：
+ * - 归一化片名（全半角、空格、常见标点与尾部画质标签）避免重复卡片；
+ * - 卡片内按「源 URL + vodId」去重（预置源与订阅源同站不重复出现）；
+ * - 无年份条目与单源离群错标年份自动并入主年份组，真正的同名翻拍仍按年份保留独立卡片。
  */
 export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
-  const byName = new Map<string, SearchResultItem[]>();
+  const byTitleKey = new Map<string, { displayName: string; items: SearchResultItem[] }>();
   for (const item of list) {
-    const k = (item.name || '').trim();
-    if (!k) continue;
-    if (!byName.has(k)) byName.set(k, []);
-    byName.get(k)!.push(item);
-  }
-  const groups: AggregatedGroup[] = [];
-  for (const [name, items] of byName) {
-    const years = [...new Set(items.map((i) => i.year).filter(Boolean))] as string[];
-    if (years.length > 1) {
-      for (const y of years) {
-        groups.push(buildGroup(name, y, items.filter((i) => i.year === y)));
-      }
-      const noYear = items.filter((i) => !i.year);
-      if (noYear.length) groups.push(buildGroup(name, undefined, noYear));
+    const rawName = (item.name || '').trim();
+    if (!rawName) continue;
+    const key = normalizeTitleKey(rawName) || rawName;
+    const bucket = byTitleKey.get(key);
+    if (!bucket) {
+      byTitleKey.set(key, { displayName: rawName, items: [item] });
     } else {
-      groups.push(buildGroup(name, years[0], items));
+      bucket.items.push(item);
+      // 优先选择不含多余括号/空格的简洁片名作为展示名
+      if (rawName.length < bucket.displayName.length) {
+        bucket.displayName = rawName;
+      }
+    }
+  }
+
+  const groups: AggregatedGroup[] = [];
+  for (const { displayName, items } of byTitleKey.values()) {
+    const deduped = dedupeItems(items);
+    const byYear = new Map<string, SearchResultItem[]>();
+    const noYear: SearchResultItem[] = [];
+    for (const it of deduped) {
+      const y = (it.year || '').trim();
+      if (/^\d{4}$/.test(y)) {
+        if (!byYear.has(y)) byYear.set(y, []);
+        byYear.get(y)!.push(it);
+      } else {
+        noYear.push(it);
+      }
+    }
+
+    if (byYear.size === 0) {
+      groups.push(buildGroup(displayName, undefined, noYear));
+      continue;
+    }
+
+    // 按该年份拥有的源数量降序排列，找出主年份组
+    const yearEntries = [...byYear.entries()].sort((a, b) => b[1].length - a[1].length);
+    const [primaryYear, primaryItems] = yearEntries[0];
+
+    // 无年份条目直接并入主年份组，避免出现一张无年份重复卡
+    const mergedPrimary = [...primaryItems, ...noYear];
+    const keptOtherYears: Array<[string, SearchResultItem[]]> = [];
+
+    for (let i = 1; i < yearEntries.length; i++) {
+      const [y, listForY] = yearEntries[i];
+      // 若主组有 ≥ 3 个源，而其他年份只有 1 个源（常见于采集站误填入库年份），自动合并进主组去重
+      if (primaryItems.length >= 3 && listForY.length === 1) {
+        mergedPrimary.push(...listForY);
+      } else {
+        keptOtherYears.push([y, listForY]);
+      }
+    }
+
+    groups.push(buildGroup(displayName, primaryYear, mergedPrimary));
+    for (const [y, listForY] of keptOtherYears) {
+      groups.push(buildGroup(displayName, y, listForY));
     }
   }
   return groups;

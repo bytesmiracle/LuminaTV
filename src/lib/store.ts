@@ -44,6 +44,10 @@ export interface AppSettings {
    * 类名判定与同步见 lib/mini-progress-bar.ts。
    */
   miniProgressBar: boolean;
+  /** 视频播放默认经服务器中转（默认关闭：优先直连，仅直连失败时回退中转） */
+  proxyPlayback: boolean;
+  /** 离开播放页转为悬浮小窗时是否继续播放（默认 false：转为小窗并暂停） */
+  miniPlayerAutoPlay: boolean;
   /** 跳过片段：按归一化剧名持久化，详见 lib/skip-marks.ts */
   skipMarks: Record<string, SkipMark>;
   /**
@@ -314,9 +318,20 @@ interface AppState extends AppSettings {
   updateSettings: (patch: Partial<Omit<AppSettings, 'customAPIs' | 'selectedKeys'>>) => void;
 }
 
-/** 识别是否为成人源：isAdult 标记或名称以「成人」开头 */
-export function isAdultSourceConfig(src: { isAdult?: boolean; name?: string }): boolean {
-  return Boolean(src.isAdult || /^成人/.test((src.name || '').trim()));
+const ADULT_SOURCE_NAME_RE =
+  /^成人|成人|色情|伦理|倫理|福利|麻豆|探花|黑料|杏吧|色播|番号|黄仓|老色逼|大奶|奶香|玉兔|森林|辣椒|鲨鱼|乐播|草榴|老鸭|抖阴|糖心|91md|hsck|lsbzy|jkun|yutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|semao|porn|xxx/i;
+
+const ADULT_SOURCE_HOST_RE =
+  /(?:hsckzy|lsbzy|jkunzy|apiyutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|91md|semao|madou|tangxin|laoya|caoliu|senlin|porn|xxx)/i;
+
+/** 识别是否为成人源：isAdult 标记、名称或已知成人站域名特征 */
+export function isAdultSourceConfig(src: { isAdult?: boolean; name?: string; url?: string }): boolean {
+  if (src.isAdult) return true;
+  const name = (src.name || '').trim();
+  if (name && ADULT_SOURCE_NAME_RE.test(name)) return true;
+  const url = (src.url || '').trim();
+  if (url && ADULT_SOURCE_HOST_RE.test(url)) return true;
+  return false;
 }
 
 /** 全部可用直播源（预置 + 用户订阅）合并视图 */
@@ -368,6 +383,10 @@ export const useAppStore = create<AppState>()(
       volumeBoost: false,
       // 细进度条默认开启：这是多年既有行为，新增的只是「可以关掉」的入口
       miniProgressBar: true,
+      // 视频播放默认直连不经过服务器中转（节省主机带宽）；开启后局域网无代理设备可借主机代理观看
+      proxyPlayback: false,
+      // 离开播放页转为悬浮小窗时默认暂停，避免逛首页时突然出声或抢占带宽
+      miniPlayerAutoPlay: false,
       skipMarks: {},
       // 自动跳过默认开启，但只有用户真正标记过片段才生效
       autoSkipSegments: true,
@@ -977,6 +996,8 @@ export const useAppStore = create<AppState>()(
         autoplayNext: s.autoplayNext,
         volumeBoost: s.volumeBoost,
         miniProgressBar: s.miniProgressBar,
+        proxyPlayback: s.proxyPlayback,
+        miniPlayerAutoPlay: s.miniPlayerAutoPlay,
         skipMarks: s.skipMarks,
         autoSkipSegments: s.autoSkipSegments,
         imageProxyMode: s.imageProxyMode,

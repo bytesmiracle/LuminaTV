@@ -23,6 +23,8 @@ import { LiveEpgPanel } from '@/components/live-epg-panel';
 import { resolveChannelLogoUrl } from '@/lib/live-region';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
+import { LIVE_RESTORE_EVENT } from '@/components/global-mini-player';
+import { useMiniPlayerStore } from '@/lib/mini-player';
 import { allLiveSources, useAppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import { SmartImage } from '@/components/smart-image';
@@ -51,16 +53,41 @@ function LiveContent() {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const volumeBoost = useAppStore((s) => s.volumeBoost);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
-  const { checked, verified, openLogin } = useAuth();
+  const { checked, canView, openLogin } = useAuth();
 
   useEffect(() => {
-    if (checked && !verified) openLogin();
-  }, [checked, verified, openLogin]);
+    if (checked && !canView) openLogin();
+  }, [checked, canView, openLogin]);
 
   const [copied, setCopied] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
   const [quickZapList, setQuickZapList] = useState<LiveChannelItem[]>([]);
+  const [theaterHidden, setTheaterHidden] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
+  const liveMiniSession = useMiniPlayerStore((s) => s.live);
+  const isLiveMiniActive = Boolean(liveMiniSession);
+
+  // 监听全局直播悬浮小窗点击「还原大窗」
+  useEffect(() => {
+    const onRestore = () => setTheaterHidden(false);
+    window.addEventListener(LIVE_RESTORE_EVENT, onRestore);
+    return () => window.removeEventListener(LIVE_RESTORE_EVENT, onRestore);
+  }, []);
+
+  /** 将当前直播转交全局跨页悬浮小窗（支持拖拽、缩放、切回首页/点播依然常驻） */
+  const minimizeToGlobalFloat = useCallback(() => {
+    const ch = currentChannelRef.current;
+    if (!ch) return;
+    setTheaterHidden(true);
+    useMiniPlayerStore.getState().openMiniPlayer({
+      mode: 'live',
+      watchHref: `/live${window.location.search}`,
+      url: ch.url,
+      title: ch.name,
+      episodeLabel: ch.group,
+      currentTime: 0,
+    });
+  }, []);
 
   const filteredRef = useRef<LiveChannelItem[]>([]);
   const currentChannelRef = useRef<LiveChannelItem | undefined>(undefined);
@@ -77,7 +104,7 @@ function LiveContent() {
       const results = await Promise.allSettled(sources.map((s) => api.livePlaylist(s.url)));
       return sources.map((source, i) => ({ source, result: results[i] }));
     },
-    enabled: verified && sources.length > 0,
+    enabled: canView && sources.length > 0,
     staleTime: 10 * 60_000,
   });
 
@@ -134,7 +161,23 @@ function LiveContent() {
       else sp.delete('tvgId');
       if (c.epg) sp.set('epg', c.epg);
       else sp.delete('epg');
-      router.replace(`/live?${sp.toString()}`, { scroll: false });
+      const nextHref = `/live?${sp.toString()}`;
+      router.replace(nextHref, { scroll: false });
+      // 若当前正处于直播悬浮小窗模式，换台直接更新直播小窗；否则打开居中大窗并收起直播小窗（不影响点播小窗）
+      if (useMiniPlayerStore.getState().live) {
+        setTheaterHidden(true);
+        useMiniPlayerStore.getState().openMiniPlayer({
+          mode: 'live',
+          watchHref: nextHref,
+          url: c.url,
+          title: c.name,
+          episodeLabel: c.group,
+          currentTime: 0,
+        });
+      } else {
+        setTheaterHidden(false);
+        useMiniPlayerStore.getState().closeMiniPlayer('live');
+      }
       useAppStore.getState().addLiveRecent({
         url: c.url,
         name: c.name,
@@ -149,6 +192,8 @@ function LiveContent() {
   );
 
   const closePlayer = useCallback(() => {
+    setTheaterHidden(false);
+    useMiniPlayerStore.getState().closeMiniPlayer('live');
     const sp = new URLSearchParams(window.location.search);
     sp.delete('url');
     sp.delete('name');
@@ -187,9 +232,12 @@ function LiveContent() {
     selectChannel(prev);
   }, [selectChannel]);
 
-  // 弹窗焦点锁定 + 引用计数式 body 滚动锁（ESC 由 useFocusTrap 统一处理）
-  useBodyScrollLock(Boolean(currentUrl));
-  useFocusTrap(Boolean(currentUrl), modalRef, { onEscape: closePlayer });
+  // 仅在居中大窗模式下锁定背景滚动与焦点；转为全局悬浮小窗时释放背景自由浏览
+  const showTheater = Boolean(currentChannel && !theaterHidden && !isLiveMiniActive);
+  useBodyScrollLock(showTheater);
+  useFocusTrap(showTheater, modalRef, {
+    onEscape: minimizeToGlobalFloat,
+  });
 
   // 弹窗打开时支持 ↑↓ 换台、Backspace 切回上一台
   useEffect(() => {
@@ -224,7 +272,7 @@ function LiveContent() {
     return quickZapList.slice(start, start + 12);
   }, [currentUrl, quickZapList]);
 
-  if (!verified) {
+  if (!canView) {
     return (
       <div className="min-h-screen flex flex-col">
         <Header />
@@ -257,7 +305,7 @@ function LiveContent() {
       <main className="flex-1 w-full">
         <LivePortal
           channels={channels}
-          currentUrl={currentUrl}
+          currentUrl={liveMiniSession ? liveMiniSession.url : currentUrl}
           failedCount={failedCount}
           loading={playlistsQuery.isLoading}
           onSelect={selectChannel}
@@ -267,15 +315,17 @@ function LiveContent() {
 
       <SiteFooter />
 
-      {/* ==================== 点击频道弹出的沉浸式剧场播放器 ==================== */}
-      {currentChannel && (
+      {/* ==================== 剧场大窗（点击外部或「小窗悬浮」转交全局跨页可拖拽可缩放悬浮小窗） ==================== */}
+      {showTheater && currentChannel && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={`正在播放 ${currentChannel.name}`}
           className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-black/80 backdrop-blur-md animate-fade-in"
           onClick={(e) => {
-            if (e.target === e.currentTarget) closePlayer();
+            if (e.target === e.currentTarget) {
+              minimizeToGlobalFloat();
+            }
           }}
         >
           <div
@@ -283,8 +333,8 @@ function LiveContent() {
             className="w-full max-w-5xl max-h-[94vh] flex flex-col rounded-2xl border border-line/80 bg-surface shadow-2xl overflow-hidden overscroll-contain"
           >
             {/* 弹窗顶部控制栏 */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-line bg-surface-raised">
-              <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-line bg-surface-raised">
+              <div className="flex items-center gap-2 min-w-0">
                 <div className="w-8 h-8 shrink-0 rounded-lg bg-chip flex items-center justify-center overflow-hidden border border-line/60">
                   {logo && !logoFailed ? (
                     <SmartImage
@@ -326,6 +376,14 @@ function LiveContent() {
                   title="下一台（↓）"
                 >
                   下一台
+                </button>
+                <button
+                  type="button"
+                  onClick={minimizeToGlobalFloat}
+                  className="btn-ghost btn-sm text-xs"
+                  title="缩小悬浮到右上角（切回首页/点播后依然保留，可拖拽缩放）"
+                >
+                  小窗悬浮
                 </button>
                 <button
                   type="button"
@@ -374,7 +432,7 @@ function LiveContent() {
                   type="button"
                   onClick={closePlayer}
                   aria-label="关闭播放器"
-                  title="关闭（ESC）"
+                  title="停止播放并关闭"
                   className="rounded-lg p-2 text-muted hover:text-content hover:bg-hover transition-colors"
                 >
                   <Icon name="close" className="w-4 h-4" />
@@ -382,7 +440,7 @@ function LiveContent() {
               </div>
             </div>
 
-            {/* 16:9 剧场播放区 + 可选节目单 */}
+            {/* 16:9 剧场播放区 + 快速换台 + 可选节目单 */}
             <div className="overflow-y-auto scrollbar-thin">
               <div className="aspect-video w-full bg-black">
                 <LivePlayer

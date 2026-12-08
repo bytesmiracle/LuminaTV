@@ -20,6 +20,11 @@ export function isPasswordConfigured(): boolean {
   return getPassword().length > 0;
 }
 
+/** 仅设置需要密码模式（AUTH_MODE=settings）：日常搜片/看剧/直播免登录，仅打开设置与管理操作需验证密码 */
+export function isSettingsOnlyAuth(): boolean {
+  return (process.env.AUTH_MODE || '').trim().toLowerCase() === 'settings';
+}
+
 function getSecret(): string {
   if (process.env.PROXY_SECRET) return process.env.PROXY_SECRET;
   return crypto.createHash('sha256').update(getPassword() + ':libretv::session-salt').digest('hex');

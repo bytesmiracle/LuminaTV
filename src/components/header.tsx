@@ -13,6 +13,7 @@ import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { BrandLogo } from './brand';
 import { BRAND } from '@/lib/brand';
 import { useWatchlistStore } from '@/lib/watchlist';
+import { useAuth } from './auth';
 import { cn } from '@/lib/utils';
 
 /** 独立子组件读取 URL tab 参数，避免静态页（如 /about）缺少 Suspense 边界 */
@@ -34,6 +35,15 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [watchlistOpen, setWatchlistOpen] = useState(false);
   const watchlistCount = useWatchlistStore((s) => s.items.length);
+  const { settingsOnlyAuth, passwordRequired, verified, openLogin } = useAuth();
+  const handleOpenSettings = () => {
+    closeMenu();
+    if (settingsOnlyAuth && passwordRequired && !verified) {
+      openLogin(() => setSettingsOpen(true));
+      return;
+    }
+    setSettingsOpen(true);
+  };
   /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -187,7 +197,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <IconButton label="下载管理" onClick={requestShowDownloadManager}>
               <Icon name="download" />
             </IconButton>
-            <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
+            <IconButton label="设置" onClick={handleOpenSettings}>
               <Icon name="gear" />
             </IconButton>
           </nav>
@@ -197,10 +207,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             {/* 与菜单项一致：打开抽屉前先收起菜单，否则关掉设置后汉堡菜单还摊在那儿 */}
             <IconButton
               label="设置"
-              onClick={() => {
-                closeMenu();
-                setSettingsOpen(true);
-              }}
+              onClick={handleOpenSettings}
             >
               <Icon name="gear" />
             </IconButton>

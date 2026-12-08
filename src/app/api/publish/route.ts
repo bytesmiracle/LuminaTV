@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { guardRequest } from '@/lib/api-guard';
+import { guardAdminRequest } from '@/lib/api-guard';
 import { readTextWithLimit } from '@/lib/upstream-limits';
 import { MAX_LIVE_SOURCES, MAX_VOD_SOURCES } from '@/lib/source-list';
 import { MAX_PUBLISH_BYTES, publishSourceList } from '@/lib/source-list-publish';
@@ -58,7 +58,7 @@ function normalizePayload(raw: unknown): { name?: string; sources: VodOut[]; liv
 
 /** 把当前源列表发布到第三方粘贴板，返回可直接填入订阅框的 URL */
 export async function POST(req: Request) {
-  const guarded = guardRequest(req);
+  const guarded = guardAdminRequest(req);
   if (guarded) return guarded;
 
   let raw: unknown;

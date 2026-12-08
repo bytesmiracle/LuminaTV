@@ -20,11 +20,17 @@ interface AuthContextValue {
   verified: boolean;
   /** 服务器未设置 PASSWORD，需要管理员配置 */
   setupRequired: SetupRequired;
+  /** 服务器是否配置了 PASSWORD */
+  passwordRequired: boolean;
+  /** 仅设置需要密码模式（观影免登录） */
+  settingsOnlyAuth: boolean;
+  /** 是否允许访问观影/直播内容（已登录或处于仅设置鉴权模式） */
+  canView: boolean;
   /** /api/status 返回的应用版本（构建时从 package.json 注入） */
   version: string | null;
   /** 服务端是否已启用出站代理 */
   proxyActive: boolean;
-  openLogin: () => void;
+  openLogin: (onAfterLogin?: (() => void) | unknown) => void;
   logout: () => Promise<void>;
 }
 
@@ -32,6 +38,9 @@ const AuthContext = createContext<AuthContextValue>({
   checked: false,
   verified: false,
   setupRequired: false,
+  passwordRequired: false,
+  settingsOnlyAuth: false,
+  canView: false,
   version: null,
   proxyActive: true,
   openLogin: () => {},
@@ -46,9 +55,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [checked, setChecked] = useState(false);
   const [verified, setVerified] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
+  const [passwordRequired, setPasswordRequired] = useState(false);
+  const [settingsOnlyAuth, setSettingsOnlyAuth] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
   const [proxyActive, setProxyActive] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
+  const afterLoginRef = useRef<(() => void) | null>(null);
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -60,6 +72,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((s) => {
         if (cancelled) return;
         setVerified(s.verified);
+        setPasswordRequired(s.passwordRequired);
+        setSettingsOnlyAuth(Boolean(s.settingsOnlyAuth));
         setSetupRequired(!s.passwordRequired);
         setVersion(s.version);
         setProxyActive(s.proxyActive !== false);
@@ -84,7 +98,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const openLogin = useCallback(() => setModalOpen(true), []);
+  const openLogin = useCallback((onAfterLogin?: (() => void) | unknown) => {
+    afterLoginRef.current = typeof onAfterLogin === 'function' ? (onAfterLogin as () => void) : null;
+    setModalOpen(true);
+  }, []);
 
   const logout = useCallback(async () => {
     try {
@@ -99,9 +116,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setVerified(true);
     setSetupRequired(false);
     setModalOpen(false);
+    const pendingCallback = afterLoginRef.current;
+    afterLoginRef.current = null;
     // 登录前以 401 失败的查询（如豆瓣推荐）需要重新拉取
     queryClient.invalidateQueries();
     toast('验证成功', 'success');
+    pendingCallback?.();
     // 登录前缓存的 /api/status 因未通过认证，defaultSources / defaultLiveSources / defaultSubscriptions 全为空；
     // 登录后必须强制重新拉取最新 /api/status 再调用 applyEnvPresets，确保立即可见全部预置源与自动订阅
     try {
@@ -119,14 +139,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [toast, queryClient]);
 
+  const canView = verified || settingsOnlyAuth;
+
   return (
-    <AuthContext.Provider value={{ checked, verified, setupRequired, version, proxyActive, openLogin, logout }}>
+    <AuthContext.Provider value={{ checked, verified, setupRequired, passwordRequired, settingsOnlyAuth, canView, version, proxyActive, openLogin, logout }}>
       {children}
       {modalOpen && (
         <LoginModal
           setupRequired={setupRequired}
+          settingsOnlyAuth={settingsOnlyAuth}
           onSuccess={handleLoginSuccess}
-          onClose={() => setModalOpen(false)}
+          onClose={() => {
+            afterLoginRef.current = null;
+            setModalOpen(false);
+          }}
         />
       )}
     </AuthContext.Provider>
@@ -135,10 +161,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 function LoginModal({
   setupRequired,
+  settingsOnlyAuth,
   onSuccess,
   onClose,
 }: {
   setupRequired: boolean;
+  settingsOnlyAuth: boolean;
   onSuccess: () => void;
   onClose: () => void;
 }) {
@@ -199,8 +227,12 @@ function LoginModal({
           </>
         ) : (
           <>
-            <h2 className="text-lg font-semibold text-content mb-1">访问验证</h2>
-            <p className="text-sm text-muted mb-4">请输入密码继续访问</p>
+            <h2 className="text-lg font-semibold text-content mb-1">
+              {settingsOnlyAuth ? '设置访问验证' : '访问验证'}
+            </h2>
+            <p className="text-sm text-muted mb-4">
+              {settingsOnlyAuth ? '进入源管理与系统设置需验证密码（日常观影免登录）' : '请输入密码继续访问'}
+            </p>
             <form
               onSubmit={(e) => {
                 e.preventDefault();

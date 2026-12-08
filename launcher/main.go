@@ -225,20 +225,13 @@ func buildEnv(proxy string, port int, appDir string) []string {
 		}
 		out = append(out, e)
 	}
-	portStr := strconv.Itoa(port)
 	for k, v := range dotEnv {
 		if drop[k] {
 			continue
 		}
-		if k == "DEFAULT_LIVE_SOURCES" {
-			v = strings.ReplaceAll(v, "127.0.0.1:8080/sports.m3u", "127.0.0.1:"+portStr+"/sports.m3u")
-			v = strings.ReplaceAll(v, "127.0.0.1:2026/sports.m3u", "127.0.0.1:"+portStr+"/sports.m3u")
-		}
 		out = append(out, k+"="+v)
 	}
-	if _, hasLive := dotEnv["DEFAULT_LIVE_SOURCES"]; !hasLive {
-		out = append(out, fmt.Sprintf(`DEFAULT_LIVE_SOURCES=[{"name":"体育直播","url":"http://127.0.0.1:%d/sports.m3u"}]`, port))
-	}
+	out = append(out, "LUMINA_ENV_FILE="+filepath.Join(appDir, ".env"))
 	out = append(out, "NODE_USE_ENV_PROXY=1")
 	if proxy != "" {
 		out = append(out, "HTTP_PROXY="+proxy, "HTTPS_PROXY="+proxy, "NO_PROXY=localhost,127.0.0.1")

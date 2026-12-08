@@ -100,17 +100,20 @@ const SCORE_FILTERS = [
 ];
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
-/** 首页推荐区：数据源由设置决定（豆瓣热门 / Bangumi 新番放送 / 影视热榜），二选一展示 */
+/** 首页推荐区：数据源由设置决定（豆瓣热门 / Bangumi 新番放送 / 影视热榜）；从顶栏「点播」进入时强制展示完整电影/剧集多维片库 */
 export function RecommendSection({
   onPick,
   initialCategory,
+  forceCatalog = false,
 }: {
   onPick: (title: string) => void;
   initialCategory?: string;
+  forceCatalog?: boolean;
 }) {
   const doubanEnabled = useAppStore((s) => s.doubanEnabled);
   const recommendSource = useAppStore((s) => s.recommendSource);
 
+  if (forceCatalog) return <DoubanView onPick={onPick} initialCategory={initialCategory} />;
   if (!doubanEnabled) return null;
   if (recommendSource === 'bangumi' && !initialCategory) return <BangumiView onPick={onPick} />;
   if (recommendSource === 'hot-list' && !initialCategory) return <HotListView onPick={onPick} />;

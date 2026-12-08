@@ -11,7 +11,7 @@ import {
   isInDisabledSubscription,
   isAdultSourceConfig,
 } from '@/lib/store';
-import { db, type HistoryEntry } from '@/lib/db';
+import { db, onHistoryChanged, removeHistory, clearAllHistory, type HistoryEntry } from '@/lib/db';
 import { cn, formatTime } from '@/lib/utils';
 import type { DoubanItem, SourceConfig } from '@/lib/types';
 import { SmartImage } from './smart-image';
@@ -75,16 +75,27 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const adultSourcesEnabled = useAppStore((s) => s.adultSourcesEnabled);
 
-  // 继续观看历史（取最近 8 条，宽屏铺满一行）
+  // 继续观看历史（取最近 8 条，宽屏铺满一行；监听历史删除/清空实时同步）
   const [recentHistory, setRecentHistory] = useState<HistoryEntry[]>([]);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+
   useEffect(() => {
-    void db.history
-      .orderBy('timestamp')
-      .reverse()
-      .limit(8)
-      .toArray()
-      .then(setRecentHistory)
-      .catch(() => {});
+    if (!confirmClearHistory) return;
+    const t = window.setTimeout(() => setConfirmClearHistory(false), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmClearHistory]);
+  useEffect(() => {
+    const loadHistory = () => {
+      void db.history
+        .orderBy('timestamp')
+        .reverse()
+        .limit(8)
+        .toArray()
+        .then(setRecentHistory)
+        .catch(() => {});
+    };
+    loadHistory();
+    return onHistoryChanged(loadHistory);
   }, []);
 
   // 主力可用点播源（用于「最新入库」楼层）
@@ -289,11 +300,39 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
         {/* 3. 继续观看（有历史记录时自动展示） */}
         {recentHistory.length > 0 && (
           <section aria-label="继续观看">
-            <div className="flex items-center justify-between mb-3.5">
-              <div className="flex items-baseline gap-2.5">
-                <h2 className="text-lg font-bold text-content">猜你在追 · 继续观看</h2>
-                <span className="text-xs text-faint hidden sm:inline">接着上次进度继续播放</span>
+            <div className="flex items-center justify-between mb-3.5 gap-2">
+              <div className="flex items-baseline gap-2.5 min-w-0">
+                <h2 className="text-lg font-bold text-content shrink-0">猜你在追 · 继续观看</h2>
+                <span className="text-xs text-faint hidden sm:inline truncate">接着上次进度继续播放</span>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!confirmClearHistory) {
+                    setConfirmClearHistory(true);
+                    return;
+                  }
+                  setConfirmClearHistory(false);
+                  void clearAllHistory();
+                }}
+                className={cn(
+                  'shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs transition-colors',
+                  confirmClearHistory
+                    ? 'bg-danger text-white font-medium shadow-sm'
+                    : 'text-faint hover:text-danger hover:bg-hover'
+                )}
+                title="清空全部观看历史与进度"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={1.8}
+                    d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
+                  />
+                </svg>
+                <span>{confirmClearHistory ? '确认全部清除？' : '全部清除'}</span>
+              </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 2xl:grid-cols-8 gap-3.5">
               {recentHistory.map((h) => {
@@ -301,40 +340,56 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   h.duration && h.duration > 0 ? Math.min(100, Math.round((h.playbackPosition / h.duration) * 100)) : 0;
                 const watchHref = `/watch?source=${encodeURIComponent(h.sourceKey)}&id=${encodeURIComponent(h.vodId)}&index=${h.episodeIndex}&title=${encodeURIComponent(h.title)}`;
                 return (
-                  <Link
-                    key={h.id}
-                    href={watchHref}
-                    className="group card hover:border-accent/40 flex flex-col"
-                  >
-                    <div className="relative aspect-[16/10] bg-chip overflow-hidden">
-                      {h.pic ? (
-                        <SmartImage
-                          url={h.pic}
-                          mode={imageProxyMode}
-                          customProxy={customImageProxy}
-                          alt={h.title}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-faint text-xs">
-                          继续播放
+                  <div key={h.id} className="group relative">
+                    <Link
+                      href={watchHref}
+                      className="card hover:border-accent/40 flex flex-col h-full"
+                    >
+                      <div className="relative aspect-[16/10] bg-chip overflow-hidden">
+                        {h.pic ? (
+                          <SmartImage
+                            url={h.pic}
+                            mode={imageProxyMode}
+                            customProxy={customImageProxy}
+                            alt={h.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-faint text-xs">
+                            继续播放
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                        <span className="absolute bottom-1.5 left-2 right-2 text-[11px] text-white/90 truncate">
+                          {h.totalEpisodes > 1 ? `第${h.episodeIndex + 1}集` : '正片'}
+                          {h.playbackPosition > 0 ? ` · ${formatTime(h.playbackPosition)}` : ''}
+                        </span>
+                        <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
+                          <div className="h-full bg-accent" style={{ width: `${Math.max(progress, 8)}%` }} />
                         </div>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                      <span className="absolute bottom-1.5 left-2 right-2 text-[11px] text-white/90 truncate">
-                        {h.totalEpisodes > 1 ? `第${h.episodeIndex + 1}集` : '正片'}
-                        {h.playbackPosition > 0 ? ` · ${formatTime(h.playbackPosition)}` : ''}
-                      </span>
-                      <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
-                        <div className="h-full bg-accent" style={{ width: `${Math.max(progress, 8)}%` }} />
                       </div>
-                    </div>
-                    <div className="p-2.5">
-                      <div className="text-xs font-medium text-content truncate group-hover:text-accent transition-colors">
-                        {h.title}
+                      <div className="p-2.5">
+                        <div className="text-xs font-medium text-content truncate group-hover:text-accent transition-colors">
+                          {h.title}
+                        </div>
                       </div>
-                    </div>
-                  </Link>
+                    </Link>
+                    <button
+                      type="button"
+                      aria-label={`移除「${h.title}」的观看记录`}
+                      title="删除此记录"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void removeHistory(h.sourceKey, h.vodId);
+                      }}
+                      className="absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded-full bg-black/65 hover:bg-danger text-white/90 hover:text-white flex items-center justify-center backdrop-blur-sm opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all shadow-sm"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </div>
                 );
               })}
             </div>
