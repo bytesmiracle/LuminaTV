@@ -1,0 +1,543 @@
+#!/usr/bin/env node
+/**
+ * 光影 · LuminaTV 源自动搜索、多轮验证与 7 天淘汰引擎（纯 Node 20+ 零依赖）
+ *
+ * 设计目标：
+ * 1) 全自动搜索 GitHub 近期活跃 / 高星仓库中的点播源（MacCMS v10）与直播源（M3U）
+ * 2) 多轮严格验证：点播源（列表结构 + 片量 + m3u8 播放链 + 抽检可达性与延迟）；直播源（M3U 频道数 + 抽样测活）
+ * 3) 连续 7 天探测失败自动淘汰（账本持久化于 sources/ledger.json），偶发抖动不误杀
+ * 4) 可选大模型辅助（配置 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 后自动润色新源中文名与分类；不配 100% 纯程序运行）
+ * 5) 输出标准 LibreTV-SourceList v2 格式 sources/lumina-sources.json，所有客户端一键订阅自动同步
+ */
+
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
+const SOURCES_DIR = path.join(ROOT_DIR, 'sources');
+const LEDGER_PATH = path.join(SOURCES_DIR, 'ledger.json');
+const OUTPUT_JSON_PATH = path.join(SOURCES_DIR, 'lumina-sources.json');
+const REPORT_MD_PATH = path.join(SOURCES_DIR, 'REPORT.md');
+
+const RETIRE_AFTER_DAYS = 7;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const ADULT_RE =
+  /成人|色情|伦理|倫理|福利|写真|寫真|av|porn|xxx|18\+|麻豆|精东|精東|萝莉|人妻|无码|無碼|中文字幕.*女优|色播/i;
+
+const VOD_URL_RE = /https?:\/\/[a-zA-Z0-9.-]+\/(?:api\.php\/provide\/vod|inc\/apijson\.php)(?:\/at\/json)?\/?/g;
+const LIVE_URL_RE = /https?:\/\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=-]+\.m3u8?(?:\?[^\s"'<>]*)?/gi;
+
+// 种子点播源（兜底，避免 GitHub API 限流时列表为空）
+const SEED_VOD_SOURCES = [
+  { name: '量子资源', url: 'https://cj.lziapi.com/api.php/provide/vod' },
+  { name: '非凡资源', url: 'https://cj.ffzyapi.com/api.php/provide/vod' },
+  { name: '暴风资源', url: 'https://bfzyapi.com/api.php/provide/vod' },
+  { name: '如意资源', url: 'https://cj.rycjapi.com/api.php/provide/vod' },
+  { name: '无尽影视', url: 'https://api.wujinapi.me/api.php/provide/vod' },
+  { name: '最大资源', url: 'https://api.zuidapi.com/api.php/provide/vod' },
+  { name: '极速资源', url: 'https://jszyapi.com/api.php/provide/vod' },
+  { name: '光速资源', url: 'https://api.guangsuapi.com/api.php/provide/vod' },
+  { name: '金鹰资源', url: 'https://jinyingzy.com/api.php/provide/vod' },
+  { name: '速播资源', url: 'https://subocaiji.com/api.php/provide/vod' },
+  { name: 'iKun资源', url: 'https://ikunzyapi.com/api.php/provide/vod' },
+  { name: '红牛资源', url: 'https://www.hongniuzy2.com/api.php/provide/vod' },
+  { name: '魔都资源', url: 'https://www.mdzyapi.com/api.php/provide/vod' },
+  { name: '360资源', url: 'https://360zy.com/api.php/provide/vod' },
+  { name: '茅台资源', url: 'https://caiji.maotaizy.cc/api.php/provide/vod' },
+  { name: '牛牛资源', url: 'https://api.niuniuzy.me/api.php/provide/vod' },
+  { name: '新浪资源', url: 'https://api.xinlangapi.com/xinlangapi.php/provide/vod' },
+  { name: '豪华资源', url: 'https://hhzyapi.com/api.php/provide/vod' },
+  { name: '优质资源', url: 'https://api.yzzy-api.com/inc/apijson.php' },
+  { name: '樱花资源', url: 'https://m3u8.apiyhzy.com/api.php/provide/vod' },
+  { name: '天涯资源', url: 'https://tyyszy.com/api.php/provide/vod' },
+  { name: '百度云资源', url: 'https://api.apibdzy.com/api.php/provide/vod' },
+];
+
+// 种子直播源（免费公开 FTA 直播源）
+const SEED_LIVE_SOURCES = [
+  { name: '中国大陆公开电视 (iptv-org)', url: 'https://iptv-org.github.io/iptv/countries/cn.m3u' },
+  { name: '香港公开电视 (iptv-org)', url: 'https://iptv-org.github.io/iptv/countries/hk.m3u' },
+  { name: '台湾公开电视 (iptv-org)', url: 'https://iptv-org.github.io/iptv/countries/tw.m3u' },
+  { name: '国际体育公开台 (iptv-org)', url: 'https://iptv-org.github.io/iptv/categories/sports.m3u' },
+  { name: '国际新闻公开台 (iptv-org)', url: 'https://iptv-org.github.io/iptv/categories/news.m3u' },
+];
+
+function normalizeUrl(raw) {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(u.hostname)) return null;
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  } catch {
+    return null;
+  }
+}
+
+function githubHeaders() {
+  const h = {
+    'User-Agent': 'LuminaTV-SourceUpdater/1.0',
+    Accept: 'application/vnd.github+json',
+  };
+  if (process.env.GITHUB_TOKEN) {
+    h.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  return h;
+}
+
+async function fetchJsonSafe(url, timeoutMs = 8000, headers = { 'User-Agent': UA }) {
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTextSafe(url, timeoutMs = 8000, headers = { 'User-Agent': UA }) {
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    const text = await res.text();
+    return text.slice(0, 1_500_000);
+  } catch {
+    return null;
+  }
+}
+
+/** 1. 从 GitHub 近期活跃 / 高星仓库中自动发现候选点播源与直播源 */
+async function discoverFromGitHub() {
+  const vodFound = new Map();
+  const liveFound = new Map();
+  const sinceDate = new Date(Date.now() - 45 * MS_PER_DAY).toISOString().slice(0, 10);
+
+  const repoQueries = [
+    `LibreTV OR MoonTV OR LunaTV pushed:>${sinceDate}`,
+    `TVBox vod api pushed:>${sinceDate} stars:>10`,
+    `iptv china m3u pushed:>${sinceDate} stars:>20`,
+  ];
+
+  const candidateFiles = [];
+  for (const q of repoQueries) {
+    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=8`;
+    const data = await fetchJsonSafe(url, 10_000, githubHeaders());
+    for (const repo of data?.items || []) {
+      const branch = repo.default_branch || 'main';
+      const fullName = repo.full_name;
+      for (const file of ['config.json', 'vod.json', 'sources.json', 'tvbox.json', 'live.m3u', 'iptv.m3u', 'cn.m3u']) {
+        candidateFiles.push({
+          repo: fullName,
+          rawUrl: `https://raw.githubusercontent.com/${fullName}/${branch}/${file}`,
+        });
+      }
+    }
+  }
+
+  // 并发限流抓取候选配置文件
+  const CONCURRENCY = 6;
+  let idx = 0;
+  async function worker() {
+    while (idx < candidateFiles.length) {
+      const item = candidateFiles[idx++];
+      const text = await fetchTextSafe(item.rawUrl, 6000);
+      if (!text) continue;
+
+      if (item.rawUrl.endsWith('.m3u')) {
+        if (text.includes('#EXTM3U') && text.includes('#EXTINF')) {
+          const norm = normalizeUrl(item.rawUrl);
+          if (norm && !liveFound.has(norm)) {
+            liveFound.set(norm, { name: `社区直播 (${item.repo})`, url: norm });
+          }
+        }
+        continue;
+      }
+
+      // 从 JSON 文本中提取点播 API 与直播 M3U 链接
+      for (const match of text.matchAll(VOD_URL_RE)) {
+        const norm = normalizeUrl(match[0]);
+        if (norm && !vodFound.has(norm)) {
+          const host = new URL(norm).hostname.replace(/^(www|api|cj|caiji|m3u8)\./i, '');
+          vodFound.set(norm, { name: `发现·${host.split('.')[0]}`, url: norm });
+        }
+      }
+      for (const match of text.matchAll(LIVE_URL_RE)) {
+        const raw = match[0];
+        if (!raw.toLowerCase().endsWith('.m3u')) continue;
+        const norm = normalizeUrl(raw);
+        if (norm && !liveFound.has(norm)) {
+          const host = new URL(norm).hostname;
+          liveFound.set(norm, { name: `发现直播·${host}`, url: norm });
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+
+  return {
+    vod: [...vodFound.values()],
+    live: [...liveFound.values()],
+  };
+}
+
+/** 2A. 点播源三轮验证：列表结构/片量 → 播放链含 .m3u8 → 抽检分片可达性 */
+async function verifyVodSource(source) {
+  const t0 = Date.now();
+  const sep = source.url.includes('?') ? '&' : '?';
+
+  // 第 1 轮：ac=list 验结构与片量
+  const listData = await fetchJsonSafe(`${source.url}${sep}ac=list`, 7000);
+  const total = Number(listData?.total || 0);
+  if (!listData || (!total && !(listData.list && listData.list.length))) {
+    return { ok: false, reason: 'ac=list 不可达或为空' };
+  }
+  if (total > 0 && total < 100) {
+    return { ok: false, reason: `片量过少 (${total})` };
+  }
+
+  // 检测成人特征（命中则打标隔离，不混入普通源）
+  const classNames = (listData.class || []).map((c) => c.type_name || '').join(' ');
+  const isAdult = ADULT_RE.test(`${source.name} ${classNames}`);
+
+  // 第 2 轮：ac=videolist&pg=1 验存在真实 .m3u8 播放链
+  const detailData = await fetchJsonSafe(`${source.url}${sep}ac=videolist&pg=1`, 8000);
+  const vods = Array.isArray(detailData?.list) ? detailData.list : [];
+  let sampleM3u8 = null;
+  const sampleTitles = [];
+  for (const v of vods) {
+    if (v.vod_name && sampleTitles.length < 3) sampleTitles.push(String(v.vod_name));
+    if (!sampleM3u8 && typeof v.vod_play_url === 'string') {
+      const m = v.vod_play_url.match(/https?:\/\/[^$#\s]+\.m3u8(?:\?[^$#\s]*)?/i);
+      if (m) sampleM3u8 = m[0];
+    }
+  }
+  if (!sampleM3u8) {
+    return { ok: false, reason: '未检测到可播 .m3u8 地址' };
+  }
+
+  // 第 3 轮：抽检 1 条 m3u8 清单可达性
+  const m3u8Text = await fetchTextSafe(sampleM3u8, 6000);
+  const playable = Boolean(m3u8Text && m3u8Text.includes('#EXTM3U'));
+  if (!playable) {
+    return { ok: false, reason: '样本 m3u8 不可达或非有效清单' };
+  }
+
+  const ms = Date.now() - t0;
+  return {
+    ok: true,
+    ms,
+    total,
+    isAdult,
+    sampleTitles,
+    hasCommentary: /解说/.test(classNames),
+  };
+}
+
+/** 2B. 直播源两轮验证：M3U 解析频道数 → 抽样并发测活 6 个频道 */
+async function verifyLiveSource(source) {
+  const t0 = Date.now();
+  const text = await fetchTextSafe(source.url, 10_000);
+  if (!text || !text.includes('#EXTM3U')) {
+    return { ok: false, reason: '非有效 M3U 清单' };
+  }
+
+  const urls = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith('#') && /^https?:\/\//i.test(trimmed)) {
+      urls.push(trimmed);
+    }
+  }
+  if (urls.length < 10) {
+    return { ok: false, reason: `频道数过少 (${urls.length})` };
+  }
+
+  // 均匀抽样 6 个频道测活
+  const sampleCount = Math.min(6, urls.length);
+  const step = Math.max(1, Math.floor(urls.length / sampleCount));
+  const samples = Array.from({ length: sampleCount }, (_, i) => urls[i * step]);
+
+  let alive = 0;
+  await Promise.all(
+    samples.map(async (u) => {
+      try {
+        const res = await fetch(u, {
+          method: 'GET',
+          headers: { 'User-Agent': UA, Range: 'bytes=0-1024' },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (res.ok || res.status === 206) alive++;
+      } catch {
+        /* 单个频道超时忽略 */
+      }
+    })
+  );
+
+  const passRate = alive / samples.length;
+  if (passRate < 0.25) {
+    return { ok: false, reason: `抽样存活率过低 (${alive}/${samples.length})` };
+  }
+
+  return {
+    ok: true,
+    ms: Date.now() - t0,
+    channelCount: urls.length,
+    aliveSample: `${alive}/${samples.length}`,
+  };
+}
+
+/** 3. 可选大模型辅助：给新发现的「发现·xxx」源生成更规范的中文名（未配 Key 时直接跳过） */
+async function enrichNamesWithLLM(entries) {
+  const apiKey = process.env.LLM_API_KEY;
+  if (!apiKey || entries.length === 0) return;
+
+  const baseUrl = (process.env.LLM_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const model = process.env.LLM_MODEL || 'gpt-4o-mini';
+  const prompt = entries
+    .map((e, i) => `${i}. url=${e.url} samples=${(e.sampleTitles || []).join('/')}`)
+    .join('\n');
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        messages: [
+          {
+            role: 'system',
+            content:
+              '你是影视接口命名助手。根据每个接口域名与样本片名，返回一个 JSON 数组，每项包含 index 和简洁的中文源名称（4-8字，例如“量子资源”、“樱花动漫”）。只输出纯 JSON 数组。',
+          },
+          { role: 'user', content: prompt },
+        ],
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content || '';
+    const jsonMatch = content.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) return;
+    const mapped = JSON.parse(jsonMatch[0]);
+    for (const row of mapped) {
+      if (typeof row?.index === 'number' && typeof row?.name === 'string' && entries[row.index]) {
+        entries[row.index].name = row.name.trim().slice(0, 16);
+      }
+    }
+  } catch {
+    // LLM 辅助失败不影响主流程
+  }
+}
+
+async function loadLedger() {
+  try {
+    const raw = await fs.readFile(LEDGER_PATH, 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return { updatedAt: null, vod: {}, live: {} };
+  }
+}
+
+/** 更新 7 天健康账本：成功则清零连续失败天数；连续失败 >= 7 天自动淘汰 */
+function updateLedgerEntry(prev, name, url, check, now) {
+  if (check.ok) {
+    return {
+      name: prev?.name && !prev.name.startsWith('发现·') ? prev.name : name,
+      url,
+      isAdult: Boolean(check.isAdult),
+      hasCommentary: Boolean(check.hasCommentary),
+      total: check.total ?? check.channelCount ?? prev?.total ?? 0,
+      avgMs: prev?.avgMs ? Math.round(prev.avgMs * 0.5 + check.ms * 0.5) : check.ms,
+      firstSeenAt: prev?.firstSeenAt || now,
+      lastOkAt: now,
+      firstFailAt: null,
+      consecutiveFailDays: 0,
+      retired: false,
+      lastError: null,
+    };
+  }
+
+  const firstFailAt = prev?.firstFailAt || now;
+  const failDays = Math.floor((now - firstFailAt) / MS_PER_DAY);
+  const retired = Boolean(prev?.retired) || failDays >= RETIRE_AFTER_DAYS;
+
+  return {
+    name: prev?.name || name,
+    url,
+    isAdult: Boolean(prev?.isAdult),
+    hasCommentary: Boolean(prev?.hasCommentary),
+    total: prev?.total ?? 0,
+    avgMs: prev?.avgMs ?? 0,
+    firstSeenAt: prev?.firstSeenAt || now,
+    lastOkAt: prev?.lastOkAt || null,
+    firstFailAt,
+    consecutiveFailDays: failDays,
+    retired,
+    lastError: check.reason || '探测失败',
+  };
+}
+
+async function runPool(items, concurrency, fn) {
+  const out = [];
+  let i = 0;
+  async function worker() {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return out;
+}
+
+async function main() {
+  const now = Date.now();
+  await fs.mkdir(SOURCES_DIR, { recursive: true });
+  const ledger = await loadLedger();
+
+  console.log('[1/4] 正在从 GitHub 检索近期活跃/高星仓库中的候选源...');
+  const discovered = await discoverFromGitHub();
+  console.log(`      GitHub 发现候选：点播 ${discovered.vod.length} 个，直播 ${discovered.live.length} 个`);
+
+  // 合并 已有未淘汰账本 + 种子源 + 新发现源（跳过已淘汰黑名单）
+  const vodMap = new Map();
+  for (const s of [...SEED_VOD_SOURCES, ...Object.values(ledger.vod || {}), ...discovered.vod]) {
+    const url = normalizeUrl(s.url);
+    if (!url) continue;
+    if (ledger.vod?.[url]?.retired) continue;
+    if (!vodMap.has(url)) vodMap.set(url, { name: s.name, url });
+  }
+
+  const liveMap = new Map();
+  for (const s of [...SEED_LIVE_SOURCES, ...Object.values(ledger.live || {}), ...discovered.live]) {
+    const url = normalizeUrl(s.url);
+    if (!url) continue;
+    if (ledger.live?.[url]?.retired) continue;
+    if (!liveMap.has(url)) liveMap.set(url, { name: s.name, url });
+  }
+
+  const vodCandidates = [...vodMap.values()].slice(0, 80);
+  const liveCandidates = [...liveMap.values()].slice(0, 30);
+
+  console.log(`[2/4] 多轮验证点播源 (${vodCandidates.length} 个)...`);
+  const vodResults = await runPool(vodCandidates, 6, async (s) => ({
+    source: s,
+    check: await verifyVodSource(s),
+  }));
+
+  console.log(`[3/4] 多轮验证直播源 (${liveCandidates.length} 个)...`);
+  const liveResults = await runPool(liveCandidates, 4, async (s) => ({
+    source: s,
+    check: await verifyLiveSource(s),
+  }));
+
+  // 写入健康度账本（7 天连续失败自动淘汰）
+  const newlyNamedVod = [];
+  for (const { source, check } of vodResults) {
+    const prev = ledger.vod[source.url];
+    const updated = updateLedgerEntry(prev, source.name, source.url, check, now);
+    // 首次发现即失败的不入库，避免垃圾 URL 污染账本
+    if (!prev && !check.ok) continue;
+    ledger.vod[source.url] = updated;
+    if (check.ok && updated.name.startsWith('发现·')) {
+      newlyNamedVod.push({ ...updated, sampleTitles: check.sampleTitles });
+    }
+  }
+
+  for (const { source, check } of liveResults) {
+    const prev = ledger.live[source.url];
+    const updated = updateLedgerEntry(prev, source.name, source.url, check, now);
+    if (!prev && !check.ok) continue;
+    ledger.live[source.url] = updated;
+  }
+
+  if (newlyNamedVod.length > 0 && process.env.LLM_API_KEY) {
+    console.log(`[3.5/4] 使用可选大模型润色 ${newlyNamedVod.length} 个新发现源名称...`);
+    await enrichNamesWithLLM(newlyNamedVod);
+    for (const item of newlyNamedVod) {
+      if (ledger.vod[item.url]) ledger.vod[item.url].name = item.name;
+    }
+  }
+
+  ledger.updatedAt = new Date(now).toISOString();
+
+  // 生成对外订阅的纯净列表（排除已淘汰 & 隔离成人源，按平均延迟升序排列）
+  const activeVod = Object.values(ledger.vod)
+    .filter((v) => !v.retired && !v.isAdult && v.lastOkAt)
+    .sort((a, b) => (a.avgMs || 99999) - (b.avgMs || 99999));
+
+  const activeLive = Object.values(ledger.live)
+    .filter((l) => !l.retired && l.lastOkAt)
+    .sort((a, b) => (a.avgMs || 99999) - (b.avgMs || 99999));
+
+  const retiredVod = Object.values(ledger.vod).filter((v) => v.retired);
+  const retiredLive = Object.values(ledger.live).filter((l) => l.retired);
+
+  const sourceListPayload = {
+    name: 'LibreTV-SourceList',
+    version: 2,
+    updatedAt: ledger.updatedAt,
+    sources: activeVod.map((v, i) => ({
+      key: `auto_${i + 1}`,
+      name: v.name,
+      url: v.url,
+      detail: new URL(v.url).origin,
+      isAdult: false,
+    })),
+    liveSources: activeLive.map((l) => ({
+      name: l.name,
+      url: l.url,
+    })),
+  };
+
+  const reportLines = [
+    `# 光影 · LuminaTV 每日源巡检报告`,
+    ``,
+    `- 更新时间：\`${ledger.updatedAt}\``,
+    `- 活跃非成人点播源：**${activeVod.length}** 个（已淘汰连续 ${RETIRE_AFTER_DAYS} 天失败源：${retiredVod.length} 个）`,
+    `- 活跃公开直播源：**${activeLive.length}** 个（已淘汰连续 ${RETIRE_AFTER_DAYS} 天失败源：${retiredLive.length} 个）`,
+    `- 订阅地址：直接将本仓库 \`sources/lumina-sources.json\` 的 Raw 链接填入「设置 → 订阅」即可每日自动同步。`,
+    ``,
+    `## 活跃点播源（按实测延迟排序）`,
+    `| 名称 | 延迟 | 片量 | 影视解说 | 状态 |`,
+    `| :--- | :---: | :---: | :---: | :--- |`,
+    ...activeVod.map(
+      (v) =>
+        `| ${v.name} | ${v.avgMs || '-'}ms | ${v.total || '-'} | ${v.hasCommentary ? '✅' : '-'} | ${
+          v.consecutiveFailDays > 0 ? `⚠️ 连续失败 ${v.consecutiveFailDays} 天` : '🟢 正常'
+        } |`
+    ),
+    ``,
+    `## 活跃直播源`,
+    `| 名称 | 延迟 | 频道数 | 状态 |`,
+    `| :--- | :---: | :---: | :--- |`,
+    ...activeLive.map(
+      (l) =>
+        `| ${l.name} | ${l.avgMs || '-'}ms | ${l.total || '-'} | ${
+          l.consecutiveFailDays > 0 ? `⚠️ 连续失败 ${l.consecutiveFailDays} 天` : '🟢 正常'
+        } |`
+    ),
+    ``,
+  ];
+
+  await fs.writeFile(LEDGER_PATH, JSON.stringify(ledger, null, 2), 'utf8');
+  await fs.writeFile(OUTPUT_JSON_PATH, JSON.stringify(sourceListPayload, null, 2), 'utf8');
+  await fs.writeFile(REPORT_MD_PATH, reportLines.join('\n'), 'utf8');
+
+  console.log(
+    `[4/4] 巡检完成！活跃点播源 ${activeVod.length} 个，活跃直播源 ${activeLive.length} 个，已输出至 sources/lumina-sources.json`
+  );
+}
+
+main().catch((err) => {
+  console.error('源自动巡检失败:', err);
+  process.exit(1);
+});

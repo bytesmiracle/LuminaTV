@@ -12,9 +12,13 @@ export const runtime = 'nodejs';
 export async function GET(req: Request) {
   const passwordRequired = isPasswordConfigured();
   const verified = passwordRequired && sessionFromCookieHeader(req.headers.get('cookie'));
+  const proxyActive = Boolean(
+    process.env.HTTP_PROXY || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.https_proxy
+  );
   return NextResponse.json({
     passwordRequired,
     verified,
+    proxyActive,
     // 构建时由 next.config.ts 从 package.json 注入
     version: process.env.APP_VERSION || 'dev',
     // 未通过认证前不泄露服务端预置源与订阅地址（防 token / 内网拓扑泄露）

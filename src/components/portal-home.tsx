@@ -19,6 +19,7 @@ import { DoubanCard } from './video-card';
 import { Icon, type IconName } from './icon';
 import { useInView } from './use-in-view';
 import { useWatchlistStore } from '@/lib/watchlist';
+import { ProxyHint } from './proxy-hint';
 
 interface PortalHomeProps {
   /** 点击任意影片卡片：触发全源搜索播放 */
@@ -249,6 +250,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
 
       {/* 右侧全宽流式内容区 */}
       <div className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-4 space-y-9">
+        <ProxyHint context="home" />
+
         {/* 1. 优酷风全宽大焦点剧场（带清晰背景与底部海报切换条） */}
         <HeroCarousel
           items={heroItems}

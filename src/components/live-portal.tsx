@@ -26,6 +26,7 @@ import {
 } from '@/lib/live-region';
 import { useLiveProbe, type ProbeResult } from './use-live-probe';
 import type { LiveChannelItem } from './live-channel-list';
+import { ProxyHint } from './proxy-hint';
 
 type LiveTab = LiveRegion | 'sports' | 'fav' | 'recent' | 'all';
 
@@ -501,6 +502,7 @@ export function LivePortal({
       </section>
 
       {/* ==================== 频道卡片墙 ==================== */}
+      {(tab === 'international' || tab === 'sports') && <ProxyHint context="live" />}
       {loading ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3">
           {Array.from({ length: 21 }).map((_, i) => (

@@ -1,0 +1,47 @@
+name: Daily Auto Update Verified Sources
+
+on:
+  schedule:
+    # 每天北京时间 11:30（UTC 03:30）自动巡检并更新可用源，连续 7 天失败自动淘汰
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-sources:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Discover, verify and retire 7-day dead sources
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 以下三项为可选 Secrets：配置任意 OpenAI 兼容大模型 Key 即可自动润色新发现源名称，不配也能 100% 自动运行
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: node scripts/auto-update-sources.mjs
+
+      - name: Append report to workflow summary
+        if: always() && hashFiles('sources/REPORT.md') != ''
+        run: cat sources/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit updated sources
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sources/ledger.json sources/lumina-sources.json sources/REPORT.md
+          if git diff --cached --quiet; then
+            echo "No source changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(sources): daily auto-verified VOD & live sources update"
+          git push
