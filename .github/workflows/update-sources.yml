@@ -2,14 +2,9 @@ name: Daily Auto Update Verified Sources
 
 on:
   schedule:
-    # 每天北京时间 11:30（UTC 03:30）自动巡检并更新可用源，连续 7 天失败自动淘汰
+    # 每天北京时间 11:30（UTC 03:30）自动巡检：可用老源保留、连续 7 天失败淘汰、新发现源自动追加
     - cron: '30 3 * * *'
   workflow_dispatch:
-    inputs:
-      scan_adult_sources:
-        description: '是否同时扫描并收录伦理/成人专站（默认关闭）'
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -29,8 +24,6 @@ jobs:
       - name: Discover, verify and retire 7-day dead sources
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 伦理/成人专站扫描开关（默认 false 关闭；可在手动触发时勾选，或在仓库 Variables 中配置 SCAN_ADULT_SOURCES=true）
-          SCAN_ADULT_SOURCES: ${{ inputs.scan_adult_sources || vars.SCAN_ADULT_SOURCES || 'false' }}
           # 以下三项为可选 Secrets：配置任意 OpenAI 兼容大模型 Key 即可自动润色新发现源名称，不配也能 100% 自动运行
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}

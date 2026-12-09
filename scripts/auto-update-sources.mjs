@@ -3,11 +3,13 @@
  * 光影 · LuminaTV 源自动搜索、多轮验证与 7 天淘汰引擎（纯 Node 20+ 零依赖）
  *
  * 设计目标：
+/**
  * 1) 全自动搜索 GitHub 近期活跃 / 高星仓库中的点播源（MacCMS v10）与直播源（M3U）
  * 2) 多轮严格验证：点播源（列表结构 + 片量 + m3u8 播放链 + 抽检可达性与延迟）；直播源（M3U 频道数 + 抽样测活）
- * 3) 连续 7 天探测失败自动淘汰（账本持久化于 sources/ledger.json），偶发抖动不误杀
- * 4) 可选大模型辅助（配置 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 后自动润色新源中文名与分类；不配 100% 纯程序运行）
- * 5) 输出标准 LibreTV-SourceList v2 格式 sources/lumina-sources.json，所有客户端一键订阅自动同步
+ * 3) 老源可用保留、连续 7 天探测失败自动淘汰（账本持久化于 sources/ledger.json），偶发抖动不误杀，新源自动追加
+ * 4) 同域去重：自动合并同站冗余参数/线路后缀（如 /from/xxx、/at/json、?ac=list、http/https），优先保留最优路线
+ * 5) 可选大模型辅助（配置 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 后自动润色新源中文名与分类；不配 100% 纯程序运行）
+ * 6) 输出加密的 LibreTV-SourceList v2 订阅包 sources/lumina-sources.json，所有客户端一键订阅自动同步
  */
 
 import crypto from 'node:crypto';
@@ -76,15 +78,13 @@ const REPORT_MD_PATH = path.join(SOURCES_DIR, 'REPORT.md');
 
 const RETIRE_AFTER_DAYS = 7;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-/** 是否扫描并收录伦理/成人专站（默认 false 关闭；设为 true/1 时才纳入，并标注 isAdult: true） */
-const SCAN_ADULT_SOURCES = /^(1|true|yes|on)$/i.test((process.env.SCAN_ADULT_SOURCES || '').trim());
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const ADULT_RE =
   /成人|色情|伦理|倫理|福利|写真|寫真|av解说|\bav\b|porn|xxx|18\+|麻豆|精东|精東|萝莉|蘿莉|人妻|熟女|少妇|无码|無碼|有码|有碼|色播|探花|网曝|主播视讯|主播秀色|国产主播|国产专区|国产自拍|国产传媒|反差|母狗|精品网红|教师学生|偷拍|乱伦|丝袜|制服|调教|中出|内射|颜射|口爆|群p|3p|\bsm\b|抖阴|糖心|蜜桃|天美|果冻|91|黑料|吃瓜|强奸|迷奸|换妻|约炮|绿帽|巨乳|白虎|潮吹|女优|女優|里番|肉番|h动漫|ai换脸|门事件|杏吧|福利姬/i;
 
 const ADULT_HOST_RE =
-  /(?:hsckzy|lsbzy|jkunzy|apiyutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|91md|semao|madou|tangxin|laoya|caoliu|senlin|porn|xxx)/i;
+  /(?:hsckzy|lsbzy|jkunzy|apiyutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|91md|semao|madou|tangxin|laoya|caoliu|senlin|aosikazy|porn|xxx)/i;
 
 const VOD_URL_RE = /https?:\/\/[a-zA-Z0-9.-]+\/(?:api\.php\/provide\/vod|inc\/apijson\.php)(?:\/at\/json)?\/?/g;
 const LIVE_URL_RE = /https?:\/\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=-]+\.m3u8?(?:\?[^\s"'<>]*)?/gi;
@@ -128,6 +128,22 @@ const SEED_VOD_SOURCES = [
   { name: '豆瓣资源', url: 'https://caiji.dbzy.tv/api.php/provide/vod' },
   { name: 'U酷资源', url: 'https://api.ukuapi88.com/api.php/provide/vod' },
   { name: '旺旺短剧', url: 'https://wwzy.tv/api.php/provide/vod' },
+  { name: '闪电资源2', url: 'http://sdzyapi.com/api.php/provide/vod' },
+  { name: '光速资源2', url: 'http://api.guangsuapi.com/api.php/provide/vod/from/gsm3u8' },
+  { name: 'U酷资源2', url: 'https://api.ukuapi.com/api.php/provide/vod' },
+  { name: '无尽资源2', url: 'https://api.wujinapi.com/api.php/provide/vod' },
+  { name: '最大资源2', url: 'http://zuidazy.me/api.php/provide/vod' },
+  { name: '丫丫资源', url: 'https://cj.yayazy.net/api.php/provide/vod' },
+  { name: '艾旦影视', url: 'http://lovedan.net/api.php/provide/vod' },
+  { name: '奥斯卡资源', url: 'http://aosikazy.com/api.php/provide/vod' },
+  { name: '金鹰采集', url: 'https://jyzyapi.com/api.php/provide/vod' },
+  { name: '森林资源', url: 'https://slapibf.com/api.php/provide/vod' },
+  { name: '魔都采集', url: 'https://caiji.moduapi.cc/api.php/provide/vod' },
+  { name: '黑木耳资源', url: 'https://www.heimuer.tv/api.php/provide/vod' },
+  { name: '四九资源', url: 'https://49zyw.com/api.php/provide/vod' },
+  { name: '飞速资源', url: 'https://www.feisuzyapi.com/api.php/provide/vod' },
+  { name: '快看资源', url: 'https://www.kuaikan-api.com/api.php/provide/vod' },
+  { name: '海外看资源', url: 'https://haiwaikan.com/api.php/provide/vod' },
 ];
 
 // 种子直播源（免费公开 FTA 与社区开源直播源）
@@ -155,6 +171,73 @@ function normalizeUrl(raw) {
     return `${u.origin}${u.pathname.replace(/\/+$/, '')}${u.search}`;
   } catch {
     return null;
+  }
+}
+
+/** 清理采集站 URL 冗余后缀（/from/xxx、/at/xxx、?ac=...），保留干净主入口 */
+function cleanVodUrl(raw) {
+  const norm = normalizeUrl(raw);
+  if (!norm) return null;
+  try {
+    const u = new URL(norm);
+    const cleanPath = u.pathname
+      .replace(/\/from\/[^/]+/gi, '')
+      .replace(/\/at\/[^/]+/gi, '')
+      .replace(/\/+$/, '');
+    return `${u.origin}${cleanPath}`;
+  } catch {
+    return norm;
+  }
+}
+
+/** 点播源去重主键：忽略 http/https、www. 与 /from/xxx、/at/xxx、query 参数 */
+function canonicalVodKey(raw) {
+  const cleaned = cleanVodUrl(raw);
+  if (!cleaned) return null;
+  try {
+    const u = new URL(cleaned);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const port = u.port ? `:${u.port}` : '';
+    return `${host}${port}${u.pathname.toLowerCase()}`;
+  } catch {
+    return cleaned.toLowerCase();
+  }
+}
+
+/** 直播源去重主键：忽略 http/https 协议差异 */
+function canonicalLiveKey(raw) {
+  const norm = normalizeUrl(raw);
+  if (!norm) return null;
+  try {
+    const u = new URL(norm);
+    return `${u.hostname.toLowerCase()}${u.port ? `:${u.port}` : ''}${u.pathname}${u.search}`;
+  } catch {
+    return norm.toLowerCase();
+  }
+}
+
+function isBetterSourceName(candidate, existing) {
+  const cleanC = (candidate || '').trim();
+  const cleanE = (existing || '').trim();
+  if (!cleanC) return false;
+  if (!cleanE) return true;
+  const cGeneric = /^(发现·|发现直播·|社区直播)/.test(cleanC);
+  const eGeneric = /^(发现·|发现直播·|社区直播)/.test(cleanE);
+  if (eGeneric && !cGeneric) return true;
+  if (!eGeneric && cGeneric) return false;
+  return false;
+}
+
+function urlPreferenceScore(raw) {
+  try {
+    const u = new URL(raw);
+    let score = u.protocol === 'https:' ? 10 : 0;
+    if (!/\/(from|at)\//i.test(u.pathname)) score += 5;
+    if (!u.search) score += 3;
+    if (!/^www\./i.test(u.hostname)) score += 1;
+    return score;
+  } catch {
+    return 0;
   }
 }
 
@@ -252,27 +335,38 @@ async function discoverFromGitHub() {
       // 优先尝试结构化提取 {"name":"...", "api/url":"https://.../api.php/provide/vod"} 的真实中文源名
       const namedRe = /"name"\s*:\s*"([^"]{2,20})"[^}]{0,160}?"(?:api|url)"\s*:\s*"(https?:\/\/[^"]+(?:api\.php\/provide\/vod|inc\/apijson\.php)[^"]*)"/gi;
       for (const m of text.matchAll(namedRe)) {
-        const norm = normalizeUrl(m[2]);
-        if (norm && !vodFound.has(norm)) {
-          vodFound.set(norm, { name: m[1].trim(), url: norm });
+        const cleaned = cleanVodUrl(m[2]);
+        const key = cleaned ? canonicalVodKey(cleaned) : null;
+        if (cleaned && key) {
+          const prev = vodFound.get(key);
+          if (!prev) {
+            vodFound.set(key, { name: m[1].trim(), url: cleaned });
+          } else if (isBetterSourceName(m[1], prev.name) || urlPreferenceScore(cleaned) > urlPreferenceScore(prev.url)) {
+            vodFound.set(key, {
+              name: isBetterSourceName(m[1], prev.name) ? m[1].trim() : prev.name,
+              url: urlPreferenceScore(cleaned) > urlPreferenceScore(prev.url) ? cleaned : prev.url,
+            });
+          }
         }
       }
 
       // 兜底正则提取所有点播 API 与直播 M3U 链接
       for (const match of text.matchAll(VOD_URL_RE)) {
-        const norm = normalizeUrl(match[0]);
-        if (norm && !vodFound.has(norm)) {
-          const host = new URL(norm).hostname.replace(/^(www|api|cj|caiji|m3u8)\./i, '');
-          vodFound.set(norm, { name: `发现·${host.split('.')[0]}`, url: norm });
+        const cleaned = cleanVodUrl(match[0]);
+        const key = cleaned ? canonicalVodKey(cleaned) : null;
+        if (cleaned && key && !vodFound.has(key)) {
+          const host = new URL(cleaned).hostname.replace(/^(www|api|cj|caiji|m3u8)\./i, '');
+          vodFound.set(key, { name: `发现·${host.split('.')[0]}`, url: cleaned });
         }
       }
       for (const match of text.matchAll(LIVE_URL_RE)) {
         const raw = match[0];
         if (!raw.toLowerCase().endsWith('.m3u')) continue;
         const norm = normalizeUrl(raw);
-        if (norm && !liveFound.has(norm)) {
+        const key = norm ? canonicalLiveKey(norm) : null;
+        if (norm && key && !liveFound.has(key)) {
           const host = new URL(norm).hostname;
-          liveFound.set(norm, { name: `发现直播·${host}`, url: norm });
+          liveFound.set(key, { name: `发现直播·${host}`, url: norm });
         }
       }
     }
@@ -300,8 +394,9 @@ async function verifyVodSource(source) {
     return { ok: false, reason: `片量过少 (${total})` };
   }
 
-  // 检测是否为纯成人源：域名/名称命中成人特征，或不含非成人的主流电影/剧集分类且存在成人分类，或成人分类占比 >= 35%
-  // （综合影视站常含一个「伦理片」子分类，客户端已有成人内容过滤，不应把整个综合站误杀为成人源）
+  // 区分「全站纯成人源」与「含单个伦理/福利分类的综合大站」：
+  // 综合站（含主流电影/剧集且成人分类占比 < 35%）保持 isAdult: false，让常规电影正常参与搜索，
+  // 其偶发伦理条目由搜索端按「不看 / 全看 / 仅成人」实时归类；纯成人站则打 isAdult: true 单独管控。
   const classList = (listData.class || []).map((c) => String(c.type_name || '').trim()).filter(Boolean);
   const classNames = classList.join(' ');
   const hasMainstreamClass = classList.some(
@@ -315,26 +410,45 @@ async function verifyVodSource(source) {
     (!hasMainstreamClass && adultClassCount > 0) ||
     adultRatio >= 0.35;
 
-  // 第 2 轮：ac=videolist&pg=1 验存在真实 .m3u8 播放链
+  // 第 2 轮：ac=videolist&pg=1 验存在真实 .m3u8 播放链（收集最多 3 条候选样本）
   const detailData = await fetchJsonSafe(`${source.url}${sep}ac=videolist&pg=1`, 8000);
   const vods = Array.isArray(detailData?.list) ? detailData.list : [];
-  let sampleM3u8 = null;
+  const sampleM3u8s = [];
   const sampleTitles = [];
   for (const v of vods) {
     if (v.vod_name && sampleTitles.length < 3) sampleTitles.push(String(v.vod_name));
-    if (!sampleM3u8 && typeof v.vod_play_url === 'string') {
+    if (sampleM3u8s.length < 3 && typeof v.vod_play_url === 'string') {
       const m = v.vod_play_url.match(/https?:\/\/[^$#\s]+\.m3u8(?:\?[^$#\s]*)?/i);
-      if (m) sampleM3u8 = m[0];
+      if (m && !sampleM3u8s.includes(m[0])) sampleM3u8s.push(m[0]);
     }
   }
-  if (!sampleM3u8) {
+  if (sampleM3u8s.length === 0) {
     return { ok: false, reason: '未检测到可播 .m3u8 地址' };
   }
 
-  // 第 3 轮：抽检 1 条 m3u8 清单可达性
-  const m3u8Text = await fetchTextSafe(sampleM3u8, 6000);
-  const playable = Boolean(m3u8Text && m3u8Text.includes('#EXTM3U'));
-  if (!playable) {
+  // 第 3 轮：携带源站 Referer 依次抽检最多 3 条 m3u8；
+  // 若源站片库 >= 5000 且前两轮结构完全健康，但 CDN 对机房 IP 返回 403 防盗链，仍予以收录（客户端直连可播）
+  const originRef = `${new URL(source.url).origin}/`;
+  let playable = false;
+  let cdn403 = false;
+  for (const m3u8Url of sampleM3u8s) {
+    try {
+      const r = await fetch(m3u8Url, {
+        headers: { 'User-Agent': UA, Referer: originRef },
+        signal: AbortSignal.timeout(5500),
+      });
+      if (r.ok) {
+        const txt = await r.text();
+        if (txt.includes('#EXTM3U')) {
+          playable = true;
+          break;
+        }
+      } else if (r.status === 403) {
+        cdn403 = true;
+      }
+    } catch { /* 继续试下一条 */ }
+  }
+  if (!playable && !(cdn403 && total >= 5000)) {
     return { ok: false, reason: '样本 m3u8 不可达或非有效清单' };
   }
 
@@ -463,8 +577,9 @@ async function loadLedger() {
 /** 更新 7 天健康账本：成功则清零连续失败天数；连续失败 >= 7 天自动淘汰 */
 function updateLedgerEntry(prev, name, url, check, now) {
   if (check.ok) {
+    const chosenName = isBetterSourceName(name, prev?.name) ? name : (prev?.name || name);
     return {
-      name: prev?.name && !prev.name.startsWith('发现·') ? prev.name : name,
+      name: chosenName,
       url,
       isAdult: Boolean(check.isAdult),
       hasCommentary: Boolean(check.hasCommentary),
@@ -521,25 +636,111 @@ async function main() {
   const discovered = await discoverFromGitHub();
   console.log(`      GitHub 发现候选：点播 ${discovered.vod.length} 个，直播 ${discovered.live.length} 个`);
 
-  // 合并 已有未淘汰账本 + 种子源 + 新发现源（跳过已淘汰黑名单）
+  // 1) 按主域收敛老账本：若同一站点曾存过多个冗余后缀（如 /from/xxx、?ac=list），合并为最干净的一条并继承健康状态
+  const dedupedLedgerVod = {};
+  for (const entry of Object.values(ledger.vod || {})) {
+    const cleanUrl = cleanVodUrl(entry.url);
+    const key = cleanUrl ? canonicalVodKey(cleanUrl) : null;
+    if (!cleanUrl || !key) continue;
+    const prev = dedupedLedgerVod[key];
+    if (!prev) {
+      dedupedLedgerVod[key] = { ...entry, url: cleanUrl };
+      continue;
+    }
+    const betterName = isBetterSourceName(entry.name, prev.name) ? entry.name : prev.name;
+    const betterUrl = urlPreferenceScore(cleanUrl) > urlPreferenceScore(prev.url);
+    const preferEntry =
+      Boolean(prev.retired) && !entry.retired ? true : betterUrl;
+    dedupedLedgerVod[key] = {
+      ...(preferEntry ? entry : prev),
+      url: betterUrl ? cleanUrl : prev.url,
+      name: betterName,
+      isAdult: Boolean(prev.isAdult || entry.isAdult),
+      hasCommentary: Boolean(prev.hasCommentary || entry.hasCommentary),
+      lastOkAt: Math.max(prev.lastOkAt || 0, entry.lastOkAt || 0) || null,
+      retired: Boolean(prev.retired && entry.retired),
+    };
+  }
+  ledger.vod = Object.fromEntries(Object.values(dedupedLedgerVod).map((e) => [e.url, e]));
+
+  const dedupedLedgerLive = {};
+  for (const entry of Object.values(ledger.live || {})) {
+    const norm = normalizeUrl(entry.url);
+    const key = norm ? canonicalLiveKey(norm) : null;
+    if (!norm || !key) continue;
+    const prev = dedupedLedgerLive[key];
+    if (!prev || urlPreferenceScore(norm) > urlPreferenceScore(prev.url)) {
+      dedupedLedgerLive[key] = {
+        ...entry,
+        url: norm,
+        name: prev && isBetterSourceName(prev.name, entry.name) ? prev.name : entry.name,
+      };
+    }
+  }
+  ledger.live = Object.fromEntries(Object.values(dedupedLedgerLive).map((e) => [e.url, e]));
+
+  // 2) 老源（账本活跃）+ 种子源全量优先验证（不设上限截断）；GitHub 新发现源按配额追加
   const vodMap = new Map();
-  for (const s of [...SEED_VOD_SOURCES, ...Object.values(ledger.vod || {}), ...discovered.vod]) {
-    const url = normalizeUrl(s.url);
-    if (!url) continue;
-    if (ledger.vod?.[url]?.retired) continue;
-    if (!vodMap.has(url)) vodMap.set(url, { name: s.name, url });
+  const retiredVodKeys = new Set(
+    Object.values(ledger.vod).filter((v) => v.retired).map((v) => canonicalVodKey(v.url)).filter(Boolean)
+  );
+  for (const s of [...Object.values(ledger.vod || {}), ...SEED_VOD_SOURCES]) {
+    const url = cleanVodUrl(s.url);
+    const key = url ? canonicalVodKey(url) : null;
+    if (!url || !key || retiredVodKeys.has(key)) continue;
+    const existing = vodMap.get(key);
+    if (!existing) {
+      vodMap.set(key, { name: s.name, url });
+    } else if (isBetterSourceName(s.name, existing.name)) {
+      vodMap.set(key, { ...existing, name: s.name });
+    }
+  }
+  let addedNewVod = 0;
+  for (const s of discovered.vod) {
+    if (addedNewVod >= 120) break;
+    const url = cleanVodUrl(s.url);
+    const key = url ? canonicalVodKey(url) : null;
+    if (!url || !key || retiredVodKeys.has(key)) continue;
+    if (!vodMap.has(key)) {
+      vodMap.set(key, { name: s.name, url });
+      addedNewVod++;
+    } else {
+      const existing = vodMap.get(key);
+      if (isBetterSourceName(s.name, existing.name)) {
+        vodMap.set(key, { ...existing, name: s.name });
+      }
+    }
   }
 
   const liveMap = new Map();
-  for (const s of [...SEED_LIVE_SOURCES, ...Object.values(ledger.live || {}), ...discovered.live]) {
+  const retiredLiveKeys = new Set(
+    Object.values(ledger.live).filter((l) => l.retired).map((l) => canonicalLiveKey(l.url)).filter(Boolean)
+  );
+  for (const s of [...Object.values(ledger.live || {}), ...SEED_LIVE_SOURCES]) {
     const url = normalizeUrl(s.url);
-    if (!url) continue;
-    if (ledger.live?.[url]?.retired) continue;
-    if (!liveMap.has(url)) liveMap.set(url, { name: s.name, url });
+    const key = url ? canonicalLiveKey(url) : null;
+    if (!url || !key || retiredLiveKeys.has(key)) continue;
+    const existing = liveMap.get(key);
+    if (!existing) {
+      liveMap.set(key, { name: s.name, url });
+    } else if (isBetterSourceName(s.name, existing.name)) {
+      liveMap.set(key, { ...existing, name: s.name });
+    }
+  }
+  let addedNewLive = 0;
+  for (const s of discovered.live) {
+    if (addedNewLive >= 50) break;
+    const url = normalizeUrl(s.url);
+    const key = url ? canonicalLiveKey(url) : null;
+    if (!url || !key || retiredLiveKeys.has(key)) continue;
+    if (!liveMap.has(key)) {
+      liveMap.set(key, { name: s.name, url });
+      addedNewLive++;
+    }
   }
 
-  const vodCandidates = [...vodMap.values()].slice(0, 220);
-  const liveCandidates = [...liveMap.values()].slice(0, 80);
+  const vodCandidates = [...vodMap.values()];
+  const liveCandidates = [...liveMap.values()];
 
   console.log(`[2/4] 多轮验证点播源 (${vodCandidates.length} 个)...`);
   const vodResults = await runPool(vodCandidates, 10, async (s) => ({
@@ -583,9 +784,9 @@ async function main() {
 
   ledger.updatedAt = new Date(now).toISOString();
 
-  // 生成对外订阅列表（排除已淘汰源；默认不收录纯伦理/成人专站，仅当 SCAN_ADULT_SOURCES=true 时才包含并保留 isAdult 标记）
+  // 生成对外订阅列表（排除已淘汰源；保留所有可用常规源及带 isAdult: true 标记的成人/含伦理分类源）
   const activeVod = Object.values(ledger.vod)
-    .filter((v) => !v.retired && (SCAN_ADULT_SOURCES || !v.isAdult) && v.lastOkAt)
+    .filter((v) => !v.retired && v.lastOkAt)
     .sort((a, b) => (a.avgMs || 99999) - (b.avgMs || 99999));
 
   const activeLive = Object.values(ledger.live)
@@ -616,7 +817,7 @@ async function main() {
     `# 光影 · LuminaTV 每日源巡检报告`,
     ``,
     `- 更新时间：\`${ledger.updatedAt}\``,
-    `- 伦理/成人专站扫描：**${SCAN_ADULT_SOURCES ? '已开启' : '已关闭（默认）'}**`,
+    `- 伦理/成人向源标记：**全部保留（自动标注 \`isAdult: true\` 交由客户端偏好控制）**`,
     `- 活跃点播源：**${activeVod.length}** 个（已淘汰连续 ${RETIRE_AFTER_DAYS} 天失败源：${retiredVod.length} 个）`,
     `- 活跃公开直播源：**${activeLive.length}** 个（已淘汰连续 ${RETIRE_AFTER_DAYS} 天失败源：${retiredLive.length} 个）`,
     `- 订阅地址：直接将本仓库 \`sources/lumina-sources.json\` 的 Raw 链接填入「设置 → 订阅」即可每日自动同步。`,
