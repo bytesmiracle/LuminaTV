@@ -1,6 +1,8 @@
 'use client';
 
 import { create } from 'zustand';
+import { api } from './client-api';
+import { resolveSource, useAppStore } from './store';
 
 export type MiniPlayerMode = 'vod' | 'live';
 
@@ -15,10 +17,20 @@ export interface MiniPlayerSession {
   title: string;
   /** 当前集标签或频道分类 */
   episodeLabel?: string;
+  /** 可选自定义徽标文案（如 MV） */
+  badgeLabel?: string;
+  /** MV 专属还原标识 */
+  mvId?: string;
+  mvBr?: string;
+  /** 短剧专属还原标识 */
+  shortsId?: string;
+  shortsEp?: number;
   /** 离开播放页时的精确播放位置（秒，直播为 0） */
   currentTime: number;
   /** 是否强制走服务端代理播放 */
   proxyPlayback?: boolean;
+  /** 在已有悬浮小窗内主动切换新源/新片时立即播放，无需再点一次继续 */
+  autoPlayOnSwitch?: boolean;
 }
 
 interface MiniPlayerState {
@@ -54,3 +66,46 @@ export const useMiniPlayerStore = create<MiniPlayerState>((set) => ({
     })),
   bringToFront: (mode) => set({ activeMode: mode }),
 }));
+
+/**
+ * 若「点播」悬浮小窗正在播放（不含 MV 窗），直接拉取目标源详情并在小窗内切换播放，不跳转 /watch。
+ * 返回 true 表示已接管切换；false 表示当前无点播悬浮小窗（应正常走页面跳转）。
+ */
+export async function trySwitchVodMiniPlayer(opts: {
+  sourceKey: string;
+  vodId: string;
+  title: string;
+  watchHref: string;
+  index?: number;
+  position?: number;
+  sourceUrl?: string;
+}): Promise<boolean> {
+  const curVod = useMiniPlayerStore.getState().vod;
+  if (!curVod || curVod.mvId || curVod.shortsId) return false;
+
+  const appState = useAppStore.getState();
+  const source = resolveSource(appState, opts.sourceKey, { url: opts.sourceUrl });
+  if (!source) return false;
+
+  try {
+    const detail = await api.detail(opts.vodId, source);
+    const episodes = detail.episodes || [];
+    const idx = Math.max(0, Math.min(opts.index ?? 0, Math.max(0, episodes.length - 1)));
+    const url = episodes[idx];
+    if (!url) return false;
+
+    useMiniPlayerStore.getState().openMiniPlayer({
+      mode: 'vod',
+      watchHref: opts.watchHref,
+      url,
+      title: opts.title,
+      episodeLabel: episodes.length > 1 ? `第${idx + 1}集` : undefined,
+      currentTime: Math.max(0, opts.position || 0),
+      proxyPlayback: appState.proxyPlayback,
+      autoPlayOnSwitch: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}

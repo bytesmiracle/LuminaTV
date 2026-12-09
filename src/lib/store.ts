@@ -59,6 +59,11 @@ export interface AppSettings {
   /** 用户是否在设置中主动选择过封面图加载方式；为 false 时部署者的 DEFAULT_IMAGE_MODE 默认值可生效 */
   imageProxyModeTouched: boolean;
   customImageProxy: string;
+  /** 封面比例模式：'poster' 竖版海报裁切 | 'original' 按原图比例自适应不裁切（#942） */
+  coverAspect: 'poster' | 'original';
+  /** 点播弹幕开关与透明度（#991） */
+  danmakuEnabled: boolean;
+  danmakuOpacity: number;
 }
 
 /** 一次订阅同步导入的数量（点播 / 直播），用于列表内展示同步结果 */
@@ -124,6 +129,8 @@ export interface LiveSubscription {
    * 只要列表非空该源就保留。名称/EPG 以首次导入为准，缺失时由后续同步补齐，
    * 避免多个订阅互相覆盖。
    */
+  /** 来自加密订阅源的受保护条目：禁止明文导出 */
+  isProtected?: boolean;
   fromSubscriptions: string[];
 }
 
@@ -318,21 +325,8 @@ interface AppState extends AppSettings {
   updateSettings: (patch: Partial<Omit<AppSettings, 'customAPIs' | 'selectedKeys'>>) => void;
 }
 
-const ADULT_SOURCE_NAME_RE =
-  /^成人|成人|色情|伦理|倫理|福利|麻豆|探花|黑料|杏吧|色播|番号|黄仓|老色逼|大奶|奶香|玉兔|森林|辣椒|鲨鱼|乐播|草榴|老鸭|抖阴|糖心|91md|hsck|lsbzy|jkun|yutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|semao|porn|xxx/i;
-
-const ADULT_SOURCE_HOST_RE =
-  /(?:hsckzy|lsbzy|jkunzy|apiyutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|91md|semao|madou|tangxin|laoya|caoliu|senlin|porn|xxx)/i;
-
-/** 识别是否为成人源：isAdult 标记、名称或已知成人站域名特征 */
-export function isAdultSourceConfig(src: { isAdult?: boolean; name?: string; url?: string }): boolean {
-  if (src.isAdult) return true;
-  const name = (src.name || '').trim();
-  if (name && ADULT_SOURCE_NAME_RE.test(name)) return true;
-  const url = (src.url || '').trim();
-  if (url && ADULT_SOURCE_HOST_RE.test(url)) return true;
-  return false;
-}
+import { isAdultSourceConfig } from './adult-filter';
+export { isAdultSourceConfig };
 
 /** 全部可用直播源（预置 + 用户订阅）合并视图 */
 export function allLiveSources(state: Pick<AppState, 'liveEnvSources' | 'liveSubscriptions'>): LiveSourceConfig[] {
@@ -396,6 +390,9 @@ export const useAppStore = create<AppState>()(
       imageProxyMode: 'direct',
       imageProxyModeTouched: false,
       customImageProxy: '',
+      coverAspect: 'poster',
+      danmakuEnabled: true,
+      danmakuOpacity: 0.85,
 
       addCustomApi: (api) => {
         const list = get().customAPIs;
@@ -594,11 +591,15 @@ export const useAppStore = create<AppState>()(
         for (const s of list) {
           const current = byUrl.get(s.url);
           if (!current) {
-            nextByUrl.set(s.url, { url: s.url, name: s.name, epg: s.epg, fromSubscriptions: [subUrl] });
+            nextByUrl.set(s.url, { url: s.url, name: s.name, epg: s.epg, isProtected: s.isProtected, fromSubscriptions: [subUrl] });
           } else if (current.fromSubscriptions.length === 0 || current.fromSubscriptions.includes(subUrl)) {
-            nextByUrl.set(s.url, current);
+            nextByUrl.set(s.url, s.isProtected ? { ...current, isProtected: true } : current);
           } else {
-            nextByUrl.set(s.url, { ...current, fromSubscriptions: [...current.fromSubscriptions, subUrl] });
+            nextByUrl.set(s.url, {
+              ...current,
+              isProtected: current.isProtected || s.isProtected,
+              fromSubscriptions: [...current.fromSubscriptions, subUrl],
+            });
           }
         }
         // 不在本次列表中的条目：摘除本订阅的归属引用（远端已删即不再持有）——
@@ -1003,6 +1004,9 @@ export const useAppStore = create<AppState>()(
         imageProxyMode: s.imageProxyMode,
         imageProxyModeTouched: s.imageProxyModeTouched,
         customImageProxy: s.customImageProxy,
+        coverAspect: s.coverAspect,
+        danmakuEnabled: s.danmakuEnabled,
+        danmakuOpacity: s.danmakuOpacity,
       }),
       // 同步 storage 会在模块加载时立即 rehydrate（早于 React hydration），
       // 一旦首屏渲染依赖持久化状态就会与 SSR 输出不一致。

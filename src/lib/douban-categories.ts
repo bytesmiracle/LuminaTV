@@ -16,6 +16,12 @@ export interface DoubanCategory {
   type: DoubanCategoryType;
   /** 豆瓣搜索标签，与后端 slice(0, 20) 保持一致 */
   tag: string;
+  /** 可选：多维组合筛选条件（#993 存为首页栏目） */
+  genres?: string[];
+  countries?: string;
+  yearRange?: string;
+  sort?: 'U' | 'T' | 'S' | 'R';
+  scoreRange?: string;
 }
 
 /** 栏目过多会把设置页和首页都撑爆，与后端 tag 上限一起做硬约束 */
@@ -49,7 +55,16 @@ export function normalizeDoubanCategories(input: unknown): DoubanCategory[] {
     let suffix = 2;
     while (seen.has(id)) id = `${base}#${suffix++}`;
     seen.add(id);
-    out.push({ id, name, type, tag });
+    const cat: DoubanCategory = { id, name, type, tag };
+    if (Array.isArray(item.genres)) {
+      const genres = item.genres.filter((g): g is string => typeof g === 'string' && g.trim().length > 0).slice(0, 6);
+      if (genres.length > 0) cat.genres = genres;
+    }
+    if (typeof item.countries === 'string' && item.countries.trim()) cat.countries = item.countries.trim();
+    if (typeof item.yearRange === 'string' && item.yearRange.trim()) cat.yearRange = item.yearRange.trim();
+    if (item.sort === 'U' || item.sort === 'T' || item.sort === 'S' || item.sort === 'R') cat.sort = item.sort;
+    if (typeof item.scoreRange === 'string' && item.scoreRange.trim()) cat.scoreRange = item.scoreRange.trim();
+    out.push(cat);
   }
   return out;
 }

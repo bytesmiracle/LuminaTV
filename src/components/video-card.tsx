@@ -148,6 +148,7 @@ export function AggregatedCard({
 }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const originalCover = useAppStore((s) => s.coverAspect === 'original');
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const [imgFailed, setImgFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -234,13 +235,13 @@ export function AggregatedCard({
         }}
       >
         {showImg ? (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip">
+          <div className={cn('relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3]', originalCover ? 'bg-black/45' : 'bg-chip')}>
             <SmartImage
               url={group.pic}
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={group.name}
-              className="absolute inset-0 h-full w-full object-cover"
+              className={originalCover ? 'absolute inset-0 h-full w-full object-contain' : 'absolute inset-0 h-full w-full object-cover'}
               onExhausted={() => setImgFailed(true)}
             />
             <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
@@ -464,6 +465,7 @@ export function AggregatedCard({
 export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: () => void }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const originalCover = useAppStore((s) => s.coverAspect === 'original');
   const [imgFailed, setImgFailed] = useState(false);
   const showImg = !!item.pic && !imgFailed;
 
@@ -483,13 +485,13 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
     >
       <div className="flex h-full">
         {showImg ? (
-          <div className="relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3] bg-chip">
+          <div className={cn('relative flex-shrink-0 w-[105px] sm:w-[120px] aspect-[2/3]', originalCover ? 'bg-black/45' : 'bg-chip')}>
             <SmartImage
               url={item.pic}
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={item.name}
-              className="h-full w-full object-cover"
+              className={originalCover ? 'h-full w-full object-contain' : 'h-full w-full object-cover'}
               onExhausted={() => setImgFailed(true)}
             />
             <div className="absolute inset-0 bg-gradient-to-r from-black/30 to-transparent" />
@@ -526,6 +528,7 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
 export function DoubanCard({ item, onClick }: { item: { title: string; cover: string; rating?: string }; onClick: () => void }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const originalCover = useAppStore((s) => s.coverAspect === 'original');
   const isSaved = useWatchlistStore((s) => s.items.some((i) => i.title === item.title));
   const toggleWatchlist = useWatchlistStore((s) => s.toggle);
   const [imgFailed, setImgFailed] = useState(false);
@@ -545,14 +548,14 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
         }
       }}
     >
-      <div className="relative aspect-[2/3] bg-chip">
+      <div className={cn('relative aspect-[2/3]', originalCover ? 'bg-black/45' : 'bg-chip')}>
         {item.cover && !imgFailed ? (
           <SmartImage
             url={item.cover}
             mode={imageProxyMode}
             customProxy={customImageProxy}
             alt={item.title}
-            className="w-full h-full object-cover"
+            className={originalCover ? 'w-full h-full object-contain' : 'w-full h-full object-cover'}
             onExhausted={() => setImgFailed(true)}
           />
         ) : (

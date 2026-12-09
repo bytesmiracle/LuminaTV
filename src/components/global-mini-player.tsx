@@ -12,6 +12,8 @@ const MAX_WIDTH = 760;
 const DEFAULT_WIDTH = 370;
 
 export const LIVE_RESTORE_EVENT = 'luminatv:live-restore-theater';
+export const MV_RESTORE_EVENT = 'luminatv:mv-restore-theater';
+export const SHORTS_RESTORE_EVENT = 'luminatv:shorts-restore-theater';
 
 function widthStorageKey(mode: 'vod' | 'live') {
   return `lumina-mini-player-width-${mode}`;
@@ -64,12 +66,42 @@ function MiniPlayerCard({
     } catch { /* 忽略 */ }
   }, [session.mode]);
 
+  // 横竖屏切换或窗口尺寸变化时自动把小窗钳位回可视区域内，避免旋转后跑出屏幕外
+  useEffect(() => {
+    const clampToViewport = () => {
+      const rect = cardRef.current?.getBoundingClientRect();
+      const cardW = rect?.width || Math.min(width, Math.max(220, window.innerWidth - 16));
+      const cardH = rect?.height || Math.round((cardW * 9) / 16) + 42;
+      setPos((prev) => {
+        if (!prev) return prev;
+        const maxX = Math.max(8, window.innerWidth - cardW - 8);
+        const maxY = Math.max(8, window.innerHeight - cardH - 8);
+        const nx = Math.min(maxX, Math.max(8, prev.x));
+        const ny = Math.min(maxY, Math.max(8, prev.y));
+        return nx === prev.x && ny === prev.y ? prev : { x: nx, y: ny };
+      });
+    };
+    let orientTimer: ReturnType<typeof setTimeout> | null = null;
+    const onViewportChange = () => {
+      clampToViewport();
+      if (orientTimer) clearTimeout(orientTimer);
+      orientTimer = setTimeout(clampToViewport, 140);
+    };
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    return () => {
+      if (orientTimer) clearTimeout(orientTimer);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+    };
+  }, [width]);
+
   // 挂载 HLS / 原生视频（各自独立生命周期）
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
-    const shouldAutoPlay = session.mode === 'live' ? true : miniPlayerAutoPlay;
+    const shouldAutoPlay = session.mode === 'live' || session.autoPlayOnSwitch ? true : miniPlayerAutoPlay;
     setPaused(!shouldAutoPlay);
 
     const rawUrl = session.url;
@@ -156,7 +188,7 @@ function MiniPlayerCard({
       hlsRef.current?.destroy();
       hlsRef.current = null;
 
-      if (/\.(mp4|webm|m4v|mov)(\?|$)/i.test(srcUrl) || isAppleNativeHls) {
+      if (/\.(mp4|webm|m4v|mov)(\?|$)/i.test(srcUrl) || srcUrl.startsWith('/api/music/mv') || isAppleNativeHls) {
         mountNative(srcUrl, allowProxyFallback);
         return;
       }
@@ -256,6 +288,9 @@ function MiniPlayerCard({
       if (!rect) return;
       onFocus();
       e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch { /* 忽略 */ }
       dragRef.current = {
         offsetX: e.clientX - rect.left,
         offsetY: e.clientY - rect.top,
@@ -273,6 +308,9 @@ function MiniPlayerCard({
       onFocus();
       e.preventDefault();
       e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch { /* 忽略 */ }
       if (!pos) {
         setPos({ x: rect.left, y: rect.top });
       }
@@ -298,6 +336,28 @@ function MiniPlayerCard({
       return;
     }
     const cur = Math.floor(videoRef.current?.currentTime || session.currentTime || 0);
+    if (session.mvId) {
+      const mvId = session.mvId;
+      const br = session.mvBr || '1080';
+      onClose();
+      if (pathname === '/music') {
+        window.dispatchEvent(new CustomEvent(MV_RESTORE_EVENT, { detail: { mvId, br, currentTime: cur } }));
+      } else {
+        router.push(`/music?mv=${encodeURIComponent(mvId)}&br=${encodeURIComponent(br)}&t=${cur}`);
+      }
+      return;
+    }
+    if (session.shortsId) {
+      const shortsId = session.shortsId;
+      const ep = session.shortsEp ?? 0;
+      onClose();
+      if (pathname === '/shorts') {
+        window.dispatchEvent(new CustomEvent(SHORTS_RESTORE_EVENT, { detail: { shortsId, ep, currentTime: cur } }));
+      } else {
+        router.push(`/shorts?short=${encodeURIComponent(shortsId)}&ep=${ep}&t=${cur}`);
+      }
+      return;
+    }
     let target = session.watchHref;
     try {
       const u = new URL(target, window.location.origin);
@@ -322,7 +382,7 @@ function MiniPlayerCard({
       style={{
         ...(pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : defaultPosStyle),
         width: `${width}px`,
-        maxWidth: 'calc(100vw - 16px)',
+        maxWidth: 'min(calc(100vw - 16px), max(240px, calc((100vh - 64px) * 1.45)))',
       }}
       className={`fixed rounded-2xl border-2 bg-surface overflow-hidden transition-shadow ${
         isFront
@@ -330,11 +390,11 @@ function MiniPlayerCard({
           : 'z-[60] border-line/80 shadow-[0_14px_38px_-12px_rgba(0,0,0,0.65)]'
       }`}
     >
-      {/* 可拖拽顶部栏 */}
+      {/* 可拖拽顶部栏（touch-none 防止安卓 WebView 拦截成页面滚动导致拖不动） */}
       <div
         onPointerDown={startDrag}
         title="按住拖动悬浮小窗位置（拖拉边角可缩放大小）"
-        className="flex items-center justify-between gap-2 px-3 py-2 border-b border-line bg-surface-raised cursor-grab active:cursor-grabbing select-none"
+        className="flex items-center justify-between gap-2 px-3 py-2 border-b border-line bg-surface-raised cursor-grab active:cursor-grabbing select-none touch-none"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <span
@@ -343,7 +403,7 @@ function MiniPlayerCard({
             }`}
           />
           <span className="text-[10px] px-1 py-0.5 rounded bg-chip text-faint shrink-0">
-            {isLive ? '直播' : '点播'}
+            {session.badgeLabel || (isLive ? '直播' : '点播')}
           </span>
           <span className="text-xs font-semibold text-content truncate">{session.title}</span>
           {session.episodeLabel && (
@@ -398,22 +458,22 @@ function MiniPlayerCard({
       {/* 左右边缘 & 左下/右下角缩放手柄 */}
       <div
         onPointerDown={startResize('w')}
-        className="absolute top-10 bottom-3 left-0 w-1.5 cursor-ew-resize"
+        className="absolute top-10 bottom-3 left-0 w-2.5 cursor-ew-resize touch-none"
         title="拖拽调整宽度"
       />
       <div
         onPointerDown={startResize('e')}
-        className="absolute top-10 bottom-3 right-0 w-1.5 cursor-ew-resize"
+        className="absolute top-10 bottom-3 right-0 w-2.5 cursor-ew-resize touch-none"
         title="拖拽调整宽度"
       />
       <div
         onPointerDown={startResize('sw')}
-        className="absolute bottom-0 left-0 w-4 h-4 cursor-nesw-resize"
+        className="absolute bottom-0 left-0 w-5 h-5 cursor-nesw-resize touch-none"
         title="拖拽缩放小窗"
       />
       <div
         onPointerDown={startResize('se')}
-        className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize flex items-end justify-end p-0.5 text-white/50 hover:text-accent"
+        className="absolute bottom-0 right-0 w-5 h-5 cursor-nwse-resize touch-none flex items-end justify-end p-0.5 text-white/50 hover:text-accent"
         title="拖拽缩放小窗"
       >
         <svg className="w-2.5 h-2.5" viewBox="0 0 10 10" fill="currentColor" aria-hidden>

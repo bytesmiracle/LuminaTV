@@ -26,6 +26,7 @@ import type { QualityEntry } from '@/lib/types';
 
 type SearchQualityFilter = 'all' | '4k' | '1080p' | '720p' | 'no-cam';
 type SearchAdultFilter = 'include' | 'exclude' | 'only';
+type AdultRegionFilter = 'all' | 'cn' | 'jpkr' | 'west' | 'onlyfans' | 'other';
 type SearchSortMode = 'relevance' | 'sources' | 'year';
 
 const SEARCH_QUALITY_OPTIONS: Array<{ value: SearchQualityFilter; label: string }> = [
@@ -40,6 +41,15 @@ const SEARCH_ADULT_OPTIONS: Array<{ value: SearchAdultFilter; label: string }> =
   { value: 'include', label: '包含' },
   { value: 'exclude', label: '不看' },
   { value: 'only', label: '只看成人源' },
+];
+
+const ADULT_REGION_OPTIONS: Array<{ value: AdultRegionFilter; label: string }> = [
+  { value: 'all', label: '全部分区' },
+  { value: 'cn', label: '国产' },
+  { value: 'jpkr', label: '日韩' },
+  { value: 'west', label: '欧美' },
+  { value: 'onlyfans', label: 'OnlyFans' },
+  { value: 'other', label: '其他' },
 ];
 
 const SEARCH_SORT_OPTIONS: Array<{ value: SearchSortMode; label: string }> = [
@@ -60,6 +70,20 @@ function isAdultItem(item: SearchResultItem): boolean {
     ADULT_TYPE_RE.test(item.typeName || '') ||
     ADULT_TITLE_RE.test(item.name || '')
   );
+}
+
+const ADULT_ONLYFANS_RE = /onlyfans|only\s*fans|\bof\b|推特|twitter|福利姬|网黄|网红泄密|p站|pornhub|fansone|myclub/i;
+const ADULT_JPKR_RE = /日本|日韩|韩国|韓國|东京|av女优|女优|有码|无码|有碼|無碼|中文字幕|里番|肉番|h动漫|fc2|jav|麻生|三上|波多|深田|桥本|河北|韩国主播|日系|和服|素人/i;
+const ADULT_WEST_RE = /欧美|歐美|美国|英国|法国|德国|俄罗斯|洋妞|金发|黑人|白人|brazzers|bangbros|naughty|blacked|tushy|vixen|realitykings|western/i;
+const ADULT_CN_RE = /国产|國產|中国|大陆|内地|中文|华语|台湾|香港|港台|麻豆|糖心|91|探花|天美|果冻|蜜桃|精东|星空传媒|大象传媒|皇家华人|兔子先生|网曝|黑料|国产主播|国产自拍|国产专区|国产传媒|抖阴|杏吧|中文自拍/i;
+
+function classifyAdultRegion(item: SearchResultItem): Exclude<AdultRegionFilter, 'all'> {
+  const hay = `${item.typeName || ''} ${item.area || ''} ${item.name || ''}`;
+  if (ADULT_ONLYFANS_RE.test(hay)) return 'onlyfans';
+  if (ADULT_JPKR_RE.test(hay)) return 'jpkr';
+  if (ADULT_WEST_RE.test(hay)) return 'west';
+  if (ADULT_CN_RE.test(hay)) return 'cn';
+  return 'other';
 }
 
 function parseValidYear(raw?: string): number {
@@ -117,6 +141,12 @@ function HomeContent() {
   const urlQuery = searchParams.get('s') || '';
   const urlTab = searchParams.get('tab') || '';
   const urlCat = searchParams.get('cat') || '';
+  const urlCustomCatId = searchParams.get('customCat') || '';
+  const doubanCategories = useAppStore((s) => s.doubanCategories);
+  const activeCustomCategory = useMemo(
+    () => (urlCustomCatId ? doubanCategories.find((c) => c.id === urlCustomCatId) : undefined),
+    [urlCustomCatId, doubanCategories]
+  );
   const isDiscoverTab = !urlQuery && urlTab === 'discover';
   const isPortalHome = !urlQuery && !isDiscoverTab;
   // 精确订阅所需字段（对齐 live 页的做法）：搜索流式期间逐源写健康度、
@@ -124,7 +154,6 @@ function HomeContent() {
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
   const selectedKeys = useAppStore((s) => s.selectedKeys);
-  const yellowFilter = useAppStore((s) => s.yellowFilter);
   const adultSourcesEnabled = useAppStore((s) => s.adultSourcesEnabled);
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
@@ -134,6 +163,7 @@ function HomeContent() {
   const [areaFilter, setAreaFilter] = useState<string>('all');
   const [qualityFilter, setQualityFilter] = useState<SearchQualityFilter>('all');
   const [adultFilter, setAdultFilter] = useState<SearchAdultFilter>('exclude');
+  const [adultRegion, setAdultRegion] = useState<AdultRegionFilter>('all');
   const [sortMode, setSortMode] = useState<SearchSortMode>('relevance');
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
@@ -194,8 +224,10 @@ function HomeContent() {
     [selectedKeys, sourceHealth, subscriptions]
   );
 
+  const searchAdultFilter = !adultSourcesEnabled;
+
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, querySourceSignature, yellowFilter],
+    queryKey: ['search', urlQuery, querySourceSignature, searchAdultFilter],
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
     queryFn: ({ signal }) => {
       setStreamedOutcomes([]);
@@ -205,7 +237,7 @@ function HomeContent() {
         (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
       );
       if (sources.length === 0) return { list: [], failures: [] };
-      return api.search(urlQuery.slice(0, 100), sources, yellowFilter, {
+      return api.search(urlQuery.slice(0, 100), sources, searchAdultFilter, {
         signal,
         // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
         onSource: (outcome) => {
@@ -276,24 +308,24 @@ function HomeContent() {
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
-  // 先按成人源筛选过滤出当前可见分组，再据此动态生成「类型 / 年代 / 地区」筛选标签（避免「不看」时还露出成人分类）
+  // 先按成人源筛选 + 成人五分区过滤出当前可见分组，再据此动态生成「类型 / 年代 / 地区」筛选标签
   const adultFilteredGroups = useMemo(() => {
     const out: typeof groups = [];
     for (const g of groups) {
+      let items = g.items;
       if (adultFilter === 'exclude') {
-        const cleanItems = g.items.filter((i) => !isAdultItem(i));
-        if (cleanItems.length === 0) continue;
-        out.push(cleanItems.length === g.items.length ? g : { ...g, items: cleanItems });
+        items = items.filter((i) => !isAdultItem(i));
       } else if (adultFilter === 'only') {
-        const adultItems = g.items.filter(isAdultItem);
-        if (adultItems.length === 0) continue;
-        out.push(adultItems.length === g.items.length ? g : { ...g, items: adultItems });
-      } else {
-        out.push(g);
+        items = items.filter(isAdultItem);
       }
+      if (adultFilter !== 'exclude' && adultRegion !== 'all') {
+        items = items.filter((i) => isAdultItem(i) && classifyAdultRegion(i) === adultRegion);
+      }
+      if (items.length === 0) continue;
+      out.push(items.length === g.items.length ? g : { ...g, items });
     }
     return out;
-  }, [groups, adultFilter]);
+  }, [groups, adultFilter, adultRegion]);
 
   // 动态提取当前可见结果中的类型、年份、地区选项
   const { availableTypes, availableYears, availableAreas } = useMemo(() => {
@@ -330,8 +362,15 @@ function HomeContent() {
 
   // 关闭成人源开关时重置成人源子筛选
   useEffect(() => {
-    if (!adultSourcesEnabled) setAdultFilter('exclude');
+    if (!adultSourcesEnabled) {
+      setAdultFilter('exclude');
+      setAdultRegion('all');
+    }
   }, [adultSourcesEnabled]);
+
+  useEffect(() => {
+    if (adultFilter === 'exclude') setAdultRegion('all');
+  }, [adultFilter]);
 
   const filteredGroups = useMemo(() => {
     const out: typeof groups = [];
@@ -357,7 +396,7 @@ function HomeContent() {
     yearFilter !== 'all' ||
     areaFilter !== 'all' ||
     qualityFilter !== 'all' ||
-    (adultSourcesEnabled && adultFilter !== 'exclude') ||
+    (adultSourcesEnabled && (adultFilter !== 'exclude' || adultRegion !== 'all')) ||
     sortMode !== 'relevance';
 
   const resetSecondaryFilters = () => {
@@ -366,7 +405,15 @@ function HomeContent() {
     setAreaFilter('all');
     setQualityFilter('all');
     setAdultFilter('exclude');
+    setAdultRegion('all');
     setSortMode('relevance');
+  };
+
+  const clearSearchToDiscover = () => {
+    setInput('');
+    searchHistory.close();
+    resetSecondaryFilters();
+    router.push('/?tab=discover', { scroll: false });
   };
 
   // 搜索词变化时重置所有二次筛选
@@ -376,6 +423,7 @@ function HomeContent() {
     setAreaFilter('all');
     setQualityFilter('all');
     setAdultFilter('exclude');
+    setAdultRegion('all');
     setSortMode('relevance');
   }, [urlQuery]);
 
@@ -455,10 +503,15 @@ function HomeContent() {
                     type="button"
                     className="shrink-0 self-center mr-1 p-1.5 rounded-full text-faint hover:text-content hover:bg-hover transition-colors"
                     onClick={() => {
-                      setInput('');
-                      searchHistory.resetActive();
-                      inputRef.current?.focus();
+                      if (urlQuery) {
+                        clearSearchToDiscover();
+                      } else {
+                        setInput('');
+                        searchHistory.resetActive();
+                        inputRef.current?.focus();
+                      }
                     }}
+                    title={urlQuery ? '清空搜索并返回初始分类' : '清空输入'}
                     aria-label="清空"
                   >
                     <Icon name="close" className="w-4 h-4" />
@@ -497,7 +550,7 @@ function HomeContent() {
         {/* 搜索结果 */}
         {urlQuery && (
           <section aria-label="搜索结果" className="mb-10">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 className="text-sm text-muted">
                 “<span className="text-content">{urlQuery}</span>” 的搜索结果
                 {isSearching ? (
@@ -512,6 +565,14 @@ function HomeContent() {
                   )
                 )}
               </h2>
+              <button
+                type="button"
+                onClick={clearSearchToDiscover}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line bg-chip text-xs text-muted hover:text-accent hover:border-accent/50 transition-colors shrink-0"
+              >
+                <Icon name="close" className="w-3.5 h-3.5" />
+                清空搜索 · 返回分类
+              </button>
             </div>
 
             {failures.length > 0 && (
@@ -706,33 +767,64 @@ function HomeContent() {
                     </div>
                   </div>
 
-                  {/* 成人源过滤行：仅在设置开启「成人源」时显示，关闭时完全隐去 */}
+                  {/* 成人源过滤行 + 成人五分区（国产 / 日韩 / 欧美 / OnlyFans / 其他）：仅在设置开启「成人源」时显示 */}
                   {adultSourcesEnabled && (
-                    <div className="flex flex-wrap items-center gap-1 border-t border-line/60 pt-2">
-                      <span className="text-faint shrink-0 w-11">成人源:</span>
-                      {SEARCH_ADULT_OPTIONS.map((opt) => {
-                        const count =
-                          opt.value === 'include'
-                            ? groups.length
-                            : opt.value === 'exclude'
-                              ? groups.filter((g) => !g.items.every(isAdultItem)).length
-                              : groups.filter((g) => g.items.some(isAdultItem)).length;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => setAdultFilter(opt.value)}
-                            className={cn(
-                              'px-2.5 py-1 rounded-md transition-colors',
-                              adultFilter === opt.value
-                                ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30 font-medium'
-                                : 'text-muted hover:text-content hover:bg-hover'
-                            )}
-                          >
-                            {opt.label} ({count})
-                          </button>
-                        );
-                      })}
+                    <div className="space-y-2 border-t border-line/60 pt-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-faint shrink-0 w-11">成人源:</span>
+                        {SEARCH_ADULT_OPTIONS.map((opt) => {
+                          const count =
+                            opt.value === 'include'
+                              ? groups.length
+                              : opt.value === 'exclude'
+                                ? groups.filter((g) => !g.items.every(isAdultItem)).length
+                                : groups.filter((g) => g.items.some(isAdultItem)).length;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setAdultFilter(opt.value)}
+                              className={cn(
+                                'px-2.5 py-1 rounded-md transition-colors',
+                                adultFilter === opt.value
+                                  ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30 font-medium'
+                                  : 'text-muted hover:text-content hover:bg-hover'
+                              )}
+                            >
+                              {opt.label} ({count})
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {adultFilter !== 'exclude' && groups.some((g) => g.items.some(isAdultItem)) && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-faint shrink-0 w-11">分区:</span>
+                          {ADULT_REGION_OPTIONS.map((opt) => {
+                            const count =
+                              opt.value === 'all'
+                                ? groups.filter((g) => g.items.some(isAdultItem)).length
+                                : groups.filter((g) =>
+                                    g.items.some((i) => isAdultItem(i) && classifyAdultRegion(i) === opt.value)
+                                  ).length;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => setAdultRegion(opt.value)}
+                                className={cn(
+                                  'px-2.5 py-1 rounded-md transition-colors',
+                                  adultRegion === opt.value
+                                    ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30 font-medium'
+                                    : 'text-muted hover:text-content hover:bg-hover'
+                                )}
+                              >
+                                {opt.label} ({count})
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -788,9 +880,11 @@ function HomeContent() {
               setInput(title);
               runSearch(title);
             }}
-            onOpenDiscover={(cat) => {
-              const target = cat ? `/?tab=discover&cat=${encodeURIComponent(cat)}` : '/?tab=discover';
-              router.push(target, { scroll: false });
+            onOpenDiscover={(cat, customCatId) => {
+              const sp = new URLSearchParams({ tab: 'discover' });
+              if (cat) sp.set('cat', cat);
+              if (customCatId) sp.set('customCat', customCatId);
+              router.push(`/?${sp.toString()}`, { scroll: false });
             }}
           />
         )}
@@ -800,6 +894,7 @@ function HomeContent() {
           <RecommendSection
             forceCatalog
             initialCategory={urlCat || undefined}
+            initialCustomCategory={activeCustomCategory}
             onPick={(title) => {
               setInput(title);
               runSearch(title);

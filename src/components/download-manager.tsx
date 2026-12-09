@@ -15,6 +15,7 @@ import {
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
 import { createInvalidSaveTarget, DownloadTargetRegistry } from '@/lib/download-targets';
 import {
+  createMemoryTarget,
   detectSavingCapability,
   pickSaveTarget,
   releaseSavedBlob,
@@ -38,6 +39,7 @@ const MAX_CONCURRENT_DOWNLOADS = 3;
 /** 进度落库节流间隔：整集动辄上千分片，逐片「写库 + 全量查询 + setState」会把长任务页面拖垮 */
 const PROGRESS_PERSIST_INTERVAL_MS = 1000;
 const ADD_TASK_EVENT = 'libretv:add-download';
+const ADD_BATCH_EVENT = 'libretv:add-batch-downloads';
 const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
 export const DOWNLOADS_UPDATED_EVENT = 'libretv:downloads-updated';
 
@@ -74,7 +76,10 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const savedTargets = useRef(new Map<string, SaveTarget>());
 
   const refresh = useCallback(() => {
-    void db.downloads.orderBy('createdAt').reverse().toArray().then(setTasks);
+    void db.downloads.orderBy('createdAt').reverse().toArray().then((rows) => {
+      setTasks(rows);
+      window.dispatchEvent(new CustomEvent(DOWNLOADS_UPDATED_EVENT, { detail: rows }));
+    });
   }, []);
 
   const updateEntry = useCallback(async (id: string, patch: Partial<DownloadTaskEntry>) => {
@@ -241,9 +246,47 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       })();
     };
 
+    const onAddBatch = (e: Event) => {
+      const items = (e as CustomEvent<AddDownloadPayload[]>).detail;
+      if (!Array.isArray(items) || items.length === 0) return;
+      if (!supportsChunkCache()) {
+        toast('当前环境不支持下载缓存（需通过 HTTPS 访问），无法批量下载', 'error');
+        return;
+      }
+      void (async () => {
+        const now = Date.now();
+        for (let i = 0; i < items.length; i++) {
+          const detail = items[i];
+          if (!detail?.url || !detail?.title) continue;
+          const format = detail.format ?? 'MP4';
+          const id = `dl_${now}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+          const entry: DownloadTaskEntry = {
+            id,
+            url: detail.url,
+            title: detail.title,
+            format,
+            status: 'waiting',
+            finished: 0,
+            total: 0,
+            errorNum: 0,
+            createdAt: now + i,
+            updatedAt: now + i,
+          };
+          // 批量模式统一使用内存聚合目标，避免逐集弹文件选择器打断操作
+          targets.current.setPending(id, createMemoryTarget(`${detail.title}.${format.toLowerCase()}`));
+          await db.downloads.put(entry);
+        }
+        refresh();
+        scheduleNext();
+        toast(`已将 ${items.length} 集加入后台批量下载队列`, 'success');
+      })();
+    };
+
     window.addEventListener(ADD_TASK_EVENT, onAdd);
+    window.addEventListener(ADD_BATCH_EVENT, onAddBatch);
     return () => {
       window.removeEventListener(ADD_TASK_EVENT, onAdd);
+      window.removeEventListener(ADD_BATCH_EVENT, onAddBatch);
     };
   }, [refresh, scheduleNext, toast]);
 
@@ -471,6 +514,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
 /** 播放页等处调用：把一集加入下载队列（必须在用户手势内调用） */
 export function enqueueDownload(payload: AddDownloadPayload): void {
   window.dispatchEvent(new CustomEvent(ADD_TASK_EVENT, { detail: payload }));
+}
+
+/** 批量选集下载（#976）：一次性将多集加入下载队列，无需逐集弹窗确认 */
+export function enqueueBatchDownloads(items: AddDownloadPayload[]): void {
+  if (items.length === 0) return;
+  window.dispatchEvent(new CustomEvent(ADD_BATCH_EVENT, { detail: items }));
 }
 
 /** header 等处调用：打开下载管理器 */

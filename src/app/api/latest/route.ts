@@ -3,12 +3,13 @@ import { guardRequest, jsonError } from '@/lib/api-guard';
 import { cmsRequestHeaders, filterAdultResults, normalizeTitle } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
+import { isAdultSourceConfig } from '@/lib/adult-filter';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
 /** 单次拉取最多并发的主力源数量：兼顾覆盖面与首屏响应速度 */
-const MAX_LATEST_SOURCES = 6;
+const MAX_LATEST_SOURCES = 10;
 /** 解说模式最多探测的源数量（控制冷启动探测耗时） */
 const MAX_COMMENTARY_PROBE_SOURCES = 16;
 const LATEST_CACHE_TTL = 3 * 60 * 1000;
@@ -155,7 +156,7 @@ export async function POST(req: Request) {
   const page = Math.min(20, Math.max(1, Math.floor(Number(body.page) || 1)));
   const rawSources = Array.isArray(body.sources) ? body.sources : [];
   const candidateSources = rawSources
-    .filter((s) => s && typeof s.url === 'string' && (!filterAdult || !s.isAdult));
+    .filter((s) => s && typeof s.url === 'string' && (!filterAdult || !isAdultSourceConfig(s)));
 
   const activeSources =
     mode === 'commentary'
@@ -234,7 +235,9 @@ export async function POST(req: Request) {
 
   const items = Array.from(byTitle.values()).sort((a, b) => b.updatedAt - a.updatedAt);
   const result = { items, hasMore: items.length >= 15 && page < 20 };
-  setCache(cacheKey, result, LATEST_CACHE_TTL);
+  if (items.length > 0) {
+    setCache(cacheKey, result, LATEST_CACHE_TTL);
+  }
 
   return NextResponse.json(result);
 }

@@ -849,6 +849,12 @@ function ImagePanel() {
           ]}
         />
         {mode === 'custom' && <CustomProxyInput />}
+        <ToggleRow
+          label="封面按原图比例显示（不裁切）"
+          description="开启后横版/竖版封面按各自原始宽高比完整展示，不裁切左右或上下画面（#942）"
+          checked={store.coverAspect === 'original'}
+          onChange={(v) => store.updateSettings({ coverAspect: v ? 'original' : 'poster' })}
+        />
       </div>
     </section>
   );
@@ -1125,9 +1131,19 @@ function SourceSubscriptions() {
     liveSources: number;
   } | null>(null);
 
+  const isProtectedSubUrl = (u: string) => /\/lumina-sources\.json(?:$|\?)/i.test(u);
+  const protectedVodPrefixes = store.subscriptions
+    .map((s) => s.url)
+    .filter(isProtectedSubUrl)
+    .map((u) => subKeyPrefix(u));
+  const isVodProtected = (s: SourceConfig) =>
+    Boolean(s.isProtected) || protectedVodPrefixes.some((p) => keyBelongsToSubscription(s.key, p));
+  const isLiveProtected = (s: { isProtected?: boolean; fromSubscriptions?: string[] }) =>
+    Boolean(s.isProtected) || Boolean(s.fromSubscriptions?.some(isProtectedSubUrl));
+
   /**
-   * 当前「已勾选启用」的源：未勾选、自动停用、所属订阅被整体停用的都排除。
-   * 「发布为链接」与「导出 TVBox」共用同一口径；「导出数据源」仍保留全量语义。
+   * 当前「已勾选启用」的可导出源：排除未勾选、自动停用、所属订阅停用，
+   * 以及加密官方同步源（防止明文导出/发布导致源库被窃取）。
    */
   const enabledShareSources = () => {
     const seen = new Set<string>();
@@ -1135,7 +1151,11 @@ function SourceSubscriptions() {
       .map((key) => resolveSource(store, key))
       .filter(
         (s): s is SourceConfig =>
-          !!s && validateSourceUrl(s.url) && !isSourceDisabled(store, s.key) && !isInDisabledSubscription(store, s.key)
+          !!s &&
+          !isVodProtected(s) &&
+          validateSourceUrl(s.url) &&
+          !isSourceDisabled(store, s.key) &&
+          !isInDisabledSubscription(store, s.key)
       )
       .filter((s) => {
         const key = s.url.replace(/\/+$/, '');
@@ -1149,6 +1169,10 @@ function SourceSubscriptions() {
     const liveSources = allLiveSources(store)
       .filter((s) => store.liveSelectedUrls.includes(s.url))
       .filter((s) => {
+        const subItem = store.liveSubscriptions.find((ls) => ls.url === s.url);
+        return !isLiveProtected(subItem ?? s);
+      })
+      .filter((s) => {
         if (liveSeen.has(s.url)) return false;
         liveSeen.add(s.url);
         return true;
@@ -1161,7 +1185,7 @@ function SourceSubscriptions() {
   const publish = async () => {
     const { sources, liveSources } = enabledShareSources();
     if (sources.length === 0 && liveSources.length === 0) {
-      toast('没有已勾选启用的源可发布', 'warning');
+      toast('加密同步源已受保护，仅支持发布你自行添加的源（当前无可发布源）', 'warning');
       return;
     }
 
@@ -1185,7 +1209,7 @@ function SourceSubscriptions() {
   };
 
   const exportSources = () => {
-    const all = [...store.envSources, ...store.customAPIs];
+    const all = [...store.envSources, ...store.customAPIs].filter((s) => !isVodProtected(s));
     const seen = new Set<string>();
     const sources = all
       .filter((s) => {
@@ -1196,9 +1220,10 @@ function SourceSubscriptions() {
       })
       .map(({ name, url, detail, isAdult }) => ({ name, url, detail, isAdult }));
 
-    // 直播源：预置 + 手动 + 订阅导入，按 URL 去重
+    // 直播源：仅导出用户自建或公开第三方源，屏蔽加密同步源
     const liveSeen = new Set<string>();
     const liveSources = [...store.liveEnvSources, ...store.liveSubscriptions]
+      .filter((s) => !isLiveProtected(s))
       .filter((s) => {
         if (liveSeen.has(s.url)) return false;
         liveSeen.add(s.url);
@@ -1206,22 +1231,27 @@ function SourceSubscriptions() {
       })
       .map(({ name, url, epg }) => ({ name: name || hostnameOf(url), url, epg }));
 
-    const payload = { name: 'LibreTV-SourceList', version: 2, exportedAt: Date.now(), sources, liveSources };
+    if (sources.length === 0 && liveSources.length === 0) {
+      toast('内置加密同步源已锁定防泄露；请先手动添加自定义源后再导出', 'warning');
+      return;
+    }
+
+    const payload = { name: 'LuminaTV-SourceList', version: 2, exportedAt: Date.now(), sources, liveSources };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `LibreTV-SourceList_${Date.now()}.json`;
+    a.download = `LuminaTV-SourceList_${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast(`已导出 ${sources.length} 个点播源、${liveSources.length} 个直播源，托管后即可被他人订阅`, 'success');
+    toast(`已导出 ${sources.length} 个自建点播源、${liveSources.length} 个自建直播源（加密同步源已受保护跳过）`, 'success');
   };
 
-  /** 把当前已勾选启用的源导出为 TVBox 配置 JSON，可直接粘到 TVBox 订阅地址使用。 */
+  /** 把用户自建已勾选源导出为 TVBox 配置 JSON（加密同步源受保护，不参与明文导出）。 */
   const exportTvbox = () => {
     const { sources, liveSources } = enabledShareSources();
     if (sources.length === 0 && liveSources.length === 0) {
-      toast('没有已勾选启用的源可导出为 TVBox 订阅', 'warning');
+      toast('加密同步源已受保护防泄露，仅支持导出你自行添加的源', 'warning');
       return;
     }
 
@@ -1230,10 +1260,10 @@ function SourceSubscriptions() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `LibreTV-TVBox_${Date.now()}.json`;
+    a.download = `LuminaTV-TVBox_${Date.now()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast(`已导出 ${config.sites.length} 个点播源、${config.lives.length} 个直播源为 TVBox 订阅`, 'success');
+    toast(`已导出 ${config.sites.length} 个自建点播源、${config.lives.length} 个自建直播源为 TVBox 订阅`, 'success');
   };
 
   const deleteImpact = (url: string) => {

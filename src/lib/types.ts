@@ -8,6 +8,8 @@ export interface SourceConfig {
   /** 可选：详情页根地址（部分源需要爬详情页提取 m3u8） */
   detail?: string;
   isAdult?: boolean;
+  /** 来自加密订阅源的受保护条目：禁止明文导出/发布/导出TVBox */
+  isProtected?: boolean;
 }
 
 export interface SearchResultItem {
@@ -23,6 +25,8 @@ export interface SearchResultItem {
   /** 自定义源的 API 地址，详情请求需要 */
   sourceUrl?: string;
   isAdult?: boolean;
+  /** 来自加密订阅源的受保护条目：禁止明文导出/发布/导出TVBox */
+  isProtected?: boolean;
 }
 
 export interface VideoInfo {
@@ -156,6 +160,8 @@ export interface LiveSourceConfig {
   url: string;
   /** 可选：XMLTV 节目单地址 */
   epg?: string;
+  /** 来自加密订阅源的受保护条目：禁止明文导出/发布/导出TVBox */
+  isProtected?: boolean;
 }
 
 /** 单个直播频道（由 M3U 解析得到） */
@@ -241,4 +247,66 @@ export interface SourceListPayload {
   liveSources: Omit<LiveSourceConfig, 'key'>[];
   /** 解析统计（格式、跳过与截断），老数据可能缺失 */
   stats?: SubscriptionParseStats;
+  /** 订阅载荷是否来自 LuminaTV 专属加密信封 */
+  protected?: boolean;
+}
+
+/** 弹幕评论条（与 /api/danmaku 对齐） */
+export interface DanmakuComment {
+  time: number;
+  text: string;
+  color: string;
+  /** 0 = 滚动弹幕；1 = 顶部固定 */
+  mode: 0 | 1;
+}
+
+/** 短剧大厅单条流项目（与 /api/shorts 对齐） */
+export interface ShortFeedItem {
+  id: string;
+  title: string;
+  videoUrl: string;
+  cover?: string;
+  typeName?: string;
+  remarks?: string;
+  sourceKey: string;
+  sourceName: string;
+  sourceUrl?: string;
+  vodId?: string;
+  episodeCount?: number;
+  /** 多集短剧的全部可播集数链接，供短剧弹窗内直接选集连播 */
+  episodes?: string[];
+}
+
+/** 音乐专辑元数据（与 /api/music/catalog 对齐） */
+export interface MusicAlbum {
+  id: string;
+  name: string;
+  artist: string;
+  coverUrl: string;
+  releaseYear: string;
+  genre?: string;
+  trackCount: number;
+}
+
+/** 高清 MV 列表条目（与 /api/music/mv 对齐） */
+export interface MusicMvItem {
+  id: string;
+  name: string;
+  artist: string;
+  coverUrl: string;
+  playCount: number;
+  durationMs: number;
+  briefDesc?: string;
+}
+
+export interface MusicMvQuality {
+  br: string;
+  label: string;
+  url: string;
+}
+
+export interface MusicMvDetail extends MusicMvItem {
+  publishTime?: string;
+  desc?: string;
+  qualities: MusicMvQuality[];
 }

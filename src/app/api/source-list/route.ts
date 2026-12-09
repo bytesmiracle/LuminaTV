@@ -4,7 +4,7 @@ import { checkLiveUrlAllowed, checkUpstreamAllowed, isValidProxyUrl } from '@/li
 import { fetchUpstream } from '@/lib/fetch-utils';
 import { readTextWithLimit } from '@/lib/upstream-limits';
 import { describeParseStats, parseSubscriptionJson, parseSubscriptionPayload, withSkipped } from '@/lib/tvbox-parser';
-import { unwrapSourceJson } from '@/lib/source-crypto';
+import { isEncryptedSourceEnvelope, unwrapSourceJson } from '@/lib/source-crypto';
 import type { SourceListPayload } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -42,8 +42,11 @@ export async function GET(req: Request) {
     const text = await readTextWithLimit(res, 2 * 1024 * 1024, '订阅内容');
 
     let parsed;
+    let isEncrypted = false;
     try {
-      const rawJson = unwrapSourceJson(parseSubscriptionJson(text));
+      const envelopeOrPlain = parseSubscriptionJson(text);
+      isEncrypted = isEncryptedSourceEnvelope(envelopeOrPlain);
+      const rawJson = unwrapSourceJson(envelopeOrPlain);
       parsed = parseSubscriptionPayload(rawJson);
     } catch (err) {
       return NextResponse.json(
@@ -53,14 +56,17 @@ export async function GET(req: Request) {
     }
 
     // 点播源：拒绝非公网地址（DNS 层校验在搜索/详情请求时另有兜底）
-    const sources = parsed.sources.filter((s) => isValidProxyUrl(s.url));
+    const sources = parsed.sources
+      .filter((s) => isValidProxyUrl(s.url))
+      .map((s) => (isEncrypted ? { ...s, isProtected: true } : s));
 
     // 直播源：按直播策略校验，EPG 地址非法时丢弃该字段而非整条源
     const checkedLive = await Promise.all(
       parsed.liveSources.map(async (s) => {
         if (!(await checkLiveUrlAllowed(s.url)).ok) return null;
-        if (s.epg && !(await checkLiveUrlAllowed(s.epg)).ok) return { ...s, epg: undefined };
-        return s;
+        const base = isEncrypted ? { ...s, isProtected: true } : s;
+        if (s.epg && !(await checkLiveUrlAllowed(s.epg)).ok) return { ...base, epg: undefined };
+        return base;
       })
     );
     const liveSources = checkedLive.filter((s): s is NonNullable<typeof s> => s !== null);
@@ -77,7 +83,13 @@ export async function GET(req: Request) {
       );
     }
 
-    const payload: SourceListPayload = { name: parsed.name, sources, liveSources, stats };
+    const payload: SourceListPayload = {
+      name: parsed.name,
+      sources,
+      liveSources,
+      stats,
+      ...(isEncrypted ? { protected: true } : {}),
+    };
     return NextResponse.json(payload);
   } catch (err) {
     return NextResponse.json(

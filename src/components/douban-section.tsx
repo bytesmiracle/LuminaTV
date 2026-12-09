@@ -9,9 +9,17 @@ import {
   resolveSource,
   isSourceDisabled,
   isInDisabledSubscription,
+  isAdultSourceConfig,
 } from '@/lib/store';
 import { cn } from '@/lib/utils';
+import { trySwitchVodMiniPlayer, useMiniPlayerStore } from '@/lib/mini-player';
 import type { DoubanItem, SourceConfig } from '@/lib/types';
+import { useToast } from './toast';
+import {
+  DOUBAN_NAME_MAX_LENGTH,
+  MAX_DOUBAN_CATEGORIES,
+  type DoubanCategory,
+} from '@/lib/douban-categories';
 import { DoubanCard } from './video-card';
 import { SmartImage } from './smart-image';
 import { ErrorState } from './states';
@@ -104,20 +112,36 @@ const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '�
 export function RecommendSection({
   onPick,
   initialCategory,
+  initialCustomCategory,
   forceCatalog = false,
 }: {
   onPick: (title: string) => void;
   initialCategory?: string;
+  initialCustomCategory?: DoubanCategory;
   forceCatalog?: boolean;
 }) {
   const doubanEnabled = useAppStore((s) => s.doubanEnabled);
   const recommendSource = useAppStore((s) => s.recommendSource);
 
-  if (forceCatalog) return <DoubanView onPick={onPick} initialCategory={initialCategory} />;
+  if (forceCatalog) {
+    return (
+      <DoubanView
+        onPick={onPick}
+        initialCategory={initialCategory}
+        initialCustomCategory={initialCustomCategory}
+      />
+    );
+  }
   if (!doubanEnabled) return null;
   if (recommendSource === 'bangumi' && !initialCategory) return <BangumiView onPick={onPick} />;
   if (recommendSource === 'hot-list' && !initialCategory) return <HotListView onPick={onPick} />;
-  return <DoubanView onPick={onPick} initialCategory={initialCategory} />;
+  return (
+    <DoubanView
+      onPick={onPick}
+      initialCategory={initialCategory}
+      initialCustomCategory={initialCustomCategory}
+    />
+  );
 }
 
 /**
@@ -126,20 +150,43 @@ export function RecommendSection({
 function DoubanView({
   onPick,
   initialCategory,
+  initialCustomCategory,
 }: {
   onPick: (title: string) => void;
   initialCategory?: string;
+  initialCustomCategory?: DoubanCategory;
 }) {
-  const [category, setCategory] = useState(initialCategory || '电影');
+  const { toast } = useToast();
+  const doubanCategories = useAppStore((s) => s.doubanCategories);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const [category, setCategory] = useState(
+    initialCustomCategory
+      ? initialCustomCategory.type === 'tv'
+        ? '电视剧'
+        : '电影'
+      : initialCategory || '电影'
+  );
   useEffect(() => {
+    if (initialCustomCategory) {
+      setCategory(initialCustomCategory.type === 'tv' ? '电视剧' : '电影');
+      setGenres(initialCustomCategory.genres ?? []);
+      setMultiGenre((initialCustomCategory.genres?.length ?? 0) > 1);
+      setCountry(initialCustomCategory.countries ?? '');
+      setYearRange(initialCustomCategory.yearRange ?? '');
+      setSort(initialCustomCategory.sort ?? 'U');
+      setScoreRange(initialCustomCategory.scoreRange ?? '0,10');
+      return;
+    }
     if (initialCategory) setCategory(initialCategory);
-  }, [initialCategory]);
-  const [genres, setGenres] = useState<string[]>([]);
-  const [multiGenre, setMultiGenre] = useState(false);
-  const [yearRange, setYearRange] = useState('');
-  const [country, setCountry] = useState('');
-  const [sort, setSort] = useState<'U' | 'T' | 'S' | 'R'>('U');
-  const [scoreRange, setScoreRange] = useState('0,10');
+  }, [initialCategory, initialCustomCategory]);
+  const [genres, setGenres] = useState<string[]>(initialCustomCategory?.genres ?? []);
+  const [multiGenre, setMultiGenre] = useState((initialCustomCategory?.genres?.length ?? 0) > 1);
+  const [yearRange, setYearRange] = useState(initialCustomCategory?.yearRange ?? '');
+  const [country, setCountry] = useState(initialCustomCategory?.countries ?? '');
+  const [sort, setSort] = useState<'U' | 'T' | 'S' | 'R'>(initialCustomCategory?.sort ?? 'U');
+  const [scoreRange, setScoreRange] = useState(initialCustomCategory?.scoreRange ?? '0,10');
+  const [savingHomeCat, setSavingHomeCat] = useState(false);
+  const [homeCatName, setHomeCatName] = useState('');
 
   const genresParam = genres.join(',');
   const hasFilters =
@@ -191,17 +238,55 @@ function DoubanView({
     setGenres((prev) => (prev.includes(g) ? prev.filter((x) => x !== g) : [...prev, g]));
   };
 
+  const [resetNonce, setResetNonce] = useState(0);
+  const [subDirty, setSubDirty] = useState(false);
+
   const resetFilters = () => {
     setGenres([]);
+    setMultiGenre(false);
     setYearRange('');
     setCountry('');
     setSort('U');
     setScoreRange('0,10');
+    setResetNonce((n) => n + 1);
+  };
+
+  const isSubTab =
+    category === PLATFORM_CATEGORY || category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY;
+  const canReset = isSubTab ? subDirty : hasFilters || multiGenre;
+
+  const suggestedCatName = useMemo(() => {
+    const parts = [country, ...genres, scoreRange !== '0,10' ? `${scoreRange.split(',')[0]}分+` : ''].filter(Boolean);
+    const base = parts.join('·') || (category === '电视剧' ? '精选剧集' : '精选电影');
+    return base.slice(0, DOUBAN_NAME_MAX_LENGTH);
+  }, [country, genres, scoreRange, category]);
+
+  const saveAsHomeCategory = () => {
+    if (doubanCategories.length >= MAX_DOUBAN_CATEGORIES) {
+      toast(`最多保存 ${MAX_DOUBAN_CATEGORIES} 个首页自定义栏目`, 'warning');
+      return;
+    }
+    const name = (homeCatName.trim() || suggestedCatName).slice(0, DOUBAN_NAME_MAX_LENGTH);
+    const nextCat: DoubanCategory = {
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      type: category === '电视剧' || category === '综艺' || category === '纪录片' ? 'tv' : 'movie',
+      tag: country || genres[0] || '热门',
+      ...(genres.length > 0 ? { genres: [...genres] } : {}),
+      ...(country ? { countries: country } : {}),
+      ...(yearRange ? { yearRange } : {}),
+      ...(sort !== 'U' ? { sort } : {}),
+      ...(scoreRange !== '0,10' ? { scoreRange } : {}),
+    };
+    updateSettings({ doubanCategories: [...doubanCategories, nextCat] });
+    setSavingHomeCat(false);
+    setHomeCatName('');
+    toast(`已将「${name}」保存到首页自定义栏目`, 'success');
   };
 
   return (
     <section aria-label="影视分类筛选">
-      {/* 顶部大类切换 + 重置 */}
+      {/* 顶部大类切换 + 存为首页栏目 + 清空筛选（全 8 个频道统一显示） */}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div className="flex flex-wrap items-center gap-1 bg-chip rounded-lg p-0.5">
           {CATEGORIES.map((c) => (
@@ -210,23 +295,73 @@ function DoubanView({
             </TypeButton>
           ))}
         </div>
-        {category !== LATEST_CATEGORY && hasFilters && (
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {!isSubTab && (
+            <button
+              type="button"
+              onClick={() => {
+                setHomeCatName(suggestedCatName);
+                setSavingHomeCat((v) => !v);
+              }}
+              className={cn(
+                'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs transition-colors shrink-0',
+                savingHomeCat
+                  ? 'border-accent bg-accent/15 text-accent font-medium'
+                  : 'border-line/70 bg-chip text-muted hover:text-content hover:border-accent/50'
+              )}
+              title="把当前多条件筛选（类型/地区/年代/排序/评分）保存为首页自定义栏目"
+            >
+              + 存为首页栏目
+            </button>
+          )}
           <button
             type="button"
             onClick={resetFilters}
-            className="text-xs text-muted hover:text-accent transition-colors px-2 py-1"
+            disabled={!canReset}
+            className={cn(
+              'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs transition-colors shrink-0',
+              canReset
+                ? 'border-accent/50 bg-accent/10 text-accent hover:bg-accent hover:text-white font-medium'
+                : 'border-line/70 bg-chip text-faint opacity-70 cursor-default'
+            )}
+            title="清空当前分类下的所有筛选条件，恢复默认初始状态"
           >
-            重置筛选
+            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            清空筛选
           </button>
-        )}
+        </div>
       </div>
 
+      {!isSubTab && savingHomeCat && (
+        <div className="mb-3 rounded-xl border border-accent/40 bg-accent/5 px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted shrink-0">保存组合筛选为首页栏目名称：</span>
+          <input
+            type="text"
+            maxLength={DOUBAN_NAME_MAX_LENGTH}
+            value={homeCatName}
+            onChange={(e) => setHomeCatName(e.target.value)}
+            placeholder={suggestedCatName}
+            className="input h-8 w-44 text-xs"
+          />
+          <button type="button" onClick={saveAsHomeCategory} className="btn-primary btn-sm">
+            确认保存
+          </button>
+          <button type="button" onClick={() => setSavingHomeCat(false)} className="btn-ghost btn-sm">
+            取消
+          </button>
+        </div>
+      )}
+
       {category === PLATFORM_CATEGORY ? (
-        <PlatformHotView onPick={onPick} />
+        <PlatformHotView onPick={onPick} resetNonce={resetNonce} onDirtyChange={setSubDirty} />
       ) : category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY ? (
         <LatestSourcesView
           onPick={onPick}
           mode={category === COMMENTARY_CATEGORY ? 'commentary' : 'latest'}
+          resetNonce={resetNonce}
+          onDirtyChange={setSubDirty}
         />
       ) : (
         <>
@@ -360,10 +495,29 @@ function DoubanView({
 /**
  * 各大视频平台（腾讯视频 / 爱奇艺 / 优酷 / 芒果TV / 哔哩哔哩 / Netflix）热播剧与热播电影专区
  */
-function PlatformHotView({ onPick }: { onPick: (title: string) => void }) {
+function PlatformHotView({
+  onPick,
+  resetNonce,
+  onDirtyChange,
+}: {
+  onPick: (title: string) => void;
+  resetNonce: number;
+  onDirtyChange: (dirty: boolean) => void;
+}) {
   const [platform, setPlatform] = useState<PlatformId>('腾讯视频');
   const [kind, setKind] = useState<'tv' | 'movie'>('tv');
   const [sort, setSort] = useState<'U' | 'R' | 'S'>('U');
+
+  useEffect(() => {
+    if (resetNonce === 0) return;
+    setPlatform('腾讯视频');
+    setKind('tv');
+    setSort('U');
+  }, [resetNonce]);
+
+  useEffect(() => {
+    onDirtyChange(platform !== '腾讯视频' || kind !== 'tv' || sort !== 'U');
+  }, [platform, kind, sort, onDirtyChange]);
 
   const query = useInfiniteQuery({
     queryKey: ['platform-hot-discover', platform, kind, sort],
@@ -469,12 +623,27 @@ const HD_RE = /4k|2160|1080|蓝光|超清|原画|(?:^|[^a-z])(hd|bd)(?:$|[^a-z])
 function LatestSourcesView({
   onPick,
   mode = 'latest',
+  resetNonce,
+  onDirtyChange,
 }: {
   onPick: (title: string) => void;
   mode?: 'latest' | 'commentary';
+  resetNonce: number;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [typeFilter, setTypeFilter] = useState('全部');
   const [qualityFilter, setQualityFilter] = useState<'all' | 'hd' | 'no-cam'>('all');
+
+  useEffect(() => {
+    if (resetNonce === 0) return;
+    setTypeFilter('全部');
+    setQualityFilter('all');
+  }, [resetNonce]);
+
+  useEffect(() => {
+    const dirty = mode === 'commentary' ? qualityFilter !== 'all' : typeFilter !== '全部' || qualityFilter !== 'all';
+    onDirtyChange(dirty);
+  }, [typeFilter, qualityFilter, mode, onDirtyChange]);
   const selectedKeys = useAppStore((s) => s.selectedKeys);
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
@@ -483,10 +652,11 @@ function LatestSourcesView({
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const originalCover = useAppStore((s) => s.coverAspect === 'original');
 
   const activeSources = useMemo(() => {
     const seen = new Set<string>();
-    return selectedKeys
+    const list = selectedKeys
       .filter(
         (key) =>
           !isSourceDisabled({ sourceHealth }, key) &&
@@ -495,14 +665,22 @@ function LatestSourcesView({
       .map((key) => resolveSource({ customAPIs, envSources }, key))
       .filter((s): s is SourceConfig => {
         if (!s || seen.has(s.key)) return false;
-        if (yellowFilter && s.isAdult) return false;
+        if (yellowFilter && isAdultSourceConfig(s)) return false;
         seen.add(s.key);
         return true;
       });
+    // 优先使用健康且延迟最低的非成人主力源，避免前几位是成人源或慢源导致最新入库为空
+    return list.sort((a, b) => {
+      const ha = sourceHealth[a.key];
+      const hb = sourceHealth[b.key];
+      const scoreA = ha?.ok ? ha.ms || 1000 : ha ? 90_000 : 10_000;
+      const scoreB = hb?.ok ? hb.ms || 1000 : hb ? 90_000 : 10_000;
+      return scoreA - scoreB;
+    });
   }, [selectedKeys, customAPIs, envSources, sourceHealth, subscriptions, yellowFilter]);
 
   const sourceKeySig = activeSources
-    .slice(0, mode === 'commentary' ? 24 : 6)
+    .slice(0, mode === 'commentary' ? 24 : 10)
     .map((s) => s.key)
     .join(',');
 
@@ -564,7 +742,7 @@ function LatestSourcesView({
               ))}
             </div>
             <span className="text-[11px] text-faint">
-              按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 6)} 个主力源
+              按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 10)} 个主力源
             </span>
           </div>
         ) : (
@@ -608,16 +786,30 @@ function LatestSourcesView({
                 <Link
                   key={item.id}
                   href={`/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&index=0&title=${encodeURIComponent(item.title)}`}
+                  onClick={(e) => {
+                    const curVod = useMiniPlayerStore.getState().vod;
+                    if (curVod && !curVod.mvId && !curVod.shortsId && item.sourceKey && item.vodId) {
+                      e.preventDefault();
+                      const watchHref = `/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&index=0&title=${encodeURIComponent(item.title)}`;
+                      void trySwitchVodMiniPlayer({
+                        sourceKey: item.sourceKey,
+                        vodId: item.vodId,
+                        title: item.title,
+                        watchHref,
+                        index: 0,
+                      });
+                    }
+                  }}
                   className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                 >
-                  <div className="relative aspect-[2/3] bg-chip">
+                  <div className={cn('relative aspect-[2/3]', originalCover ? 'bg-black/45' : 'bg-chip')}>
                     {item.cover ? (
                       <SmartImage
                         url={item.cover}
                         mode={imageProxyMode}
                         customProxy={customImageProxy}
                         alt={item.title}
-                        className="w-full h-full object-cover"
+                        className={originalCover ? 'w-full h-full object-contain' : 'w-full h-full object-cover'}
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-faint text-xs">

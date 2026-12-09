@@ -1,0 +1,1108 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import Hls from 'hls.js';
+import { Header } from '@/components/header';
+import { SHORTS_RESTORE_EVENT } from '@/components/global-mini-player';
+import { SiteFooter } from '@/components/site-footer';
+import { SmartImage } from '@/components/smart-image';
+import { EmptyState, LoadingState } from '@/components/states';
+import { enqueueBatchDownloads, enqueueDownload } from '@/components/download-manager';
+import { useToast } from '@/components/toast';
+import { Icon } from '@/components/icon';
+import { useMiniPlayerStore } from '@/lib/mini-player';
+import { resolveSource, useAppStore } from '@/lib/store';
+import { isAdultSourceConfig } from '@/lib/adult-filter';
+import type { ShortFeedItem, SourceConfig } from '@/lib/types';
+import { buildWatchUrl, cn } from '@/lib/utils';
+
+type ShortCategory = 'all' | 'liveaction' | 'urban' | 'ancient' | 'anime2d3d' | 'adult' | 'adult_ai';
+
+const CATEGORIES: Array<{ id: ShortCategory; label: string; desc: string; adultOnly?: boolean }> = [
+  { id: 'all', label: '全部短剧', desc: '纯净聚合真人短剧与 2D/3D 漫剧，不含长剧电影综艺' },
+  { id: 'liveaction', label: '真人短剧', desc: '全网热门真人微短剧、爽文反转与高能连播' },
+  { id: 'urban', label: '都市 · 甜宠', desc: '现代都市、霸总甜宠、战神逆袭、萌宝爽剧' },
+  { id: 'ancient', label: '古装 · 仙侠', desc: '古装穿越、重生复仇、玄幻修仙热门短剧' },
+  { id: 'anime2d3d', label: '2D / 3D 漫剧', desc: '动态漫、沙雕动画与 2D/3D 爽文漫剧专区' },
+  { id: 'adult', label: '成人短剧', desc: '独立聚合已启用的成人剧情与短剧源（关闭成人源自动隐藏）', adultOnly: true },
+  { id: 'adult_ai', label: 'AI 成人短剧', desc: '直连 AI 短剧/AI 漫剧专区（3,800+ 部可翻页，关闭成人源自动隐藏）', adultOnly: true },
+];
+
+const CUSTOM_FEED_KEY = 'lumina-shorts-custom-feed';
+const MINI_SHORT_CACHE_KEY = 'lumina-shorts-mini-cache';
+
+/**
+ * 短视频频道：先分类浏览海报卡片墙，点击任意卡片弹出居中沉浸式刷流弹窗，支持滚轮/方向键/手势上下连刷。
+ */
+export default function ShortsPage() {
+  const store = useAppStore();
+  const { toast } = useToast();
+
+  const [category, setCategory] = useState<ShortCategory>('all');
+  const [keyword, setKeyword] = useState('');
+  const [items, setItems] = useState<ShortFeedItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [episodeIndex, setEpisodeIndex] = useState(0);
+  const [episodeDrawerOpen, setEpisodeDrawerOpen] = useState(false);
+  const [restoredShort, setRestoredShort] = useState<ShortFeedItem | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [customFeedUrl, setCustomFeedUrl] = useState('');
+  const [customDraft, setCustomDraft] = useState('');
+  const [feedBoxOpen, setFeedBoxOpen] = useState(false);
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const wheelLockRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
+  const initialStartTimeRef = useRef<number>(0);
+  const currentTimeRef = useRef<number>(0);
+  const preserveEpisodeOnOpenRef = useRef<boolean>(false);
+  const modalSnapshotRef = useRef<{
+    item: ShortFeedItem | null;
+    epIdx: number;
+    url: string;
+    proxyPlayback: boolean;
+  }>({ item: null, epIdx: 0, url: '', proxyPlayback: false });
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(CUSTOM_FEED_KEY) || '';
+      setCustomFeedUrl(saved);
+      setCustomDraft(saved);
+    } catch { /* 忽略 */ }
+  }, []);
+
+  const sources = useMemo(() => {
+    const seen = new Set<string>();
+    const list = store.selectedKeys
+      .map((k) => resolveSource(store, k))
+      .filter((s): s is SourceConfig => {
+        if (!s || seen.has(s.key)) return false;
+        seen.add(s.key);
+        return true;
+      });
+    // 按健康度与响应速度优先排序，确保拉到最稳最快的内容源
+    return list.sort((a, b) => {
+      const ha = store.sourceHealth[a.key];
+      const hb = store.sourceHealth[b.key];
+      const sa = ha?.ok ? ha.ms || 1000 : ha ? 90_000 : 10_000;
+      const sb = hb?.ok ? hb.ms || 1000 : hb ? 90_000 : 10_000;
+      return sa - sb;
+    });
+  }, [store]);
+
+  const adultEnabled = !store.yellowFilter;
+  const visibleCategories = useMemo(
+    () => CATEGORIES.filter((c) => !c.adultOnly || adultEnabled),
+    [adultEnabled]
+  );
+
+  useEffect(() => {
+    if (!adultEnabled && (category === 'adult' || category === 'adult_ai')) setCategory('all');
+  }, [adultEnabled, category]);
+
+  const targetSources = useMemo(() => {
+    if (category === 'adult' || category === 'adult_ai') {
+      const selectedAdult = sources.filter((s) => isAdultSourceConfig(s));
+      const pool: SourceConfig[] =
+        selectedAdult.length > 0
+          ? selectedAdult
+          : (() => {
+              const fallbackPool: SourceConfig[] = [...store.customAPIs, ...store.envSources];
+              const seen = new Set<string>();
+              const out: SourceConfig[] = [];
+              for (const s of fallbackPool) {
+                if (!s?.url || seen.has(s.url) || !isAdultSourceConfig(s)) continue;
+                seen.add(s.url);
+                out.push(s);
+              }
+              return out;
+            })();
+      if (category === 'adult_ai') {
+        // 优先把已知含 3800+ 部 AI短剧专区的源排在最前面
+        return [...pool]
+          .sort((a, b) => {
+            const sa = /thzy|fqzy|hsckzy/i.test(`${a.name} ${a.url}`) ? 0 : 1;
+            const sb = /thzy|fqzy|hsckzy/i.test(`${b.name} ${b.url}`) ? 0 : 1;
+            return sa - sb;
+          })
+          .slice(0, 24);
+      }
+      return pool.slice(0, 24);
+    }
+    return sources.filter((s) => !isAdultSourceConfig(s)).slice(0, 32);
+  }, [sources, category, store.customAPIs, store.envSources]);
+
+  const loadFeed = useCallback(
+    async (targetPage = 1, append = false) => {
+      if (append) setLoadingMore(true);
+      else {
+        setLoading(true);
+        setActiveIndex(null);
+      }
+      try {
+        const res = await fetch('/api/shorts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sources: targetSources,
+            category,
+            page: targetPage,
+            allowAdult: adultEnabled,
+            customFeedUrl,
+          }),
+        });
+        if (!res.ok) throw new Error('拉取短剧流失败');
+        const data = (await res.json()) as { list?: ShortFeedItem[]; hasMore?: boolean };
+        const incoming = data.list ?? [];
+        setPage(targetPage);
+        setHasMore(Boolean(data.hasMore));
+        setItems((prev) => {
+          if (!append) return incoming;
+          const seen = new Set(prev.map((x) => x.title.toLowerCase()));
+          const merged = [...prev];
+          for (const it of incoming) {
+            if (!seen.has(it.title.toLowerCase())) {
+              seen.add(it.title.toLowerCase());
+              merged.push(it);
+            }
+          }
+          return merged;
+        });
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '短剧加载失败', 'error');
+        if (!append) setItems([]);
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [targetSources, category, adultEnabled, customFeedUrl, toast]
+  );
+
+  useEffect(() => {
+    if (targetSources.length > 0 || customFeedUrl) {
+      void loadFeed(1, false);
+    } else {
+      setItems([]);
+      setLoading(false);
+    }
+  }, [loadFeed, targetSources.length, customFeedUrl]);
+
+  const filteredItems = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (i) =>
+        i.title.toLowerCase().includes(q) ||
+        (i.typeName || '').toLowerCase().includes(q) ||
+        (i.sourceName || '').toLowerCase().includes(q)
+    );
+  }, [items, keyword]);
+
+  const current =
+    activeIndex !== null
+      ? filteredItems[activeIndex] ?? null
+      : restoredShort;
+  const currentEpisodes = current?.episodes && current.episodes.length > 1 ? current.episodes : null;
+  const activeVideoUrl = current
+    ? currentEpisodes?.[Math.min(episodeIndex, currentEpisodes.length - 1)] || current.videoUrl
+    : '';
+
+  useEffect(() => {
+    modalSnapshotRef.current = {
+      item: current,
+      epIdx: episodeIndex,
+      url: activeVideoUrl,
+      proxyPlayback: store.proxyPlayback,
+    };
+  }, [current, episodeIndex, activeVideoUrl, store.proxyPlayback]);
+
+  // 切换到不同短剧时重置集数与选集抽屉（如果是从悬浮小窗还原，则保留对应集数）
+  useEffect(() => {
+    if (preserveEpisodeOnOpenRef.current) {
+      preserveEpisodeOnOpenRef.current = false;
+      return;
+    }
+    setEpisodeIndex(0);
+    setEpisodeDrawerOpen(false);
+  }, [activeIndex, current?.id]);
+
+  const togglePlayPause = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) v.play().catch(() => {});
+    else v.pause();
+  }, []);
+
+  const buildShortMiniSession = useCallback(
+    (item: ShortFeedItem, epIdx: number, videoUrl: string, sec: number, autoPlayOnSwitch = false) => {
+      try {
+        sessionStorage.setItem(MINI_SHORT_CACHE_KEY, JSON.stringify(item));
+      } catch { /* 忽略 */ }
+      const totalEp = item.episodes && item.episodes.length > 1 ? item.episodes.length : 1;
+      return {
+        mode: 'vod' as const,
+        badgeLabel: '短剧',
+        shortsId: item.id,
+        shortsEp: epIdx,
+        watchHref: `/shorts?short=${encodeURIComponent(item.id)}&ep=${epIdx}`,
+        url: videoUrl,
+        title: item.title,
+        episodeLabel: totalEp > 1 ? `第${epIdx + 1}集` : item.typeName || '短剧',
+        currentTime: Math.max(0, sec),
+        proxyPlayback: store.proxyPlayback,
+        autoPlayOnSwitch,
+      };
+    },
+    [store.proxyPlayback]
+  );
+
+  const minimizeToMiniPlayer = useCallback(() => {
+    const snap = modalSnapshotRef.current;
+    if (snap.item && snap.url) {
+      useMiniPlayerStore
+        .getState()
+        .openMiniPlayer(buildShortMiniSession(snap.item, snap.epIdx, snap.url, currentTimeRef.current || 0, false));
+    }
+    setActiveIndex(null);
+    setRestoredShort(null);
+  }, [buildShortMiniSession]);
+
+  const closeModalCompletely = useCallback(() => {
+    setActiveIndex(null);
+    setRestoredShort(null);
+  }, []);
+
+  const openShortCard = useCallback(
+    (item: ShortFeedItem, idx: number) => {
+      // 若当前短剧悬浮小窗已打开，点选别的短剧直接在该小窗里无缝切换播放
+      const activeMiniVod = useMiniPlayerStore.getState().vod;
+      if (activeMiniVod?.shortsId) {
+        const url = item.episodes?.[0] || item.videoUrl;
+        useMiniPlayerStore.getState().openMiniPlayer(buildShortMiniSession(item, 0, url, 0, true));
+        toast(`已在悬浮小窗切换：${item.title}`, 'success');
+        return;
+      }
+      initialStartTimeRef.current = 0;
+      currentTimeRef.current = 0;
+      setRestoredShort(null);
+      setActiveIndex(idx);
+    },
+    [buildShortMiniSession, toast]
+  );
+
+  // 离开 /shorts 页面时若短剧弹窗仍开着，自动缩成悬浮小窗
+  useEffect(() => {
+    return () => {
+      const snap = modalSnapshotRef.current;
+      if (snap.item && snap.url) {
+        try {
+          sessionStorage.setItem(MINI_SHORT_CACHE_KEY, JSON.stringify(snap.item));
+        } catch { /* 忽略 */ }
+        const totalEp = snap.item.episodes && snap.item.episodes.length > 1 ? snap.item.episodes.length : 1;
+        useMiniPlayerStore.getState().openMiniPlayer({
+          mode: 'vod',
+          badgeLabel: '短剧',
+          shortsId: snap.item.id,
+          shortsEp: snap.epIdx,
+          watchHref: `/shorts?short=${encodeURIComponent(snap.item.id)}&ep=${snap.epIdx}`,
+          url: snap.url,
+          title: snap.item.title,
+          episodeLabel: totalEp > 1 ? `第${snap.epIdx + 1}集` : snap.item.typeName || '短剧',
+          currentTime: Math.max(0, currentTimeRef.current || 0),
+          proxyPlayback: snap.proxyPlayback,
+        });
+      }
+    };
+  }, []);
+
+  // 从悬浮小窗点击「回到播放」还原短剧大窗（含跨页带 ?short=... 返回）
+  const restoreShortModal = useCallback(
+    (shortsId: string, ep: number, startSec: number) => {
+      const idx = filteredItems.findIndex((i) => i.id === shortsId);
+      preserveEpisodeOnOpenRef.current = true;
+      initialStartTimeRef.current = Math.max(0, startSec || 0);
+      currentTimeRef.current = initialStartTimeRef.current;
+      setEpisodeIndex(Math.max(0, ep || 0));
+      setEpisodeDrawerOpen(false);
+      if (idx >= 0) {
+        setRestoredShort(null);
+        setActiveIndex(idx);
+        return;
+      }
+      try {
+        const raw = sessionStorage.getItem(MINI_SHORT_CACHE_KEY);
+        if (raw) {
+          const cached = JSON.parse(raw) as ShortFeedItem;
+          if (cached?.id === shortsId) {
+            setRestoredShort(cached);
+            setActiveIndex(null);
+          }
+        }
+      } catch { /* 忽略 */ }
+    },
+    [filteredItems]
+  );
+
+  useEffect(() => {
+    const onRestore = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ shortsId?: string; ep?: number; currentTime?: number }>).detail;
+      if (!detail?.shortsId) return;
+      restoreShortModal(detail.shortsId, detail.ep ?? 0, detail.currentTime ?? 0);
+    };
+    window.addEventListener(SHORTS_RESTORE_EVENT, onRestore);
+    return () => window.removeEventListener(SHORTS_RESTORE_EVENT, onRestore);
+  }, [restoreShortModal]);
+
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const shortId = sp.get('short');
+      if (shortId) {
+        const ep = Number(sp.get('ep')) || 0;
+        const t = Number(sp.get('t')) || 0;
+        restoreShortModal(shortId, ep, t);
+        window.history.replaceState(null, '', '/shorts');
+      }
+    } catch { /* 忽略 */ }
+  }, [restoreShortModal]);
+
+  const handleVideoEnded = useCallback(() => {
+    if (currentEpisodes && episodeIndex < currentEpisodes.length - 1) {
+      setEpisodeIndex((e) => e + 1);
+      return;
+    }
+    setActiveIndex((i) => {
+      if (i === null || filteredItems.length === 0) return i;
+      return i < filteredItems.length - 1 ? i + 1 : 0;
+    });
+  }, [currentEpisodes, episodeIndex, filteredItems.length]);
+
+  const goPrev = useCallback(() => {
+    setRestoredShort(null);
+    setActiveIndex((i) => (i !== null && i > 0 ? i - 1 : i));
+  }, []);
+
+  const goNext = useCallback(() => {
+    setRestoredShort(null);
+    setActiveIndex((i) => {
+      if (i === null || filteredItems.length === 0) return i;
+      return i < filteredItems.length - 1 ? i + 1 : 0;
+    });
+  }, [filteredItems.length]);
+
+  // 弹窗打开期间自动聚焦弹窗容器，并在捕获阶段拦截播放器快捷键（避免与 <video controls> 原生按键或聚焦按钮冲突）
+  useEffect(() => {
+    if (!current) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialogRef.current?.focus({ preventScroll: true });
+
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const key = e.key;
+      const lower = key.toLowerCase();
+
+      if (key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        minimizeToMiniPlayer();
+      } else if (e.altKey && key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        setEpisodeIndex((ep) => Math.max(0, ep - 1));
+      } else if (e.altKey && key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (currentEpisodes) setEpisodeIndex((ep) => Math.min(currentEpisodes.length - 1, ep + 1));
+      } else if (key === '[') {
+        e.preventDefault();
+        e.stopPropagation();
+        setEpisodeIndex((ep) => Math.max(0, ep - 1));
+      } else if (key === ']') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (currentEpisodes) setEpisodeIndex((ep) => Math.min(currentEpisodes.length - 1, ep + 1));
+      } else if (key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        const v = videoRef.current;
+        if (v) v.currentTime = Math.max(0, (v.currentTime || 0) - 5);
+      } else if (key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        const v = videoRef.current;
+        if (v) {
+          const cap = Number.isFinite(v.duration) ? v.duration : (v.currentTime || 0) + 5;
+          v.currentTime = Math.min(cap, (v.currentTime || 0) + 5);
+        }
+      } else if (key === 'ArrowDown' || lower === 'j') {
+        e.preventDefault();
+        e.stopPropagation();
+        goNext();
+      } else if (key === 'ArrowUp' || lower === 'k') {
+        e.preventDefault();
+        e.stopPropagation();
+        goPrev();
+      } else if (key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        togglePlayPause();
+      } else if (lower === 'm') {
+        e.preventDefault();
+        e.stopPropagation();
+        setMuted((m) => !m);
+      } else if (lower === 'f') {
+        e.preventDefault();
+        e.stopPropagation();
+        const v = videoRef.current;
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        } else if (v?.requestFullscreen) {
+          void v.requestFullscreen().catch(() => {});
+        }
+      } else if (lower === 'e' && currentEpisodes) {
+        e.preventDefault();
+        e.stopPropagation();
+        setEpisodeDrawerOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [current, currentEpisodes, goNext, goPrev, minimizeToMiniPlayer, togglePlayPause]);
+
+  // 挂载弹窗内当前视频流（支持多集短剧切换 + HLS & MP4 + 自动代理兜底）
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !current || !activeVideoUrl) return;
+
+    setPaused(false);
+    const rawUrl = activeVideoUrl;
+    const proxyOf = (u: string) => `/api/proxy?url=${encodeURIComponent(u)}`;
+    const startUrl = store.proxyPlayback && !rawUrl.startsWith('/api/') ? proxyOf(rawUrl) : rawUrl;
+
+    const seekSec = initialStartTimeRef.current;
+    initialStartTimeRef.current = 0;
+
+    const onPlay = () => setPaused(false);
+    const onPause = () => setPaused(true);
+    const onTimeUpdate = () => {
+      currentTimeRef.current = video.currentTime || 0;
+    };
+    const onLoadedMeta = () => {
+      if (seekSec > 1 && Number.isFinite(video.duration) && seekSec < video.duration - 1) {
+        try {
+          video.currentTime = seekSec;
+        } catch { /* 忽略 */ }
+      }
+    };
+    video.addEventListener('play', onPlay);
+    video.addEventListener('pause', onPause);
+    video.addEventListener('timeupdate', onTimeUpdate);
+    video.addEventListener('loadedmetadata', onLoadedMeta);
+
+    const mount = (srcUrl: string, allowFallback: boolean) => {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+
+      if (/\.(mp4|webm|m4v|mov)(\?|$)/i.test(srcUrl)) {
+        video.src = srcUrl;
+        video.load();
+        video.play().catch(() => {});
+        return;
+      }
+
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          maxBufferLength: 15,
+          maxMaxBufferLength: 30,
+          startPosition: seekSec > 1 ? seekSec : -1,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(srcUrl);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          video.play().catch(() => {});
+        });
+        hls.on(Hls.Events.ERROR, (_e, data) => {
+          if (data.fatal && allowFallback && !srcUrl.startsWith('/api/')) {
+            mount(proxyOf(rawUrl), false);
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = srcUrl;
+        video.load();
+        video.play().catch(() => {});
+      }
+    };
+
+    mount(startUrl, !startUrl.startsWith('/api/'));
+
+    return () => {
+      video.removeEventListener('play', onPlay);
+      video.removeEventListener('pause', onPause);
+      video.removeEventListener('timeupdate', onTimeUpdate);
+      video.removeEventListener('loadedmetadata', onLoadedMeta);
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch { /* 忽略 */ }
+    };
+  }, [current, activeVideoUrl, store.proxyPlayback]);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.muted = muted;
+  }, [muted]);
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (episodeDrawerOpen) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 380) return;
+    if (Math.abs(e.deltaY) < 25) return;
+    wheelLockRef.current = now;
+    if (e.deltaY > 0) goNext();
+    else goPrev();
+  };
+
+  const fullWatchHref =
+    current && current.vodId && current.sourceKey !== 'custom_short'
+      ? buildWatchUrl({
+          sourceKey: current.sourceKey,
+          vodId: current.vodId,
+          index: 0,
+          title: current.title,
+          sourceUrl: current.sourceUrl,
+        })
+      : null;
+
+  const activeCategoryMeta = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-surface">
+      <Header showSearch={false} />
+
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {/* 顶部分类与筛选控制栏 */}
+        <section className="rounded-2xl border border-line/70 bg-surface-raised/60 p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 className="text-lg font-bold text-content flex items-center gap-2">
+                <span>短剧大厅</span>
+                <span className="text-xs font-normal text-faint">纯净短剧专区 · 点开即播、支持选集与上下连刷</span>
+              </h1>
+              <p className="text-xs text-faint mt-0.5">{activeCategoryMeta.desc}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-44 sm:w-52">
+                <input
+                  type="text"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder="筛选当前列表..."
+                  className="input h-8 w-full pr-7 text-xs"
+                />
+                {keyword && (
+                  <button
+                    type="button"
+                    onClick={() => setKeyword('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-faint hover:text-content"
+                    aria-label="清空筛选"
+                  >
+                    <Icon name="close" className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void loadFeed(page >= 6 ? 1 : page + 1, false)}
+                className="btn-ghost btn-sm text-xs border border-line/70"
+                title="翻页拉取下一批全新内容"
+              >
+                换一批
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFeedBoxOpen((v) => !v)}
+                className={cn(
+                  'btn-ghost btn-sm text-xs border border-line/70',
+                  feedBoxOpen && 'bg-chip text-content'
+                )}
+              >
+                自定义源
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line/50">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibleCategories.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setCategory(c.id)}
+                  className={cn(
+                    'px-3.5 py-1.5 rounded-xl text-xs font-medium transition-colors',
+                    category === c.id
+                      ? c.adultOnly
+                        ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30 font-semibold'
+                        : 'bg-accent text-on-accent shadow-sm'
+                      : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                  )}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 text-xs text-faint">
+              <span className="tabular-nums">共 {filteredItems.length} 条</span>
+              {(category !== 'all' || keyword) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategory('all');
+                    setKeyword('');
+                  }}
+                  className="text-accent hover:underline"
+                >
+                  清空筛选
+                </button>
+              )}
+            </div>
+          </div>
+
+          {feedBoxOpen && (
+            <div className="pt-2 border-t border-line/50 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">
+              <span className="text-muted shrink-0">自定义短视频 JSON 接口：</span>
+              <input
+                type="url"
+                value={customDraft}
+                onChange={(e) => setCustomDraft(e.target.value)}
+                placeholder="https://example.com/shorts.json（返回 { list: [{ title, videoUrl, cover }] }）"
+                className="input h-8 flex-1 text-xs"
+              />
+              <button
+                type="button"
+                className="btn-primary btn-sm shrink-0"
+                onClick={() => {
+                  const trimmed = customDraft.trim();
+                  setCustomFeedUrl(trimmed);
+                  try {
+                    localStorage.setItem(CUSTOM_FEED_KEY, trimmed);
+                  } catch { /* 忽略 */ }
+                  setFeedBoxOpen(false);
+                  toast(trimmed ? '已保存自定义短视频源' : '已清空自定义短视频源', 'success');
+                }}
+              >
+                保存并刷新
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* 分类浏览海报卡片墙：点任意卡片弹出刷流大窗 */}
+        {loading ? (
+          <LoadingState label="正在聚合热门短剧..." />
+        ) : filteredItems.length === 0 ? (
+          <EmptyState
+            variant="plain"
+            title="当前分区暂无短剧"
+            description="可切换上方分区、点击「换一批」，或添加自定义短剧 JSON 源"
+          />
+        ) : (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
+              {filteredItems.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => openShortCard(item, idx)}
+                  className="group card text-left flex flex-col overflow-hidden hover:border-accent/60 transition-all"
+                >
+                  <div className={cn('relative aspect-[3/4] w-full overflow-hidden', store.coverAspect === 'original' ? 'bg-black/45' : 'bg-chip')}>
+                    {item.cover ? (
+                      <SmartImage
+                        url={item.cover}
+                        mode={store.imageProxyMode}
+                        customProxy={store.customImageProxy}
+                        alt={item.title}
+                        className={cn(
+                          'w-full h-full group-hover:scale-105 transition-transform duration-300',
+                          store.coverAspect === 'original' ? 'object-contain' : 'object-cover'
+                        )}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-faint text-xs">
+                        点击播放
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
+
+                    {item.typeName && (
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[10px] text-amber-300 font-medium max-w-[70%] truncate">
+                        {item.typeName}
+                      </span>
+                    )}
+                    {item.episodeCount && item.episodeCount > 1 && (
+                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-accent/90 text-on-accent text-[10px] font-semibold">
+                        {item.episodeCount}集
+                      </span>
+                    )}
+
+                    {/* 悬停播放按钮 */}
+                    <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                      <span className="w-11 h-11 rounded-full bg-accent/90 text-on-accent flex items-center justify-center text-sm shadow-xl">
+                        ▶
+                      </span>
+                    </div>
+
+                    <div className="absolute bottom-2 inset-x-2 text-[10px] text-white/85 truncate">
+                      {item.remarks || item.sourceName}
+                    </div>
+                  </div>
+
+                  <div className="p-2.5">
+                    <p className="text-xs font-semibold text-content line-clamp-2 group-hover:text-accent transition-colors leading-snug">
+                      {item.title}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+            {hasMore && !keyword && (
+              <div className="flex justify-center pt-3">
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => void loadFeed(page + 1, true)}
+                  className="btn-ghost btn-sm border border-line px-6"
+                >
+                  {loadingMore ? '正在加载更多...' : `加载更多（当前已加载 ${items.length} 条）`}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      <SiteFooter />
+
+      {/* ==================== 弹出式沉浸刷流弹窗（滚轮 / ↑↓ / 触摸上下滑连刷，点别处缩为悬浮小窗） ==================== */}
+      {current && (
+        <div
+          ref={dialogRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`正在刷看 ${current.title}`}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md animate-fade-in select-none outline-none"
+          onWheel={handleWheel}
+          onTouchStart={(e) => {
+            touchStartYRef.current = e.touches[0]?.clientY ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const start = touchStartYRef.current;
+            const end = e.changedTouches[0]?.clientY ?? null;
+            touchStartYRef.current = null;
+            if (start == null || end == null) return;
+            if (start - end > 50) goNext();
+            else if (end - start > 50) goPrev();
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) minimizeToMiniPlayer();
+          }}
+        >
+          <div className="relative h-[84vh] max-h-[800px] w-full max-w-[520px] flex items-center justify-center gap-3">
+            {/* 视频主卡 */}
+            <div className="relative w-full h-full rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl">
+              {/* 顶部悬浮信息与缩小/关闭按钮 */}
+              <div className="absolute top-0 inset-x-0 z-10 flex items-center justify-between gap-2 px-3.5 py-2.5 bg-gradient-to-b from-black/75 to-transparent">
+                <div className="flex items-center gap-2 min-w-0">
+                  {activeIndex !== null && (
+                    <span className="text-xs text-white/85 tabular-nums shrink-0">
+                      {activeIndex + 1} / {filteredItems.length}
+                    </span>
+                  )}
+                  {currentEpisodes && (
+                    <button
+                      type="button"
+                      onClick={() => setEpisodeDrawerOpen((v) => !v)}
+                      className="px-2 py-0.5 rounded-full bg-accent/90 text-on-accent text-[11px] font-semibold tabular-nums hover:opacity-90 transition-opacity"
+                    >
+                      第 {episodeIndex + 1}/{currentEpisodes.length} 集 ▾
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={minimizeToMiniPlayer}
+                    className="px-2.5 py-1 rounded-full bg-black/50 hover:bg-black/80 text-white/90 text-[11px] transition-colors"
+                    title="缩小为可拖拽悬浮小窗 (Esc)"
+                  >
+                    悬浮小窗
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeModalCompletely}
+                    className="w-8 h-8 rounded-full bg-black/50 hover:bg-black/80 text-white flex items-center justify-center transition-colors"
+                    aria-label="停止并关闭刷流弹窗"
+                    title="停止并关闭"
+                  >
+                    <Icon name="close" className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <video
+                ref={videoRef}
+                playsInline
+                controls
+                onEnded={handleVideoEnded}
+                className="w-full h-full object-contain"
+              />
+
+              {/* 独立中间点击热区：彻底避免 <video controls> 点击画面产生“暂停→立刻恢复播放”双翻转 */}
+              <div
+                onClick={togglePlayPause}
+                className="absolute inset-x-0 top-12 bottom-12 z-[5] cursor-pointer flex items-center justify-center"
+                title={paused ? '点击继续播放' : '点击暂停'}
+              >
+                {paused && (
+                  <span className="w-14 h-14 rounded-full bg-black/65 border border-white/25 text-white text-xl flex items-center justify-center shadow-2xl backdrop-blur-sm">
+                    ▶
+                  </span>
+                )}
+              </div>
+
+              {/* 多集短剧内嵌选集浮层 */}
+              {currentEpisodes && episodeDrawerOpen && (
+                <div
+                  className="absolute inset-x-0 bottom-0 z-20 max-h-[62%] bg-surface/95 backdrop-blur-md border-t border-line rounded-t-2xl p-4 flex flex-col animate-slide-up"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-content">选集</span>
+                      <span className="text-xs text-faint tabular-nums">
+                        第 {episodeIndex + 1} / {currentEpisodes.length} 集
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={episodeIndex <= 0}
+                        onClick={() => setEpisodeIndex((e) => Math.max(0, e - 1))}
+                        className="btn-ghost btn-sm text-xs disabled:opacity-35"
+                      >
+                        上一集
+                      </button>
+                      <button
+                        type="button"
+                        disabled={episodeIndex >= currentEpisodes.length - 1}
+                        onClick={() => setEpisodeIndex((e) => Math.min(currentEpisodes.length - 1, e + 1))}
+                        className="btn-ghost btn-sm text-xs disabled:opacity-35"
+                      >
+                        下一集
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          enqueueBatchDownloads(
+                            currentEpisodes.map((epUrl, idx) => ({
+                              url: epUrl,
+                              title: `${current.title} 第${idx + 1}集`,
+                              format: 'MP4',
+                            }))
+                          );
+                        }}
+                        className="btn-ghost btn-sm text-xs text-accent hover:bg-accent/15"
+                        title={`一键将全部 ${currentEpisodes.length} 集加入下载队列`}
+                      >
+                        全集下载
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEpisodeDrawerOpen(false)}
+                        className="p-1 rounded-lg text-muted hover:text-content hover:bg-hover"
+                        aria-label="收起选集"
+                      >
+                        <Icon name="close" className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin grid grid-cols-5 sm:grid-cols-6 gap-1.5 pr-1">
+                    {currentEpisodes.map((_, epIdx) => (
+                      <button
+                        key={epIdx}
+                        type="button"
+                        onClick={() => {
+                          setEpisodeIndex(epIdx);
+                          setEpisodeDrawerOpen(false);
+                        }}
+                        className={cn(
+                          'py-1.5 rounded-lg text-xs font-medium tabular-nums transition-colors',
+                          epIdx === episodeIndex
+                            ? 'bg-accent text-on-accent shadow-sm'
+                            : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                        )}
+                      >
+                        {epIdx + 1}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 底部标题浮层 */}
+              <div className="pointer-events-none absolute inset-x-0 bottom-11 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-4 pt-10 pb-3">
+                <div className="flex items-center gap-1.5 mb-1">
+                  {current.typeName && (
+                    <span className="px-2 py-0.5 rounded-full bg-accent/25 text-amber-300 text-[10px] font-medium">
+                      {current.typeName}
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[10px]">
+                    {current.sourceName}
+                  </span>
+                  {current.episodeCount && current.episodeCount > 1 && (
+                    <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[10px]">
+                      共 {current.episodeCount} 集
+                    </span>
+                  )}
+                </div>
+                <h2 className="text-sm sm:text-base font-bold text-white line-clamp-2 drop-shadow">
+                  {current.title}
+                </h2>
+                {current.remarks && (
+                  <p className="text-[11px] text-white/75 mt-0.5 truncate">{current.remarks}</p>
+                )}
+              </div>
+            </div>
+
+              {/* 右侧快捷刷流控制栏 */}
+            <div className="hidden sm:flex flex-col items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={togglePlayPause}
+                className={cn(
+                  'w-11 h-11 rounded-full border text-xs font-semibold transition-colors flex items-center justify-center',
+                  paused
+                    ? 'bg-accent border-accent text-on-accent'
+                    : 'bg-surface-raised border-line text-content hover:border-accent hover:text-accent'
+                )}
+                title={paused ? '继续播放 (Space)' : '暂停 (Space)'}
+                aria-label={paused ? '继续播放' : '暂停'}
+              >
+                {paused ? '▶' : '❚❚'}
+              </button>
+              <button
+                type="button"
+                disabled={activeIndex === null || activeIndex <= 0}
+                onClick={goPrev}
+                className="w-11 h-11 rounded-full bg-surface-raised border border-line text-content hover:border-accent hover:text-accent transition-colors disabled:opacity-35 flex items-center justify-center"
+                title="上一条（↑）"
+                aria-label="上一条"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                onClick={goNext}
+                className="w-11 h-11 rounded-full bg-surface-raised border border-line text-content hover:border-accent hover:text-accent transition-colors flex items-center justify-center"
+                title="下一条（↓）"
+                aria-label="下一条"
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                onClick={() => setMuted((m) => !m)}
+                className="w-11 h-11 rounded-full bg-surface-raised border border-line text-xs text-muted hover:text-content hover:border-accent transition-colors flex items-center justify-center"
+                title={muted ? '取消静音 (M)' : '静音 (M)'}
+              >
+                {muted ? '静音' : '有声'}
+              </button>
+              {currentEpisodes && (
+                <button
+                  type="button"
+                  onClick={() => setEpisodeDrawerOpen((v) => !v)}
+                  className={cn(
+                    'w-11 h-11 rounded-full border text-xs font-semibold transition-colors flex items-center justify-center',
+                    episodeDrawerOpen
+                      ? 'bg-accent border-accent text-on-accent'
+                      : 'bg-surface-raised border-line text-content hover:border-accent hover:text-accent'
+                  )}
+                  title={`选集（共 ${currentEpisodes.length} 集）`}
+                >
+                  选集
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  enqueueDownload({
+                    url: activeVideoUrl || current.videoUrl,
+                    title: currentEpisodes ? `${current.title} 第${episodeIndex + 1}集` : current.title,
+                    format: 'MP4',
+                  });
+                }}
+                className="w-11 h-11 rounded-full bg-surface-raised border border-line text-muted hover:text-accent hover:border-accent transition-colors flex items-center justify-center"
+                title="下载本条视频为 MP4"
+                aria-label="下载本条视频"
+              >
+                <Icon name="download" className="w-4 h-4" />
+              </button>
+              {fullWatchHref && (
+                <Link
+                  href={fullWatchHref}
+                  className="px-2.5 py-2 rounded-xl bg-accent/15 border border-accent/40 text-accent text-[11px] font-medium hover:bg-accent hover:text-white transition-colors text-center leading-tight"
+                  title="打开点播剧场大窗看全集"
+                >
+                  看全集
+                </Link>
+              )}
+            </div>
+          </div>
+
+          {/* 底部键盘快捷键提示条 */}
+          <div className="hidden sm:flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-2.5 text-[11px] text-white/60">
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">Space</kbd> 暂停/播放</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">← →</kbd> 快退/进5s</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">↑ ↓</kbd> 上/下一部</span>
+            {currentEpisodes && (
+              <>
+                <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">[ ]</kbd> 上/下一集</span>
+                <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">E</kbd> 选集</span>
+              </>
+            )}
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">M</kbd> 静音</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">F</kbd> 全屏</span>
+            <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">Esc</kbd> 悬浮小窗</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

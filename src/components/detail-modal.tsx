@@ -8,6 +8,7 @@ import { buildWatchUrl } from '@/lib/utils';
 import { formatRemarks } from '@/lib/remarks';
 import { SmartImage } from './smart-image';
 import { useAppStore, resolveSource } from '@/lib/store';
+import { useMiniPlayerStore } from '@/lib/mini-player';
 import { useToast } from './toast';
 import { cn } from '@/lib/utils';
 import { addSearchHistory } from '@/lib/db';
@@ -98,15 +99,31 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   const play = (index: number) => {
     if (!detail || !detail.episodes[index]) return;
     addSearchHistory(item.name).catch(() => {});
-    router.push(
-      buildWatchUrl({
-        sourceKey: item.sourceKey,
-        vodId: item.vodId,
-        index,
+    const watchHref = buildWatchUrl({
+      sourceKey: item.sourceKey,
+      vodId: item.vodId,
+      index,
+      title: item.name,
+      sourceUrl: item.sourceUrl,
+    });
+    // 若点播悬浮小窗正在播放，选新源/新集直接在该小窗里无缝切换
+    const curVod = useMiniPlayerStore.getState().vod;
+    if (curVod && !curVod.mvId && !curVod.shortsId) {
+      useMiniPlayerStore.getState().openMiniPlayer({
+        mode: 'vod',
+        watchHref,
+        url: detail.episodes[index],
         title: item.name,
-        sourceUrl: item.sourceUrl,
-      })
-    );
+        episodeLabel: detail.episodes.length > 1 ? `第${index + 1}集` : undefined,
+        currentTime: 0,
+        proxyPlayback: store.proxyPlayback,
+        autoPlayOnSwitch: true,
+      });
+      toast(`已在悬浮小窗切换：${item.name}`, 'success');
+      onClose();
+      return;
+    }
+    router.push(watchHref);
   };
 
   const copyLinks = async () => {

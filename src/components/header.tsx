@@ -177,6 +177,12 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
+            <HeaderLink href="/music" active={pathname === '/music'}>
+              音乐
+            </HeaderLink>
+            <HeaderLink href="/shorts" active={pathname === '/shorts'}>
+              短剧
+            </HeaderLink>
             <HeaderLink href="/about" active={pathname === '/about'}>
               关于
             </HeaderLink>
@@ -236,6 +242,12 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               </MenuRow>
               <MenuRow href="/live" active={pathname === '/live'} icon="bolt" onNavigate={closeMenu}>
                 直播
+              </MenuRow>
+              <MenuRow href="/music" active={pathname === '/music'} icon="bolt" onNavigate={closeMenu}>
+                音乐
+              </MenuRow>
+              <MenuRow href="/shorts" active={pathname === '/shorts'} icon="bolt" onNavigate={closeMenu}>
+                短剧
               </MenuRow>
               <MenuRow href="/about" active={pathname === '/about'} icon="alert" onNavigate={closeMenu}>
                 关于

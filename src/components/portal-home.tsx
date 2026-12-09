@@ -19,13 +19,15 @@ import { DoubanCard } from './video-card';
 import { Icon, type IconName } from './icon';
 import { useInView } from './use-in-view';
 import { useWatchlistStore } from '@/lib/watchlist';
+import { trySwitchVodMiniPlayer, useMiniPlayerStore } from '@/lib/mini-player';
+import type { DoubanCategory } from '@/lib/douban-categories';
 import { ProxyHint } from './proxy-hint';
 
 interface PortalHomeProps {
   /** 点击任意影片卡片：触发全源搜索播放 */
   onPickTitle: (title: string) => void;
   /** 点击频道快捷入口或楼层「更多」：切到多维片库筛选 */
-  onOpenDiscover: (category?: string) => void;
+  onOpenDiscover: (category?: string, customCatId?: string) => void;
 }
 
 type VideoPlatform = '腾讯视频' | '爱奇艺' | '优酷' | '芒果TV' | '哔哩哔哩' | 'Netflix';
@@ -56,6 +58,8 @@ const SIDEBAR_CHANNELS: Array<{
   { label: '热门综艺', category: '综艺', icon: 'clock' },
   { label: '纪录片', category: '纪录片', icon: 'alert' },
   { label: '电视直播', href: '/live', icon: 'bolt', badge: 'LIVE' },
+  { label: '音乐大厅', href: '/music', icon: 'bolt', badge: 'HiFi' },
+  { label: '短剧大厅', href: '/shorts', icon: 'bolt', badge: '短剧' },
 ];
 
 /**
@@ -67,6 +71,8 @@ const SIDEBAR_CHANNELS: Array<{
 export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const originalCover = useAppStore((s) => s.coverAspect === 'original');
+  const doubanCategories = useAppStore((s) => s.doubanCategories);
   const selectedKeys = useAppStore((s) => s.selectedKeys);
   const customAPIs = useAppStore((s) => s.customAPIs);
   const envSources = useAppStore((s) => s.envSources);
@@ -281,7 +287,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                 href={ch.href}
                 className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-card border border-line hover:border-accent/50 text-xs font-medium text-content transition-colors"
               >
-                <span className="live-dot" aria-hidden />
+                {ch.href === '/live' && <span className="live-dot" aria-hidden />}
                 {ch.label}
               </Link>
             ) : (
@@ -343,6 +349,20 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   <div key={h.id} className="group relative">
                     <Link
                       href={watchHref}
+                      onClick={(e) => {
+                        const curVod = useMiniPlayerStore.getState().vod;
+                        if (curVod && !curVod.mvId && !curVod.shortsId) {
+                          e.preventDefault();
+                          void trySwitchVodMiniPlayer({
+                            sourceKey: h.sourceKey,
+                            vodId: h.vodId,
+                            title: h.title,
+                            watchHref,
+                            index: h.episodeIndex,
+                            position: h.playbackPosition,
+                          });
+                        }
+                      }}
                       className="card hover:border-accent/40 flex flex-col h-full"
                     >
                       <div className="relative aspect-[16/10] bg-chip overflow-hidden">
@@ -556,16 +576,29 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                     <Link
                       key={item.id}
                       href={watchHref}
+                      onClick={(e) => {
+                        const curVod = useMiniPlayerStore.getState().vod;
+                        if (curVod && !curVod.mvId && !curVod.shortsId) {
+                          e.preventDefault();
+                          void trySwitchVodMiniPlayer({
+                            sourceKey: item.sourceKey,
+                            vodId: item.vodId,
+                            title: item.title,
+                            watchHref,
+                            index: 0,
+                          });
+                        }
+                      }}
                       className="card cursor-pointer hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                     >
-                      <div className="relative aspect-[2/3] bg-chip">
+                      <div className={cn('relative aspect-[2/3]', originalCover ? 'bg-black/45' : 'bg-chip')}>
                         {item.cover ? (
                           <SmartImage
                             url={item.cover}
                             mode={imageProxyMode}
                             customProxy={customImageProxy}
                             alt={item.title}
-                            className="w-full h-full object-cover"
+                            className={originalCover ? 'w-full h-full object-contain' : 'w-full h-full object-cover'}
                           />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-faint text-xs">
@@ -654,7 +687,67 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             onMore={() => onOpenDiscover('电影')}
           />
         </div>
+
+        {/* 10. 用户自建 / 保存的多维精选栏目（#993） */}
+        {doubanCategories.map((cat) => (
+          <CustomCategoryRail
+            key={cat.id}
+            cat={cat}
+            onPick={onPickTitle}
+            onMore={() => onOpenDiscover(cat.type === 'tv' ? '电视剧' : '电影', cat.id)}
+          />
+        ))}
       </div>
+    </div>
+  );
+}
+
+function CustomCategoryRail({
+  cat,
+  onPick,
+  onMore,
+}: {
+  cat: DoubanCategory;
+  onPick: (title: string) => void;
+  onMore: () => void;
+}) {
+  const { ref, inView } = useInView<HTMLDivElement>(true);
+  const hasDiscoverSpec = Boolean(cat.genres?.length || cat.countries || cat.yearRange || cat.sort || cat.scoreRange);
+  const query = useQuery({
+    queryKey: ['portal-custom-cat', cat.id, cat.type, cat.tag, cat.genres?.join(','), cat.countries, cat.yearRange, cat.sort, cat.scoreRange],
+    queryFn: ({ signal }) =>
+      hasDiscoverSpec
+        ? api.doubanDiscover(
+            {
+              category: cat.type === 'tv' ? '电视剧' : '电影',
+              genres: cat.genres?.join(',') || undefined,
+              countries: cat.countries || undefined,
+              yearRange: cat.yearRange || undefined,
+              sort: cat.sort ?? 'U',
+              range: cat.scoreRange ?? '0,10',
+              start: 0,
+            },
+            signal
+          )
+        : api.douban(cat.type, cat.tag, 0, 18, signal),
+    enabled: inView,
+    staleTime: 8 * 60_000,
+  });
+
+  const subtitle = [cat.countries, ...(cat.genres ?? []), cat.yearRange ? cat.yearRange.replace(',', '-') : '']
+    .filter(Boolean)
+    .join(' · ') || `自定义栏目 · ${cat.tag}`;
+
+  return (
+    <div ref={ref}>
+      <DoubanRail
+        title={cat.name}
+        subtitle={subtitle}
+        items={(query.data?.items ?? []).slice(0, 16)}
+        loading={!inView || query.isLoading}
+        onPick={onPick}
+        onMore={onMore}
+      />
     </div>
   );
 }

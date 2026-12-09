@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>光影 · LuminaTV</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c0c0f;
+      --card: #16161d;
+      --chip: #20202b;
+      --line: #2d2d3b;
+      --accent: #f59e0b;
+      --text: #f4f4f6;
+      --muted: #a1a1b2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top right, rgba(245, 158, 11, 0.14), transparent 45%), var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 720px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 24px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #22d3ee, #6366f1 55%, #ec4899);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 20px;
+      color: #fff;
+      box-shadow: 0 8px 20px rgba(99, 102, 241, 0.35);
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .device-pill {
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--chip);
+      border: 1px solid var(--line);
+      color: var(--accent);
+      white-space: nowrap;
+    }
+    .input-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    input[type="url"] {
+      flex: 1 1 240px;
+      min-width: 0;
+      height: 44px;
+      padding: 0 14px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: #0f0f15;
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    input[type="url"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
+    button {
+      height: 44px;
+      padding: 0 18px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--chip);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      outline: none;
+      transition: transform 0.12s, border-color 0.12s, background 0.12s;
+    }
+    button:focus, button:focus-visible {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.45);
+      transform: scale(1.02);
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #111;
+      border-color: var(--accent);
+    }
+    .section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 18px 0 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 10px;
+    }
+    .server-btn {
+      height: auto;
+      padding: 12px 14px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      width: 100%;
+    }
+    .server-name { font-size: 14px; font-weight: 600; color: var(--text); }
+    .server-url { font-size: 12px; color: var(--muted); word-break: break-all; }
+    .tip {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+    .error-msg {
+      margin-bottom: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(244, 63, 94, 0.14);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      color: #fda4af;
+      font-size: 12px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="head">
+      <div class="brand">
+        <div class="logo">L</div>
+        <div>
+          <h1>光影 · LuminaTV</h1>
+          <p class="sub">安卓全端版（支持 Android TV 遥控 / 平板 / 手机）</p>
+        </div>
+      </div>
+      <span id="deviceBadge" class="device-pill">正在识别设备...</span>
+    </div>
+
+    <div id="errBox" class="error-msg"></div>
+
+    <div style="margin-bottom: 16px; padding: 14px; border-radius: 14px; background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.35); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+      <div>
+        <div style="font-size: 14px; font-weight: 700; color: #fbbf24;">本机独立运行模式（推荐）</div>
+        <div style="font-size: 12px; color: var(--muted); margin-top: 2px;">内置轻量本地代理网关与加密源库，无需电脑或 NAS 直接观影</div>
+      </div>
+      <button type="button" class="btn-primary" onclick="enterStandalone()">立即进入独立模式</button>
+    </div>
+
+    <form class="input-row" onsubmit="event.preventDefault(); connectInput();">
+      <input id="urlInput" type="url" placeholder="输入电脑/NAS/服务器地址，如 http://192.168.1.100:2026" autocomplete="off" />
+      <button type="submit" class="btn-primary">连接</button>
+      <button type="button" id="scanBtn" onclick="startScan()">扫描局域网</button>
+    </form>
+
+    <div class="section-title">
+      <span id="scanStatus">局域网自动发现（默认端口 2026 / 3000）</span>
+    </div>
+    <div id="discoveredList" class="list"></div>
+
+    <div id="historySection" style="display:none;">
+      <div class="section-title">
+        <span>最近连接</span>
+      </div>
+      <div id="historyList" class="list"></div>
+    </div>
+
+    <div class="tip">
+      • 同一 Wi-Fi 下先在电脑（Mac / Windows）或 Docker 打开 LuminaTV，点「扫描局域网」即可一键连入。<br />
+      • <strong>遥控器操作</strong>：方向键移动焦点，确认键播放/选集，<strong>菜单键</strong>或<strong>双击返回</strong>可随时切回本页面换服务器。
+    </div>
+  </main>
+
+  <script>
+    const bridge = window.LuminaBridge;
+    const urlInput = document.getElementById('urlInput');
+    const errBox = document.getElementById('errBox');
+    const scanBtn = document.getElementById('scanBtn');
+    const scanStatus = document.getElementById('scanStatus');
+    const discoveredList = document.getElementById('discoveredList');
+    const historySection = document.getElementById('historySection');
+    const historyList = document.getElementById('historyList');
+    const deviceBadge = document.getElementById('deviceBadge');
+
+    const discoveredSet = new Set();
+
+    function showError(msg) {
+      if (!msg) {
+        errBox.style.display = 'none';
+        return;
+      }
+      errBox.textContent = msg;
+      errBox.style.display = 'block';
+    }
+
+    function enterStandalone() {
+      showError('');
+      if (bridge && bridge.startStandalone) bridge.startStandalone();
+    }
+
+    function connectUrl(url) {
+      const clean = (url || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\/.+/.test(clean)) {
+        showError('请输入以 http:// 或 https:// 开头的完整地址');
+        return;
+      }
+      showError('');
+      if (bridge) bridge.connect(clean);
+    }
+
+    function connectInput() {
+      connectUrl(urlInput.value);
+    }
+
+    function makeServerButton(name, url) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'server-btn';
+      btn.innerHTML =
+        '<span class="server-name">' + escapeHtml(name) + '</span>' +
+        '<span class="server-url">' + escapeHtml(url) + '</span>';
+      btn.onclick = () => connectUrl(url);
+      return btn;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    window.__onServerFound = function (name, url) {
+      if (discoveredSet.has(url)) return;
+      discoveredSet.add(url);
+      discoveredList.appendChild(makeServerButton(name || 'LuminaTV 服务', url));
+      scanStatus.textContent = '已发现 ' + discoveredSet.size + ' 台可用的 LuminaTV 服务（点击直接进入）';
+    };
+
+    window.__onScanFinished = function (count) {
+      scanBtn.disabled = false;
+      scanBtn.textContent = '重新扫描';
+      if (count === 0) {
+        scanStatus.textContent = '暂未在局域网扫描到服务，可确认电脑端已开启或上方手动输入地址';
+      }
+    };
+
+    window.__onInitError = function (msg) {
+      if (msg) showError(msg);
+    };
+
+    function startScan() {
+      if (!bridge) return;
+      discoveredSet.clear();
+      discoveredList.innerHTML = '';
+      scanBtn.disabled = true;
+      scanBtn.textContent = '扫描中...';
+      scanStatus.textContent = '正在高速探测同网段 2026 / 3000 端口...';
+      bridge.startLanScan();
+    }
+
+    window.addEventListener('DOMContentLoaded', function () {
+      if (!bridge) return;
+      try {
+        deviceBadge.textContent = bridge.getDeviceLabel();
+        const saved = JSON.parse(bridge.getSavedServers() || '[]');
+        if (Array.isArray(saved) && saved.length > 0) {
+          historySection.style.display = 'block';
+          urlInput.value = saved[0];
+          for (const u of saved) {
+            historyList.appendChild(makeServerButton('已保存节点', u));
+          }
+        }
+      } catch {}
+      startScan();
+    });
+  </script>
+</body>
+</html>

@@ -8,7 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/bytesmiracle/LuminaTV?style=for-the-badge&color=F59E0B&label=RELEASE)](https://github.com/bytesmiracle/LuminaTV/releases/latest)
 [![Auto Sources](https://img.shields.io/github/actions/workflow/status/bytesmiracle/LuminaTV/update-sources.yml?style=for-the-badge&label=DAILY%20SOURCES&color=10B981)](https://github.com/bytesmiracle/LuminaTV/actions/workflows/update-sources.yml)
-[![Platform](https://img.shields.io/badge/PLATFORM-Windows%20%7C%20macOS%20%7C%20Linux-6366F1?style=for-the-badge)](#三步极速上手)
+[![Platform](https://img.shields.io/badge/PLATFORM-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-6366F1?style=for-the-badge)](#三步极速上手)
 [![License](https://img.shields.io/badge/LICENSE-AGPL--3.0-E11D48?style=for-the-badge)](LICENSE)
 
 [核心亮点](#-核心亮点) · [实机预览](#-界面实机预览) · [下载与上手](#-三步极速上手) · [自动源巡检](#-每日全自动源巡检引擎) · [桌面配置](#-桌面启动器与配置说明) · [致谢](#-致谢与开源协议)
@@ -25,34 +25,34 @@
       <h3>🎬 影院级门户与左右双栏剧场</h3>
       <ul>
         <li><strong>暗夜影院 &amp; 晨光画报</strong>：一键切换沉浸暗色与高级暖白浅色双主题，猜你在追支持悬停单删与全部清除。</li>
-        <li><strong>居中双栏点播剧场</strong>：左播右控（选集 / 内嵌测速换源 / 简介），下一集提前后台缓冲，支持画质切换与跳过片头片尾。</li>
-        <li><strong>独立双悬浮小窗</strong>：点播小窗与直播小窗各自独立共存、自由拖拽移动与边角缩放，操作哪个哪个置顶。</li>
+        <li><strong>居中双栏点播剧场</strong>：左播右控（选集 / 内嵌测速换源 / 实时弹幕 / 简介），下一集提前后台缓冲，支持画质切换与跳过片头片尾。</li>
+        <li><strong>独立悬浮小窗 &amp; 批量缓存</strong>：点播、直播、短剧与 MV 悬浮窗可自由拖拽与缩放，支持多集/整季批量本地离线下载。</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>⚡ 全网多源聚合与极速秒播</h3>
+      <h3>⚡ 全网多源聚合与纯净短剧</h3>
       <ul>
-        <li><strong>智能聚合去重</strong>：自动合并多站同名片源，标注 <code>4K / 2K / 1080P</code> 画质与来源数。</li>
-        <li><strong>「⚡ 最快播」一键直达</strong>：自动优选最快线路起播，支持全局 <code>/</code> 或 <code>Ctrl+K</code> 快捷搜索。</li>
-        <li><strong>多维筛选 &amp; 观影清单</strong>：按类型、年代、地区、画质与成人过滤（默认排除），支持本地收藏与续播记忆。</li>
+        <li><strong>智能聚合去重</strong>：自动合并多站同名片源，标注 <code>4K / 2K / 1080P</code> 画质与来源数，<code>「⚡ 最快播」</code>一键优选线路。</li>
+        <li><strong>纯净短剧大厅</strong>：汇集热门真人短剧与 2D/3D 漫剧，弹窗选集连播、上下键切剧与空格暂停一步到位。</li>
+        <li><strong>多维筛选 &amp; 自定义栏目</strong>：支持将豆瓣/平台多维筛选条件一键保存为首页自定义栏目，本地收藏与续播记忆全留存。</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>📺 2400+ 全球电视直播大厅</h3>
+      <h3>📺 全球电视直播 &amp; 音乐 MV 大厅</h3>
       <ul>
-        <li><strong>多地区智能分组</strong>：国内频道、港澳台、海外国际、体育赛事、我的收藏、最近观看清晰归类。</li>
-        <li><strong>高清台标 + 实时测速</strong>：内建高清透明台标与延迟/带宽测速徽章，好源坏源一眼辨别。</li>
-        <li><strong>剧场弹窗播放器</strong>：点击即开，支持相邻频道快捷换台，不丢失列表浏览位置。</li>
+        <li><strong>全球电视直播大厅</strong>：内置 2400+ 频道（国内、港澳台、海外国际、体育赛事），高清台标、EPG 节目单与实时延迟探测。</li>
+        <li><strong>无损音乐 &amp; 24/7 电台</strong>：多平台热歌榜、歌手全部专辑、同步滚动 LRC 歌词、悬浮迷你播放条与 5 路在线电台。</li>
+        <li><strong>1080P 高清 MV</strong>：支持按地区（内地/港台/欧美/日本/韩国）浏览、多清晰度切换播放与下载保存。</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>💻 原生桌面客户端 &amp; 家庭局域网共享</h3>
+      <h3>💻 全平台原生客户端 &amp; 独立 Android APK</h3>
       <ul>
-        <li><strong>macOS 原生 .dmg 安装包</strong>：Swift + WKWebView 原生窗口、顶部菜单栏托盘、拖拽安装即用，内附首次安全放行指引。</li>
-        <li><strong>观影零门槛</strong>：打开即看无需登录；管理密码仅保护「设置中心」（默认 <code>123456</code>，支持在线修改密码）。</li>
-        <li><strong>局域网共享 &amp; 开机自启</strong>：一键开启后台静默自启，同局域网手机/平板/电视浏览器直接访问 <code>:2026</code>。</li>
+        <li><strong>全新独立 Android APK</strong>：仅 ~1.1 MB！内置轻量本地网关与加密源库，手机/平板/电视装上即可独立观影，无需电脑或 NAS。</li>
+        <li><strong>Windows / macOS 原生客户端</strong>：macOS 原生 Swift <code>.dmg</code>（菜单栏托盘）与签名版 Windows 安装向导，支持一键在线自动更新。</li>
+        <li><strong>观影零门槛 &amp; 局域网共享</strong>：打开即看无需登录（设置中心默认密码 <code>123456</code>），同 Wi-Fi 下跨端扫码或 <code>:2026</code> 共享。</li>
       </ul>
     </td>
   </tr>
@@ -107,18 +107,34 @@
   </tr>
 </table>
 
+### 🎵 音乐与高清 MV 大厅 & 📱 独立安卓客户端（手机/平板/电视）
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/music-hall.png" alt="音乐与高清 MV 大厅" />
+      <br /><sub><b>音乐与高清 MV 大厅</b> · 热门榜单、歌手专辑、24/7 电台与悬浮同步歌词条</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/android-tablet.png" alt="Android 独立版客户端实测" />
+      <br /><sub><b>独立 Android APK 实测</b> · 手机 / 平板免后端独立运行，打开即享影院大剧场与全套内容</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## 🚀 三步极速上手
 
-### 方式一：桌面标准安装包（推荐，小白零门槛）
+### 方式一：各平台标准安装包（推荐，小白零门槛）
 
 前往 [**Releases 最新版本**](https://github.com/bytesmiracle/LuminaTV/releases/latest) 下载对应系统的安装包：
 
 | 平台 | 发行包 | 体积 | 启动方式 |
 | :--- | :--- | :---: | :--- |
-| **Windows 10 / 11 (x64)** | `LuminaTV-Setup-Windows-x64.exe` | ~35 MB | 双击标准安装向导（免管理员权限、支持桌面图标/开机自启与一键在线更新） |
-| **macOS Apple Silicon (M1–M4)** | `LuminaTV-macOS-arm64.dmg` | ~74 MB | 打开 DMG 拖入 **`Applications`** 即可（原生窗口 + 顶部菜单栏托盘） |
+| **Windows 10 / 11 (x64)** | `LuminaTV-Setup-Windows-x64.exe` | ~36 MB | 双击标准安装向导（免管理员权限、支持桌面图标/开机自启与一键在线更新） |
+| **macOS Apple Silicon (M1–M4)** | `LuminaTV-macOS-arm64.dmg` | ~75 MB | 打开 DMG 拖入 **`Applications`** 即可（原生窗口 + 顶部菜单栏托盘） |
+| **Android 手机 / 平板 / TV** | `LuminaTV-Android.apk` | ~1.1 MB | 直接安装运行（内置本地网关与源库，独立观看也支持切连局域网服务端） |
 | **Linux / NAS / 服务器** | `LuminaTV-Linux-Deploy.tar.gz` | ~17 MB | 解压后运行 `sudo bash install.sh`（自动注册 systemd 自启） |
 
 > [!IMPORTANT]
@@ -205,7 +221,7 @@ LuminaTV/
 │   ├── components/             # 门户组件、直播大厅、居中剧场、双悬浮小窗、设置中心
 │   ├── lib/                    # 品牌配置、多源聚合、AES 源加解密、自动更新引擎
 │   └── styles/                 # 独立双主题视觉层（custom-theme.css）
-├── desktop/                    # 原生桌面打包工程（macOS Swift .dmg + Windows NSIS .exe）
+├── desktop/                    # 原生桌面与移动打包工程（macOS Swift .dmg + Windows NSIS .exe + Android .apk）
 ├── launcher/                   # Go 跨平台零 CGO 桌面启动器源码（托盘/窗口记忆/图标资源）
 ├── scripts/                    # 自动源发现、多轮验证与 7 天淘汰、品牌图标生成脚本
 ├── .github/workflows/          # 每日自动源巡检 GitHub Actions 工作流

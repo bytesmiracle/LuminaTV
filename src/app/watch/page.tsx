@@ -19,7 +19,9 @@ import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { InlineSourceSwitcher } from '@/components/inline-source-switcher';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
+import { DanmakuOverlay } from '@/components/danmaku-overlay';
 import { SmartImage } from '@/components/smart-image';
+import type { DanmakuComment } from '@/lib/types';
 import {
   endingTailSeconds,
   skipMarkKey,
@@ -29,7 +31,11 @@ import {
 } from '@/lib/skip-marks';
 import type { PlayerSkipApi } from '@/components/player-shell';
 import { useToast } from '@/components/toast';
-import { enqueueDownload } from '@/components/download-manager';
+import {
+  DOWNLOADS_UPDATED_EVENT,
+  enqueueBatchDownloads,
+  enqueueDownload,
+} from '@/components/download-manager';
 import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
@@ -42,6 +48,7 @@ import {
   updateHistoryProgress,
   upsertHistory,
   db,
+  type DownloadStatus,
 } from '@/lib/db';
 import { cn, formatTime } from '@/lib/utils';
 
@@ -79,6 +86,28 @@ function WatchContent() {
   const [switchOpen, setSwitchOpen] = useState(false);
   const [skipPanelOpen, setSkipPanelOpen] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
+  const [handoffUrl, setHandoffUrl] = useState<string | null>(null);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelected, setBatchSelected] = useState<number[]>([]);
+  const [downloadStatuses, setDownloadStatuses] = useState<Record<string, DownloadStatus>>({});
+
+  useEffect(() => {
+    const syncDownloads = (rows?: Array<{ url: string; status: DownloadStatus }>) => {
+      const map: Record<string, DownloadStatus> = {};
+      for (const r of rows ?? []) {
+        map[r.url] = r.status;
+      }
+      setDownloadStatuses(map);
+    };
+    void db.downloads.toArray().then(syncDownloads);
+    const onUpdate = (evt: Event) => {
+      const rows = (evt as CustomEvent<Array<{ url: string; status: DownloadStatus }>>).detail;
+      if (Array.isArray(rows)) syncDownloads(rows);
+      else void db.downloads.toArray().then(syncDownloads);
+    };
+    window.addEventListener(DOWNLOADS_UPDATED_EVENT, onUpdate);
+    return () => window.removeEventListener(DOWNLOADS_UPDATED_EVENT, onUpdate);
+  }, []);
 
   // 播放器对外暴露的精确时间读取接口（「记录当前」与转小窗用），随播放器卸载置空
   const playerApiRef = useRef<PlayerSkipApi | null>(null);
@@ -157,7 +186,31 @@ function WatchContent() {
   const markedCount = skipMark?.segments.length ?? 0;
 
   const [pendingStart, setPendingStart] = useState<number | null>(null);
+  const [danmakuDraft, setDanmakuDraft] = useState('');
+  const [localDanmaku, setLocalDanmaku] = useState<DanmakuComment[]>([]);
   useEffect(() => setPendingStart(null), [sourceKey, vodId, currentIndex]);
+
+  const danmakuQuery = useQuery({
+    queryKey: ['danmaku', videoTitle, currentIndex + 1],
+    queryFn: async ({ signal }) => {
+      const res = await fetch(
+        `/api/danmaku?title=${encodeURIComponent(videoTitle)}&ep=${currentIndex + 1}`,
+        { signal }
+      );
+      if (!res.ok) return { comments: [] as DanmakuComment[] };
+      return (await res.json()) as { comments: DanmakuComment[]; sourceLabel?: string };
+    },
+    enabled: Boolean(store.danmakuEnabled && canView && videoTitle && videoTitle !== '未知视频'),
+    staleTime: 30 * 60_000,
+  });
+
+  const sendDanmaku = () => {
+    const text = danmakuDraft.trim().slice(0, 60);
+    if (!text) return;
+    const t = playerApiRef.current?.getCurrentTime() ?? 0;
+    setLocalDanmaku((prev) => [...prev, { time: t, text, color: '#fbbf24', mode: 0 }]);
+    setDanmakuDraft('');
+  };
 
   const goEpisode = useCallback(
     (index: number) => {
@@ -180,6 +233,24 @@ function WatchContent() {
     leaveToPrevious();
   }, [leaveToPrevious]);
 
+  const openPhoneHandoff = useCallback(async () => {
+    const curSec = Math.floor(playerApiRef.current?.getCurrentTime() ?? 0);
+    const sp = new URLSearchParams(window.location.search);
+    if (curSec > 2) sp.set('position', String(curSec));
+    let origin = window.location.origin;
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      try {
+        const res = await fetch('/api/lan-info');
+        if (res.ok) {
+          const info = (await res.json()) as { lanIp?: string | null; port?: string };
+          if (info.lanIp) {
+            origin = `${window.location.protocol}//${info.lanIp}:${info.port || window.location.port || '2026'}`;
+          }
+        }
+      } catch { /* 忽略 */ }
+    }
+    setHandoffUrl(`${origin}/watch?${sp.toString()}`);
+  }, []);
   const closeAndStop = useCallback(() => {
     suppressMiniOnExitRef.current = true;
     useMiniPlayerStore.getState().closeMiniPlayer('vod');
@@ -381,22 +452,31 @@ function WatchContent() {
                   type="button"
                   disabled={currentIndex <= 0}
                   onClick={() => goEpisode(currentIndex - 1)}
-                  className="hidden md:inline-flex btn-ghost btn-sm text-xs disabled:opacity-40"
+                  className="inline-flex btn-ghost btn-sm text-[11px] sm:text-xs !px-2 disabled:opacity-40"
                   title="上一集（Alt+←）"
                 >
-                  上一集
+                  上集
                 </button>
                 <button
                   type="button"
                   disabled={currentIndex >= episodes.length - 1}
                   onClick={() => goEpisode(currentIndex + 1)}
-                  className="hidden md:inline-flex btn-ghost btn-sm text-xs disabled:opacity-40"
+                  className="inline-flex btn-ghost btn-sm text-[11px] sm:text-xs !px-2 disabled:opacity-40"
                   title="下一集（Alt+→）"
                 >
-                  下一集
+                  下集
                 </button>
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => void openPhoneHandoff()}
+              className="hidden sm:inline-flex btn-ghost btn-sm text-xs"
+              title="生成局域网二维码，手机扫码直接从当前秒数接着看"
+            >
+              扫码续播
+            </button>
 
             <button
               type="button"
@@ -440,41 +520,50 @@ function WatchContent() {
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_350px] overflow-y-auto lg:overflow-hidden scrollbar-thin">
           {/* 左侧主播放区 */}
           <div className="flex flex-col min-w-0 bg-black/20 lg:overflow-y-auto scrollbar-thin">
-            <div ref={playerFrameRef} className="aspect-video w-full bg-black shrink-0">
+            <div ref={playerFrameRef} className="relative aspect-video w-full bg-black shrink-0 overflow-hidden">
               {currentUrl ? (
-                <PlayerShell
-                  url={currentUrl}
-                  title={videoTitle}
-                  adFilter={store.adFilter}
-                  autoplayNext={store.autoplayNext}
-                  skipMark={skipMark}
-                  autoSkipSegments={store.autoSkipSegments}
-                  volumeBoost={store.volumeBoost}
-                  miniProgressBar={store.miniProgressBar}
-                  proxyPlayback={store.proxyPlayback}
-                  pendingStart={pendingStart}
-                  onPendingStart={setPendingStart}
-                  onPlayerApi={(api) => { playerApiRef.current = api; }}
-                  onRecordSegment={handleRecordSegment}
-                  onRequestSwitchSource={() => setRightTab('sources')}
-                  episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
-                  nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
-                  nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
-                  getRestorePosition={getRestorePosition}
-                  onTimeUpdate={handleProgress}
-                  onPause={handleProgress}
-                  onEnded={handleEnded}
-                  hasPrevEpisode={currentIndex > 0}
-                  hasNextEpisode={episodes.length > 0 && currentIndex < episodes.length - 1}
-                  onPrevEpisode={() => goEpisode(currentIndex - 1)}
-                  onNextEpisode={() => goEpisode(currentIndex + 1)}
-                  onQuality={(height) => {
-                    if (!sourceKey || !vodId) return;
-                    useAppStore.getState().setQuality({
-                      [qualityKey(sourceKey, vodId)]: { height, from: 'play', timestamp: Date.now() },
-                    });
-                  }}
-                />
+                <>
+                  <PlayerShell
+                    url={currentUrl}
+                    title={videoTitle}
+                    adFilter={store.adFilter}
+                    autoplayNext={store.autoplayNext}
+                    skipMark={skipMark}
+                    autoSkipSegments={store.autoSkipSegments}
+                    volumeBoost={store.volumeBoost}
+                    miniProgressBar={store.miniProgressBar}
+                    proxyPlayback={store.proxyPlayback}
+                    pendingStart={pendingStart}
+                    onPendingStart={setPendingStart}
+                    onPlayerApi={(api) => { playerApiRef.current = api; }}
+                    onRecordSegment={handleRecordSegment}
+                    onRequestSwitchSource={() => setRightTab('sources')}
+                    episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
+                    nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
+                    nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
+                    getRestorePosition={getRestorePosition}
+                    onTimeUpdate={handleProgress}
+                    onPause={handleProgress}
+                    onEnded={handleEnded}
+                    hasPrevEpisode={currentIndex > 0}
+                    hasNextEpisode={episodes.length > 0 && currentIndex < episodes.length - 1}
+                    onPrevEpisode={() => goEpisode(currentIndex - 1)}
+                    onNextEpisode={() => goEpisode(currentIndex + 1)}
+                    onQuality={(height) => {
+                      if (!sourceKey || !vodId) return;
+                      useAppStore.getState().setQuality({
+                        [qualityKey(sourceKey, vodId)]: { height, from: 'play', timestamp: Date.now() },
+                      });
+                    }}
+                  />
+                  <DanmakuOverlay
+                    enabled={store.danmakuEnabled}
+                    opacity={store.danmakuOpacity}
+                    comments={danmakuQuery.data?.comments ?? []}
+                    localQueue={localDanmaku}
+                    getClock={() => playerApiRef.current}
+                  />
+                </>
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
                   {detailQuery.isLoading ? (
@@ -539,6 +628,45 @@ function WatchContent() {
                 />
                 代理播放
               </label>
+
+              <label
+                className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none"
+                title="开启/关闭实时滚动弹幕（自动匹配剧名弹幕库，支持发送即时弹幕）"
+              >
+                <input
+                  type="checkbox"
+                  className="h-3.5 w-3.5 accent-amber-500"
+                  checked={store.danmakuEnabled}
+                  onChange={(e) => store.updateSettings({ danmakuEnabled: e.target.checked })}
+                />
+                弹幕{danmakuQuery.data?.comments?.length ? ` (${danmakuQuery.data.comments.length})` : ''}
+              </label>
+
+              {store.danmakuEnabled && (
+                <form
+                  className="inline-flex items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    sendDanmaku();
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={danmakuDraft}
+                    onChange={(e) => setDanmakuDraft(e.target.value)}
+                    placeholder="发一条弹幕..."
+                    maxLength={60}
+                    className="input !h-7 !py-0 !px-2 text-xs w-28 sm:w-36"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!danmakuDraft.trim()}
+                    className="btn-ghost btn-sm !h-7 !px-2 text-[11px] disabled:opacity-40"
+                  >
+                    发送
+                  </button>
+                </form>
+              )}
 
               <span className="hidden xl:inline text-[11px] text-faint ml-auto">
                 空格 暂停 · ←/→ 5s · F 全屏 · Alt+←/→ 切集 · Esc 缩为小窗
@@ -620,21 +748,80 @@ function WatchContent() {
                     <span className="text-xs text-muted truncate">
                       当前：{episodes.length > 1 ? `第 ${currentIndex + 1} 集` : '正片'}
                     </span>
-                    {episodes.length > 1 && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {episodes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBatchMode((v) => !v);
+                            setBatchSelected([]);
+                          }}
+                          className={cn(
+                            'btn-ghost btn-sm text-xs',
+                            batchMode && 'bg-accent/15 text-accent font-medium'
+                          )}
+                          title="开启后点击集数即可多选并一键批量加入下载队列（#976）"
+                        >
+                          {batchMode ? '退出批量' : '批量下载'}
+                        </button>
+                      )}
+                      {episodes.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn-ghost btn-sm text-xs shrink-0"
+                          onClick={() => setReversed((v) => !v)}
+                          aria-label={reversed ? '切换为正序排列' : '切换为倒序排列'}
+                        >
+                          <Icon
+                            name="arrowDown"
+                            className={cn('w-3.5 h-3.5 transition-transform', reversed && 'rotate-180')}
+                          />
+                          {reversed ? '正序' : '倒序'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {batchMode && episodes.length > 0 && (
+                    <div className="shrink-0 mb-2.5 rounded-xl border border-accent/35 bg-accent/5 p-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setBatchSelected(episodes.map((_, idx) => idx))}
+                          className="px-2 py-1 rounded-md bg-chip text-muted hover:text-content"
+                        >
+                          全选
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBatchSelected([])}
+                          className="px-2 py-1 rounded-md bg-chip text-muted hover:text-content"
+                        >
+                          清空
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        className="btn-ghost btn-sm text-xs shrink-0"
-                        onClick={() => setReversed((v) => !v)}
-                        aria-label={reversed ? '切换为正序排列' : '切换为倒序排列'}
+                        disabled={batchSelected.length === 0}
+                        onClick={() => {
+                          const picked = [...batchSelected]
+                            .sort((a, b) => a - b)
+                            .map((idx) => ({
+                              url: episodes[idx],
+                              title: `${videoTitle}${episodes.length > 1 ? ` 第${idx + 1}集` : ''}`,
+                              format: 'MP4' as const,
+                            }))
+                            .filter((x) => Boolean(x.url));
+                          enqueueBatchDownloads(picked);
+                          setBatchSelected([]);
+                          setBatchMode(false);
+                        }}
+                        className="btn-primary btn-sm text-[11px] disabled:opacity-40"
                       >
-                        <Icon
-                          name="arrowDown"
-                          className={cn('w-3.5 h-3.5 transition-transform', reversed && 'rotate-180')}
-                        />
-                        {reversed ? '正序' : '倒序'}
+                        下载选中 ({batchSelected.length})
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
 
                   {episodes.length === 0 ? (
                     detailQuery.isLoading ? (
@@ -645,14 +832,28 @@ function WatchContent() {
                   ) : (
                     <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin pr-1">
                       <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-1.5">
-                        {orderedEpisodes.map((realIndex) => (
-                          <EpisodeButton
-                            key={realIndex}
-                            index={realIndex}
-                            active={realIndex === currentIndex}
-                            onClick={() => goEpisode(realIndex)}
-                          />
-                        ))}
+                        {orderedEpisodes.map((realIndex) => {
+                          const epUrl = episodes[realIndex];
+                          const dlStatus = epUrl ? downloadStatuses[epUrl] : undefined;
+                          const selectedInBatch = batchSelected.includes(realIndex);
+                          return (
+                            <EpisodeButton
+                              key={realIndex}
+                              index={realIndex}
+                              active={batchMode ? selectedInBatch : realIndex === currentIndex}
+                              dlStatus={dlStatus}
+                              onClick={() => {
+                                if (batchMode) {
+                                  setBatchSelected((prev) =>
+                                    prev.includes(realIndex) ? prev.filter((x) => x !== realIndex) : [...prev, realIndex]
+                                  );
+                                } else {
+                                  goEpisode(realIndex);
+                                }
+                              }}
+                            />
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -731,26 +932,102 @@ function WatchContent() {
           onClose={() => setSwitchOpen(false)}
         />
       )}
+
+      {handoffUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="手机扫码续播"
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setHandoffUrl(null);
+          }}
+        >
+          <div className="w-full max-w-xs rounded-2xl border border-line bg-surface-raised p-5 text-center shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-content">手机扫码无缝续播</h3>
+              <button
+                type="button"
+                onClick={() => setHandoffUrl(null)}
+                className="p-1 rounded-lg text-muted hover:text-content hover:bg-hover"
+                aria-label="关闭"
+              >
+                <Icon name="close" className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="mx-auto w-44 h-44 rounded-xl bg-white p-2 flex items-center justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(handoffUrl)}`}
+                alt="手机扫码续播二维码"
+                className="w-full h-full object-contain"
+              />
+            </div>
+            <p className="text-[11px] text-faint leading-relaxed">
+              同一 Wi-Fi 下用 iPhone 相机或微信扫码，直接从当前进度接着看
+            </p>
+            <button
+              type="button"
+              className="btn-primary btn-sm w-full"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(handoffUrl);
+                  toast('已复制续播链接', 'success');
+                } catch {
+                  toast('复制失败，请直接扫码', 'warning');
+                }
+              }}
+            >
+              复制局域网续播链接
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-/** 集数按钮：激活时自动滚动进可视区（长剧列表） */
-function EpisodeButton({ index, active, onClick }: { index: number; active: boolean; onClick: () => void }) {
+/** 集数按钮：激活时自动滚动进可视区，并展示该集下载状态角标（#976） */
+function EpisodeButton({
+  index,
+  active,
+  dlStatus,
+  onClick,
+}: {
+  index: number;
+  active: boolean;
+  dlStatus?: DownloadStatus;
+  onClick: () => void;
+}) {
   const ref = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (active) ref.current?.scrollIntoView({ block: 'nearest' });
   }, [active]);
 
+  const badge =
+    dlStatus === 'completed'
+      ? { text: '✓', cls: 'text-emerald-400', title: '已下载' }
+      : dlStatus === 'downloading' || dlStatus === 'waiting' || dlStatus === 'paused'
+        ? { text: '↓', cls: 'text-amber-400', title: '下载中/排队中' }
+        : dlStatus === 'error'
+          ? { text: '!', cls: 'text-rose-400', title: '下载失败' }
+          : null;
+
   return (
     <button
       ref={ref}
       type="button"
-      className={cn('btn btn-sm !px-1 tabular-nums', active ? 'episode-active' : 'btn-ghost')}
+      title={badge ? `第 ${index + 1} 集（${badge.title}）` : undefined}
+      className={cn('relative btn btn-sm !px-1 tabular-nums', active ? 'episode-active' : 'btn-ghost')}
       onClick={onClick}
     >
       {index + 1}
+      {badge && (
+        <span className={cn('absolute top-0.5 right-1 text-[9px] font-bold leading-none', badge.cls)}>
+          {badge.text}
+        </span>
+      )}
     </button>
   );
 }

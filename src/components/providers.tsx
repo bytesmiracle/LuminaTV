@@ -6,6 +6,7 @@ import { ToastProvider } from './toast';
 import { AuthProvider } from './auth';
 import { IdlePrefetcher } from './idle-prefetcher';
 import { GlobalMiniPlayer } from './global-mini-player';
+import { GlobalMusicBar } from './global-music-bar';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
@@ -55,6 +56,7 @@ export function Providers({ children }: { children: ReactNode }) {
           <AuthProvider>
             <IdlePrefetcher />
             <GlobalMiniPlayer />
+            <GlobalMusicBar />
             {children}
           </AuthProvider>
         </ToastProvider>
