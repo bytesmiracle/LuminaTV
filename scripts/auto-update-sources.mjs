@@ -10,9 +10,62 @@
  * 5) 输出标准 LibreTV-SourceList v2 格式 sources/lumina-sources.json，所有客户端一键订阅自动同步
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const ENCRYPTED_SOURCE_FORMAT = 'LuminaTV-Encrypted-SourceList';
+const ENCRYPTED_SOURCE_VERSION = 1;
+
+function deriveSourceKey() {
+  const override = (process.env.LUMINA_SOURCE_KEY || '').trim();
+  const seed =
+    override || ['LuminaTV', 'bytesmiracle', 'SourceVault', '2026', 'v1-gcm-shield'].join('::');
+  return crypto.createHash('sha256').update(seed, 'utf8').digest();
+}
+
+function isEncryptedEnvelope(raw) {
+  return Boolean(
+    raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      raw.format === ENCRYPTED_SOURCE_FORMAT &&
+      raw.alg === 'aes-256-gcm' &&
+      typeof raw.iv === 'string' &&
+      typeof raw.tag === 'string' &&
+      typeof raw.data === 'string'
+  );
+}
+
+function encryptEnvelope(payload, updatedAt) {
+  const key = deriveSourceKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(ENCRYPTED_SOURCE_FORMAT, 'utf8'));
+  const encrypted = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(payload), 'utf8')), cipher.final()]);
+  return {
+    format: ENCRYPTED_SOURCE_FORMAT,
+    version: ENCRYPTED_SOURCE_VERSION,
+    alg: 'aes-256-gcm',
+    iv: iv.toString('base64url'),
+    tag: cipher.getAuthTag().toString('base64url'),
+    data: encrypted.toString('base64url'),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+function decryptEnvelope(envelope) {
+  const key = deriveSourceKey();
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.iv, 'base64url'));
+  decipher.setAAD(Buffer.from(ENCRYPTED_SOURCE_FORMAT, 'utf8'));
+  decipher.setAuthTag(Buffer.from(envelope.tag, 'base64url'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(envelope.data, 'base64url')),
+    decipher.final(),
+  ]);
+  return JSON.parse(decrypted.toString('utf8'));
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -400,7 +453,8 @@ async function enrichNamesWithLLM(entries) {
 async function loadLedger() {
   try {
     const raw = await fs.readFile(LEDGER_PATH, 'utf8');
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return isEncryptedEnvelope(parsed) ? decryptEnvelope(parsed) : parsed;
   } catch {
     return { updatedAt: null, vod: {}, live: {} };
   }
@@ -589,12 +643,16 @@ async function main() {
     ``,
   ];
 
-  await fs.writeFile(LEDGER_PATH, JSON.stringify(ledger, null, 2), 'utf8');
-  await fs.writeFile(OUTPUT_JSON_PATH, JSON.stringify(sourceListPayload, null, 2), 'utf8');
+  await fs.writeFile(LEDGER_PATH, JSON.stringify(encryptEnvelope(ledger, ledger.updatedAt), null, 2), 'utf8');
+  await fs.writeFile(
+    OUTPUT_JSON_PATH,
+    JSON.stringify(encryptEnvelope(sourceListPayload, ledger.updatedAt), null, 2),
+    'utf8'
+  );
   await fs.writeFile(REPORT_MD_PATH, reportLines.join('\n'), 'utf8');
 
   console.log(
-    `[4/4] 巡检完成！活跃点播源 ${activeVod.length} 个，活跃直播源 ${activeLive.length} 个，已输出至 sources/lumina-sources.json`
+    `[4/4] 巡检完成！活跃点播源 ${activeVod.length} 个，活跃直播源 ${activeLive.length} 个，已加密输出至 sources/lumina-sources.json`
   );
 }
 

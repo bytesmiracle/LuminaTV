@@ -1,0 +1,441 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { getCurrentAppVersion, LUMINA_GITHUB_REPO } from './app-version';
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'downloading'
+  | 'ready'
+  | 'applying'
+  | 'error';
+
+export interface UpdaterStatus {
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  assetName: string | null;
+  state: UpdateState;
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  canSelfUpdate: boolean;
+  platform: NodeJS.Platform;
+  error?: string;
+  checkedAt?: number;
+}
+
+interface InstallTarget {
+  kind: 'macos-app' | 'windows-portable' | 'linux-deploy' | 'dev';
+  rootPath: string;
+  canSelfUpdate: boolean;
+}
+
+interface InternalUpdater {
+  status: UpdaterStatus;
+  downloadedFilePath: string | null;
+  activeDownloadPromise: Promise<void> | null;
+  activeCheckPromise: Promise<UpdaterStatus> | null;
+}
+
+const CHECK_TTL_MS = 30 * 60 * 1000;
+const UPDATES_BASE_DIR = path.join(os.tmpdir(), 'luminatv-updates');
+
+/** 语义化版本比较：latest > current 返回 true */
+export function isNewerVersion(latestRaw: string, currentRaw: string): boolean {
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => parseInt(n, 10) || 0);
+  const a = parse(latestRaw);
+  const b = parse(currentRaw);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av > bv;
+  }
+  return false;
+}
+
+export function expectedAssetName(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return 'LuminaTV-macOS-arm64.dmg';
+  if (platform === 'win32') return 'LuminaTV-Setup-Windows-x64.exe';
+  return 'LuminaTV-Linux-Deploy.tar.gz';
+}
+
+export function detectInstallTarget(cwd: string = process.cwd(), platform: NodeJS.Platform = process.platform): InstallTarget {
+  const normalized = path.resolve(cwd);
+  if (platform === 'darwin') {
+    const marker = `${path.sep}Contents${path.sep}Resources${path.sep}app`;
+    const idx = normalized.indexOf(marker);
+    if (idx > 0) {
+      const appPath = normalized.slice(0, idx);
+      if (appPath.endsWith('.app') && fs.existsSync(appPath)) {
+        return { kind: 'macos-app', rootPath: appPath, canSelfUpdate: true };
+      }
+    }
+  } else if (platform === 'win32') {
+    const parent = path.resolve(normalized, '..');
+    if (fs.existsSync(path.join(parent, 'LuminaTV.exe'))) {
+      return { kind: 'windows-portable', rootPath: parent, canSelfUpdate: true };
+    }
+  } else if (platform === 'linux') {
+    const parent = path.resolve(normalized, '..');
+    if (fs.existsSync(path.join(parent, 'start.sh')) && fs.existsSync(path.join(parent, 'app'))) {
+      return { kind: 'linux-deploy', rootPath: parent, canSelfUpdate: true };
+    }
+  }
+  return { kind: 'dev', rootPath: normalized, canSelfUpdate: false };
+}
+
+function getSingleton(): InternalUpdater {
+  const g = globalThis as unknown as { __luminaUpdater?: InternalUpdater };
+  if (!g.__luminaUpdater) {
+    const target = detectInstallTarget();
+    g.__luminaUpdater = {
+      status: {
+        currentVersion: getCurrentAppVersion(),
+        latestVersion: null,
+        releaseName: null,
+        releaseNotes: null,
+        releaseUrl: null,
+        assetName: null,
+        state: 'idle',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        canSelfUpdate: target.canSelfUpdate,
+        platform: process.platform,
+      },
+      downloadedFilePath: null,
+      activeDownloadPromise: null,
+      activeCheckPromise: null,
+    };
+  }
+  return g.__luminaUpdater;
+}
+
+export function getUpdaterStatus(): UpdaterStatus {
+  const inst = getSingleton();
+  return { ...inst.status };
+}
+
+async function startBackgroundDownload(
+  version: string,
+  assetName: string,
+  downloadUrl: string,
+  expectedSize: number
+): Promise<void> {
+  const inst = getSingleton();
+  if (inst.activeDownloadPromise) return inst.activeDownloadPromise;
+
+  const task = (async () => {
+    const versionDir = path.join(UPDATES_BASE_DIR, version);
+    const finalPath = path.join(versionDir, assetName);
+    const partPath = `${finalPath}.part`;
+
+    await fsp.mkdir(versionDir, { recursive: true });
+
+    // 若本地已提前缓存完整安装包，直接标记就绪
+    try {
+      const st = await fsp.stat(finalPath);
+      if (st.isFile() && (expectedSize <= 0 || st.size === expectedSize) && st.size > 1024 * 1024) {
+        inst.downloadedFilePath = finalPath;
+        inst.status = {
+          ...inst.status,
+          state: 'ready',
+          progress: 100,
+          downloadedBytes: st.size,
+          totalBytes: st.size,
+          error: undefined,
+        };
+        return;
+      }
+    } catch {
+      // 文件不存在，继续下载
+    }
+
+    inst.status = {
+      ...inst.status,
+      state: 'downloading',
+      progress: 0,
+      downloadedBytes: 0,
+      totalBytes: expectedSize,
+      error: undefined,
+    };
+
+    try {
+      const res = await fetch(downloadUrl, {
+        headers: {
+          'User-Agent': `LuminaTV/${getCurrentAppVersion()}`,
+          Accept: 'application/octet-stream',
+        },
+        redirect: 'follow',
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`下载更新包失败（HTTP ${res.status}）`);
+      }
+      const total = Number(res.headers.get('content-length') || expectedSize || 0);
+      inst.status.totalBytes = total;
+
+      let downloaded = 0;
+      const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
+      nodeStream.on('data', (chunk: Buffer) => {
+        downloaded += chunk.length;
+        inst.status.downloadedBytes = downloaded;
+        if (total > 0) {
+          inst.status.progress = Math.min(99, Math.round((downloaded / total) * 100));
+        }
+      });
+
+      const ws = fs.createWriteStream(partPath);
+      await pipeline(nodeStream, ws);
+
+      const st = await fsp.stat(partPath);
+      if (total > 0 && st.size < total * 0.95) {
+        await fsp.unlink(partPath).catch(() => {});
+        throw new Error('更新包下载不完整，请稍后重试');
+      }
+
+      await fsp.rename(partPath, finalPath);
+      inst.downloadedFilePath = finalPath;
+      inst.status = {
+        ...inst.status,
+        state: 'ready',
+        progress: 100,
+        downloadedBytes: st.size,
+        totalBytes: st.size,
+        error: undefined,
+      };
+    } catch (err) {
+      await fsp.unlink(partPath).catch(() => {});
+      inst.status = {
+        ...inst.status,
+        state: 'error',
+        error: err instanceof Error ? err.message : '后台下载更新失败',
+      };
+    }
+  })().finally(() => {
+    inst.activeDownloadPromise = null;
+  });
+
+  inst.activeDownloadPromise = task;
+  return task;
+}
+
+export async function checkForUpdates(force = false): Promise<UpdaterStatus> {
+  const inst = getSingleton();
+  const now = Date.now();
+  const target = detectInstallTarget();
+  inst.status.canSelfUpdate = target.canSelfUpdate;
+
+  // 已在下载、已就绪、正在应用或缓存未过期时直接返回当前状态
+  if (
+    inst.status.state === 'downloading' ||
+    inst.status.state === 'applying' ||
+    (!force && inst.status.state === 'ready') ||
+    (!force && inst.status.checkedAt && now - inst.status.checkedAt < CHECK_TTL_MS)
+  ) {
+    return getUpdaterStatus();
+  }
+
+  if (inst.activeCheckPromise) return inst.activeCheckPromise;
+
+  const task = (async () => {
+    inst.status = {
+      ...inst.status,
+      state: 'checking',
+      error: undefined,
+    };
+
+    try {
+      const res = await fetch(`https://api.github.com/repos/${LUMINA_GITHUB_REPO}/releases/latest`, {
+        headers: {
+          'User-Agent': `LuminaTV/${getCurrentAppVersion()}`,
+          Accept: 'application/vnd.github+json',
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        throw new Error(`检查更新失败（HTTP ${res.status}）`);
+      }
+
+      const data = (await res.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        html_url?: string;
+        assets?: Array<{ name: string; browser_download_url: string; size: number }>;
+      };
+
+      const latestVersion = (data.tag_name || '').trim().replace(/^v/i, '');
+      const currentVersion = getCurrentAppVersion();
+      const wantedName = expectedAssetName();
+      const asset = (data.assets || []).find((a) => a.name === wantedName) ?? null;
+
+      inst.status = {
+        ...inst.status,
+        currentVersion,
+        latestVersion: latestVersion || null,
+        releaseName: data.name || (latestVersion ? `v${latestVersion}` : null),
+        releaseNotes: data.body ? data.body.slice(0, 1800) : null,
+        releaseUrl: data.html_url || `https://github.com/${LUMINA_GITHUB_REPO}/releases/latest`,
+        assetName: asset?.name || null,
+        checkedAt: Date.now(),
+        error: undefined,
+      };
+
+      if (!latestVersion || !isNewerVersion(latestVersion, currentVersion)) {
+        inst.status.state = 'up-to-date';
+        return getUpdaterStatus();
+      }
+
+      // 有新版本：支持自更新且找到对应平台安装包时，立即在后台静默预下载
+      if (asset && target.canSelfUpdate) {
+        void startBackgroundDownload(latestVersion, asset.name, asset.browser_download_url, asset.size || 0);
+      } else {
+        inst.status.state = 'ready';
+        inst.status.progress = 100;
+      }
+
+      return getUpdaterStatus();
+    } catch (err) {
+      inst.status = {
+        ...inst.status,
+        state: 'error',
+        checkedAt: Date.now(),
+        error: err instanceof Error ? err.message : '检查更新失败',
+      };
+      return getUpdaterStatus();
+    }
+  })().finally(() => {
+    inst.activeCheckPromise = null;
+  });
+
+  inst.activeCheckPromise = task;
+  return task;
+}
+
+export async function applyUpdateAndRestart(): Promise<{ ok: boolean; message: string }> {
+  const inst = getSingleton();
+  const target = detectInstallTarget();
+
+  if (!target.canSelfUpdate) {
+    return {
+      ok: false,
+      message: '当前为源码/开发运行环境，请点击前往 GitHub Release 页面下载新版。',
+    };
+  }
+  if (inst.status.state !== 'ready' || !inst.downloadedFilePath || !fs.existsSync(inst.downloadedFilePath)) {
+    return {
+      ok: false,
+      message: '更新包尚未下载完成，请稍候片刻再试。',
+    };
+  }
+
+  inst.status.state = 'applying';
+  const pkgPath = inst.downloadedFilePath;
+  const stamp = Date.now();
+
+  if (target.kind === 'macos-app') {
+    const scriptPath = path.join(UPDATES_BASE_DIR, `apply-mac-${stamp}.sh`);
+    const appPath = target.rootPath;
+    const mntPath = path.join(UPDATES_BASE_DIR, `mnt-${stamp}`);
+    const script = `#!/bin/bash
+set -e
+sleep 1.2
+osascript -e 'quit app "LuminaTV"' >/dev/null 2>&1 || true
+sleep 1
+pkill -x LuminaTV >/dev/null 2>&1 || true
+kill -9 ${process.pid} >/dev/null 2>&1 || true
+mkdir -p "${mntPath}"
+hdiutil attach -nobrowse -quiet -mountpoint "${mntPath}" "${pkgPath}"
+if [ -d "${mntPath}/LuminaTV.app" ]; then
+  rm -rf "${appPath}.bak"
+  mv "${appPath}" "${appPath}.bak"
+  if ditto "${mntPath}/LuminaTV.app" "${appPath}"; then
+    xattr -cr "${appPath}" >/dev/null 2>&1 || true
+    rm -rf "${appPath}.bak"
+  else
+    rm -rf "${appPath}"
+    mv "${appPath}.bak" "${appPath}"
+  fi
+fi
+hdiutil detach "${mntPath}" -quiet >/dev/null 2>&1 || true
+rmdir "${mntPath}" >/dev/null 2>&1 || true
+open "${appPath}"
+rm -f "${scriptPath}"
+`;
+    await fsp.writeFile(scriptPath, script, { mode: 0o755 });
+    const child = spawn('/bin/bash', [scriptPath], { detached: true, stdio: 'ignore' });
+    child.unref();
+    return { ok: true, message: '正在安装新版本并重启 LuminaTV...' };
+  }
+
+  if (target.kind === 'windows-portable') {
+    // 标准 NSIS 安装程序原生支持 /S 静默覆盖升级，自动保留 .env 与 LuminaTV.ini 并重启新版
+    const scriptPath = path.join(UPDATES_BASE_DIR, `apply-win-${stamp}.ps1`);
+    const rootPath = target.rootPath;
+    const script = `Start-Sleep -Milliseconds 1200
+Start-Process -FilePath "${pkgPath}" -ArgumentList '/S', '/D=${rootPath}' -WindowStyle Hidden
+Start-Sleep -Milliseconds 500
+Remove-Item -Force "${scriptPath}" -ErrorAction SilentlyContinue
+`;
+    await fsp.writeFile(scriptPath, script, 'utf8');
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+      { detached: true, stdio: 'ignore' }
+    );
+    child.unref();
+    return { ok: true, message: '正在静默安装新版本并重启 LuminaTV...' };
+  }
+
+  // Linux deploy
+  const scriptPath = path.join(UPDATES_BASE_DIR, `apply-linux-${stamp}.sh`);
+  const rootPath = target.rootPath;
+  const stageDir = path.join(UPDATES_BASE_DIR, `stage-${stamp}`);
+  const script = `#!/bin/bash
+set -e
+sleep 1.2
+mkdir -p "${stageDir}"
+tar -xzf "${pkgPath}" -C "${stageDir}"
+ENV_BAK=""
+if [ -f "${rootPath}/app/.env" ]; then
+  ENV_BAK=$(cat "${rootPath}/app/.env")
+fi
+SRC_APP="${stageDir}/LuminaTV-Linux-Deploy/app"
+if [ -d "$SRC_APP" ]; then
+  rm -rf "${rootPath}/app.bak"
+  mv "${rootPath}/app" "${rootPath}/app.bak"
+  cp -R "$SRC_APP" "${rootPath}/app"
+  if [ -n "$ENV_BAK" ]; then
+    printf "%s" "$ENV_BAK" > "${rootPath}/app/.env"
+  fi
+  rm -rf "${rootPath}/app.bak"
+fi
+rm -rf "${stageDir}"
+if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q luminatv; then
+  systemctl restart luminatv || true
+else
+  kill -TERM ${process.pid} >/dev/null 2>&1 || true
+fi
+rm -f "${scriptPath}"
+`;
+  await fsp.writeFile(scriptPath, script, { mode: 0o755 });
+  const child = spawn('/bin/bash', [scriptPath], { detached: true, stdio: 'ignore' });
+  child.unref();
+  return { ok: true, message: '正在更新并重启服务...' };
+}

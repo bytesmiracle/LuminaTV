@@ -4,7 +4,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -25,6 +27,7 @@ var (
 	procPostQuitMessage     = user32.NewProc("PostQuitMessage")
 	procPostMessageW        = user32.NewProc("PostMessageW")
 	procLoadIconW           = user32.NewProc("LoadIconW")
+	procLoadImageW          = user32.NewProc("LoadImageW")
 	procCreatePopupMenu     = user32.NewProc("CreatePopupMenu")
 	procAppendMenuW         = user32.NewProc("AppendMenuW")
 	procTrackPopupMenu      = user32.NewProc("TrackPopupMenu")
@@ -259,7 +262,7 @@ func runTrayLoop(port int, lan bool, url, iniPath, updateRepo, currentVer, proxy
 	defer runtime.UnlockOSThread()
 
 	className, _ := syscall.UTF16PtrFromString("LuminaTVTrayWindowClass")
-	hIcon, _, _ := procLoadIconW.Call(0, idiApplication)
+	hIcon := loadBrandTrayIcon()
 	wc := wndClassEx{
 		CbSize:        uint32(unsafe.Sizeof(wndClassEx{})),
 		LpfnWndProc:   syscall.NewCallback(trayWndProc),
@@ -335,4 +338,23 @@ func runTrayLoop(port int, lan bool, url, iniPath, updateRepo, currentVer, proxy
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
+}
+
+func loadBrandTrayIcon() uintptr {
+	const (
+		imageIcon      = 1
+		lrLoadFromFile = 0x0010
+		lrDefaultSize  = 0x0040
+	)
+	if exePath, err := os.Executable(); err == nil {
+		icoPath := filepath.Join(filepath.Dir(exePath), "LuminaTV.ico")
+		if u16, err := syscall.UTF16PtrFromString(icoPath); err == nil {
+			h, _, _ := procLoadImageW.Call(0, uintptr(unsafe.Pointer(u16)), imageIcon, 0, 0, lrLoadFromFile|lrDefaultSize)
+			if h != 0 {
+				return h
+			}
+		}
+	}
+	h, _, _ := procLoadIconW.Call(0, idiApplication)
+	return h
 }

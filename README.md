@@ -111,13 +111,13 @@
 
 ## 🚀 三步极速上手
 
-### 方式一：桌面绿色免安装版（推荐，小白零门槛）
+### 方式一：桌面标准安装包（推荐，小白零门槛）
 
-前往 [**Releases 最新版本**](https://github.com/bytesmiracle/LuminaTV/releases/latest) 下载对应系统的便携包：
+前往 [**Releases 最新版本**](https://github.com/bytesmiracle/LuminaTV/releases/latest) 下载对应系统的安装包：
 
 | 平台 | 发行包 | 体积 | 启动方式 |
 | :--- | :--- | :---: | :--- |
-| **Windows 10 / 11 (x64)** | `LuminaTV-Windows-x64.zip` | ~52 MB | 解压后双击 **`LuminaTV.exe`** |
+| **Windows 10 / 11 (x64)** | `LuminaTV-Setup-Windows-x64.exe` | ~38 MB | 双击标准安装向导（免管理员权限、支持桌面/自启与一键在线更新） |
 | **macOS Apple Silicon (M1–M4)** | `LuminaTV-macOS-arm64.dmg` | ~74 MB | 打开 DMG 拖入 **`Applications`** 即可（原生窗口 + 顶部菜单栏托盘） |
 | **Linux / NAS / 服务器** | `LuminaTV-Linux-Deploy.tar.gz` | ~17 MB | 解压后运行 `sudo bash install.sh`（自动注册 systemd 自启） |
 

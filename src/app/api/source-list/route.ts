@@ -4,6 +4,7 @@ import { checkLiveUrlAllowed, checkUpstreamAllowed, isValidProxyUrl } from '@/li
 import { fetchUpstream } from '@/lib/fetch-utils';
 import { readTextWithLimit } from '@/lib/upstream-limits';
 import { describeParseStats, parseSubscriptionJson, parseSubscriptionPayload, withSkipped } from '@/lib/tvbox-parser';
+import { unwrapSourceJson } from '@/lib/source-crypto';
 import type { SourceListPayload } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -42,7 +43,8 @@ export async function GET(req: Request) {
 
     let parsed;
     try {
-      parsed = parseSubscriptionPayload(parseSubscriptionJson(text));
+      const rawJson = unwrapSourceJson(parseSubscriptionJson(text));
+      parsed = parseSubscriptionPayload(rawJson);
     } catch (err) {
       return NextResponse.json(
         { error: err instanceof Error ? err.message : '订阅内容格式不正确' },

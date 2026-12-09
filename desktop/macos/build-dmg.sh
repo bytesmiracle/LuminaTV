@@ -4,7 +4,7 @@ set -euo pipefail
 WORK_DIR="/tmp/lumina-mac-native"
 SRC_APP_DIR="${1:-/Users/nexa/Downloads/LuminaTV-macOS-arm64 (2)}"
 OUT_DMG="${2:-/Users/nexa/Desktop/LuminaTV-macOS-arm64.dmg}"
-VERSION="1.0.3"
+VERSION="1.1.1"
 
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/stage"

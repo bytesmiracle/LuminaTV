@@ -10,6 +10,7 @@ import { WatchlistPanel } from './watchlist-panel';
 import { requestShowDownloadManager } from './download-manager';
 import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
+import { HeaderUpdatePill } from './update-banner';
 import { BrandLogo } from './brand';
 import { BRAND } from '@/lib/brand';
 import { useWatchlistStore } from '@/lib/watchlist';
@@ -163,6 +164,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           {/* 桌面 / 平板：完整导航（Logo 回精选门户首页，点播进多维筛选片库） */}
           <nav className="hidden sm:flex items-center gap-1 ml-auto">
+            <HeaderUpdatePill />
             <Suspense
               fallback={
                 <HeaderLink href="/?tab=discover" active={pathname === '/watch'}>
