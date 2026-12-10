@@ -217,7 +217,9 @@ public class MainActivity extends Activity {
                     guessed = "LuminaTV_" + System.currentTimeMillis() + ".mp4";
                 }
                 final String safeName = guessed.replaceAll("[\\\\/:*?\"<>|]", "_");
-                String js = "(function(){try{fetch('" + url + "').then(r=>r.blob()).then(b=>{const fr=new FileReader();fr.onloadend=()=>window.LuminaBridge.saveBase64Download('" + safeName + "',fr.result);fr.readAsDataURL(b);});}catch(e){}})();";
+                final String qUrl = JSONObject.quote(url);
+                final String qName = JSONObject.quote(safeName);
+                String js = "(function(){try{fetch(" + qUrl + ").then(r=>r.blob()).then(b=>{const fr=new FileReader();fr.onloadend=()=>window.LuminaBridge.saveBase64Download(" + qName + ",fr.result);fr.readAsDataURL(b);});}catch(e){}})();";
                 webView.evaluateJavascript(js, null);
                 return;
             }
@@ -497,10 +499,14 @@ public class MainActivity extends Activity {
             }
         }
 
+        private final AtomicInteger lanScanGen = new AtomicInteger(0);
+
         @JavascriptInterface
         public void startLanScan() {
+            final int myGen = lanScanGen.incrementAndGet();
             if (scanPool != null) scanPool.shutdownNow();
-            scanPool = Executors.newFixedThreadPool(36);
+            final ExecutorService pool = Executors.newFixedThreadPool(36);
+            scanPool = pool;
 
             new Thread(() -> {
                 List<String> candidates = buildLanCandidates();
@@ -514,50 +520,56 @@ public class MainActivity extends Activity {
                     return;
                 }
 
-                for (String base : candidates) {
-                    scanPool.submit(() -> {
-                        try {
-                            URL u = new URL(base + "/api/status");
-                            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
-                            conn.setConnectTimeout(450);
-                            conn.setReadTimeout(650);
-                            conn.setRequestMethod("GET");
-                            int code = conn.getResponseCode();
-                            if (code == 200) {
-                                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                                StringBuilder sb = new StringBuilder();
-                                String line;
-                                while ((line = br.readLine()) != null) sb.append(line);
-                                br.close();
-                                String body = sb.toString();
-                                if (body.contains("version") || body.contains("defaultSources")) {
-                                    found.incrementAndGet();
-                                    String label = "LuminaTV 局域网服务";
-                                    try {
-                                        JSONObject obj = new JSONObject(body);
-                                        String ver = obj.optString("version", "");
-                                        if (!ver.isEmpty()) label = "LuminaTV v" + ver;
-                                    } catch (Exception ignored) {}
-                                    final String fLabel = JSONObject.quote(label);
-                                    final String fUrl = JSONObject.quote(base);
+                for (final String base : candidates) {
+                    if (lanScanGen.get() != myGen || pool.isShutdown()) break;
+                    try {
+                        pool.submit(() -> {
+                            HttpURLConnection conn = null;
+                            try {
+                                URL u = new URL(base + "/api/status");
+                                conn = (HttpURLConnection) u.openConnection();
+                                conn.setConnectTimeout(450);
+                                conn.setReadTimeout(650);
+                                conn.setRequestMethod("GET");
+                                int code = conn.getResponseCode();
+                                if (code == 200) {
+                                    StringBuilder sb = new StringBuilder();
+                                    try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                                        String line;
+                                        while ((line = br.readLine()) != null) sb.append(line);
+                                    }
+                                    String body = sb.toString();
+                                    if (body.contains("version") || body.contains("defaultSources")) {
+                                        found.incrementAndGet();
+                                        String label = "LuminaTV 局域网服务";
+                                        try {
+                                            JSONObject obj = new JSONObject(body);
+                                            String ver = obj.optString("version", "");
+                                            if (!ver.isEmpty()) label = "LuminaTV v" + ver;
+                                        } catch (Exception ignored) {}
+                                        final String fLabel = JSONObject.quote(label);
+                                        final String fUrl = JSONObject.quote(base);
+                                        runOnUiThread(() -> webView.evaluateJavascript(
+                                                "window.__onServerFound && window.__onServerFound(" + fLabel + "," + fUrl + ");",
+                                                null
+                                        ));
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                            } finally {
+                                if (conn != null) conn.disconnect();
+                                if (done.incrementAndGet() >= total && finishedSent.compareAndSet(false, true)) {
+                                    final int count = found.get();
                                     runOnUiThread(() -> webView.evaluateJavascript(
-                                            "window.__onServerFound && window.__onServerFound(" + fLabel + "," + fUrl + ");",
+                                            "window.__onScanFinished && window.__onScanFinished(" + count + ");",
                                             null
                                     ));
                                 }
                             }
-                            conn.disconnect();
-                        } catch (Exception ignored) {
-                        } finally {
-                            if (done.incrementAndGet() >= total && finishedSent.compareAndSet(false, true)) {
-                                final int count = found.get();
-                                runOnUiThread(() -> webView.evaluateJavascript(
-                                        "window.__onScanFinished && window.__onScanFinished(" + count + ");",
-                                        null
-                                ));
-                            }
-                        }
-                    });
+                        });
+                    } catch (Exception ignored) {
+                        break;
+                    }
                 }
             }).start();
         }

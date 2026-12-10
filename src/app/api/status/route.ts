@@ -5,6 +5,7 @@ import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
+import { getCurrentAppVersion } from '@/lib/app-version';
 
 export const runtime = 'nodejs';
 
@@ -22,8 +23,8 @@ export async function GET(req: Request) {
     verified,
     settingsOnlyAuth,
     proxyActive,
-    // 构建时由 next.config.ts 从 package.json 注入
-    version: process.env.APP_VERSION || 'dev',
+    // 与光影 · LuminaTV 发行版本保持一致
+    version: getCurrentAppVersion(),
     // 全站鉴权模式下未通过认证前不泄露服务端预置源；仅设置鉴权模式下直接下发供开箱观影
     defaultSources: allowPresets ? getEnvSources() : [],
     defaultLiveSources: allowPresets ? getEnvLiveSources() : [],

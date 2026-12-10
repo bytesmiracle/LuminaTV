@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { CURATED_RADIO_STATIONS, parseLrc, sanitizeMusicFilename } from './music-providers';
+import {
+  cleanBilibiliTitle,
+  CURATED_RADIO_STATIONS,
+  mapPlatformToLxSource,
+  parseLxScriptMeta,
+  parseLrc,
+  sanitizeMusicFilename,
+} from './music-providers';
 
 describe('music-providers', () => {
   it('parses standard and multi-timestamp LRC lyrics in order', () => {
@@ -23,5 +30,32 @@ describe('music-providers', () => {
   it('exposes curated 24/7 radio stations', () => {
     expect(CURATED_RADIO_STATIONS.length).toBeGreaterThanOrEqual(4);
     expect(CURATED_RADIO_STATIONS.every((r) => r.isRadio && r.directUrl?.startsWith('https://'))).toBe(true);
+  });
+
+  it('cleans Bilibili highlighted search titles and HTML entities', () => {
+    expect(cleanBilibiliTitle('【Hi-Res】<em class="keyword">周杰伦</em> - 晴天 &amp; 花海')).toBe(
+      '【Hi-Res】周杰伦 - 晴天 & 花海'
+    );
+  });
+
+  it('parses LX script metadata headers and maps platform codes', () => {
+    const code = `/*!
+ * @name 测试洛雪源
+ * @description 支持无损试听解析
+ * @version v1.2.3
+ * @author Tester
+ * @homepage https://example.com
+ */`;
+    expect(parseLxScriptMeta(code)).toEqual({
+      name: '测试洛雪源',
+      version: 'v1.2.3',
+      author: 'Tester',
+      description: '支持无损试听解析',
+      homepage: 'https://example.com',
+    });
+    expect(mapPlatformToLxSource('netease')).toBe('wy');
+    expect(mapPlatformToLxSource('tencent')).toBe('tx');
+    expect(mapPlatformToLxSource('kugou')).toBe('kg');
+    expect(mapPlatformToLxSource('bilibili')).toBeNull();
   });
 });

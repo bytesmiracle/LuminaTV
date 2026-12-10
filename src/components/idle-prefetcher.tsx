@@ -4,14 +4,21 @@ import { useEffect, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
-import { allLiveSources, useAppStore } from '@/lib/store';
-import { shouldPrefetch } from '@/lib/video-prefetcher';
+import {
+  canIdlePreCacheNow,
+  enforceSmartCacheQuota,
+  prewarmShortsCategory,
+  prewarmWatchingHistory,
+} from '@/lib/smart-cache';
+import { allLiveSources, LIVE_PROBE_TTL_MS, useAppStore } from '@/lib/store';
+import { enforceQuota } from '@/lib/video-cache';
 import { useAuth } from './auth';
 
 const IDLE_THRESHOLD_MS = 3500;
-const STEP_INTERVAL_MS = 1200;
+const STEP_INTERVAL_MS = 1400;
 const PREFETCH_STALE_MS = 8 * 60 * 1000;
 const PLATFORMS = ['腾讯视频', '爱奇艺', '优酷', '芒果TV', '哔哩哔哩', 'Netflix'] as const;
+const SHORTS_PREWARM_CATEGORIES = ['all', 'liveaction', 'urban', 'ancient', 'anime2d3d'] as const;
 
 type IdleDeadlineLike = { timeRemaining?: () => number };
 type RequestIdleFn = (cb: (deadline: IdleDeadlineLike) => void, opts?: { timeout?: number }) => number;
@@ -65,21 +72,36 @@ export function IdlePrefetcher() {
     let cancelled = false;
     let cancelIdle: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const abortCtrl = new AbortController();
 
     const buildTasks = (): Array<() => Promise<void>> => {
       const tasks: Array<() => Promise<void>> = [];
 
-      // 1. 预取子菜单页面路由 chunk（一次性）
+      // 1. 预取子菜单页面路由 chunk（一次性，含短剧与音乐大厅）
       if (!routesPrefetchedRef.current) {
         tasks.push(async () => {
           routesPrefetchedRef.current = true;
+          router.prefetch('/shorts');
           router.prefetch('/live');
+          router.prefetch('/music');
           router.prefetch('/?tab=discover');
           router.prefetch('/about');
         });
       }
 
-      // 2. 首页各频道豆瓣片单（与 portal-home.tsx 共用完全一致的 queryKey）
+      // 2. 优先预热「在追的剧」（观看历史最近 3 部：详情 + 续播/下一集片头分片）
+      tasks.push(async () => {
+        await prewarmWatchingHistory({ signal: abortCtrl.signal, limit: 3 });
+      });
+
+      // 3. 提前预缓存短剧大厅核心分类目录 + 头部高概率点击剧集首段（点开短剧立即秒出）
+      for (const cat of SHORTS_PREWARM_CATEGORIES) {
+        tasks.push(async () => {
+          await prewarmShortsCategory(cat, { signal: abortCtrl.signal });
+        });
+      }
+
+      // 4. 首页各频道豆瓣片单（与 portal-home.tsx 共用完全一致的 queryKey）
       const doubanJobs: Array<{ key: unknown[]; type: 'movie' | 'tv'; tag: string }> = [
         { key: ['portal-movies'], type: 'movie', tag: '热门' },
         { key: ['portal-tv'], type: 'tv', tag: '热门' },
@@ -97,7 +119,7 @@ export function IdlePrefetcher() {
         });
       }
 
-      // 3. 六大平台热播（腾讯 / 爱奇艺 / 优酷 / 芒果TV / B站 / Netflix）
+      // 5. 六大平台热播（腾讯 / 爱奇艺 / 优酷 / 芒果TV / B站 / Netflix）
       for (const platform of PLATFORMS) {
         tasks.push(async () => {
           await queryClient.prefetchQuery({
@@ -108,13 +130,13 @@ export function IdlePrefetcher() {
         });
       }
 
-      // 4. 电视直播大厅频道列表预热（切到「电视直播」秒出频道）
+      // 6. 电视直播大厅频道列表预热 + 闲置自动预先测活前 60 个未测频道（进入直播页直接看见绿点）
       tasks.push(async () => {
         const state = useAppStore.getState();
         const enabledLive = allLiveSources(state).filter((s) => state.liveSelectedUrls.includes(s.url));
         if (enabledLive.length === 0) return;
         const keySig = enabledLive.map((s) => s.url).join('|');
-        await queryClient.prefetchQuery({
+        const playlists = await queryClient.fetchQuery({
           queryKey: ['livePlaylists', keySig],
           queryFn: async () => {
             const results = await Promise.allSettled(enabledLive.map((s) => api.livePlaylist(s.url)));
@@ -122,6 +144,48 @@ export function IdlePrefetcher() {
           },
           staleTime: PREFETCH_STALE_MS,
         });
+        const now = Date.now();
+        const cachedProbe = useAppStore.getState().liveProbeResults;
+        const unprobed: string[] = [];
+        for (const row of playlists) {
+          if (row.result.status !== 'fulfilled') continue;
+          for (const ch of row.result.value.channels) {
+            if (!ch?.url || unprobed.includes(ch.url)) continue;
+            const entry = cachedProbe[ch.url];
+            if (!entry || now - entry.timestamp >= LIVE_PROBE_TTL_MS) {
+              unprobed.push(ch.url);
+              if (unprobed.length >= 60) break;
+            }
+          }
+          if (unprobed.length >= 60) break;
+        }
+        if (unprobed.length > 0 && !abortCtrl.signal.aborted) {
+          const batch: Record<string, { ok: boolean; ms?: number; level?: 'segment' | 'manifest' | 'head'; error?: string; codec?: string; timedOut?: boolean; kbps?: number; timestamp: number }> = {};
+          await api.liveProbeStream(
+            unprobed.slice(0, 30),
+            (r) => {
+              batch[r.url] = {
+                ok: r.ok,
+                ms: r.ms,
+                level: r.level,
+                error: r.error,
+                codec: r.codec,
+                timedOut: r.timedOut,
+                kbps: r.kbps,
+                timestamp: Date.now(),
+              };
+            },
+            abortCtrl.signal
+          );
+          if (Object.keys(batch).length > 0) {
+            useAppStore.getState().setLiveProbeResults(batch);
+          }
+        }
+      });
+
+      // 7. 周期性执行过期与容量淘汰检查，防止缓存超标
+      tasks.push(async () => {
+        await Promise.all([enforceSmartCacheQuota(), enforceQuota()]);
       });
 
       return tasks;
@@ -131,7 +195,7 @@ export function IdlePrefetcher() {
       if (cancelled) return;
       const idleFor = Date.now() - lastActivityRef.current;
       const visible = typeof document !== 'undefined' && document.visibilityState === 'visible';
-      if (!visible || !shouldPrefetch() || idleFor < IDLE_THRESHOLD_MS) {
+      if (!visible || !canIdlePreCacheNow() || idleFor < IDLE_THRESHOLD_MS) {
         timer = setTimeout(tick, STEP_INTERVAL_MS);
         return;
       }
@@ -143,7 +207,7 @@ export function IdlePrefetcher() {
         const task = tasks[cursorRef.current % tasks.length];
         cursorRef.current = (cursorRef.current + 1) % tasks.length;
         // 跑完一轮后放慢检查频率，静默保鲜过期数据即可
-        const nextDelay = cursorRef.current === 0 ? 60_000 : STEP_INTERVAL_MS;
+        const nextDelay = cursorRef.current === 0 ? 90_000 : STEP_INTERVAL_MS;
         task()
           .catch(() => {})
           .finally(() => {
@@ -155,6 +219,7 @@ export function IdlePrefetcher() {
     timer = setTimeout(tick, IDLE_THRESHOLD_MS);
     return () => {
       cancelled = true;
+      abortCtrl.abort();
       if (timer) clearTimeout(timer);
       cancelIdle?.();
     };

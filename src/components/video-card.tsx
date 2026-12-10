@@ -574,10 +574,10 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
           aria-label={isSaved ? '移出追剧收藏' : '加入追剧收藏'}
           title={isSaved ? '已收藏，点击取消' : '加入追剧收藏'}
           className={cn(
-            'absolute top-1.5 left-1.5 p-1 rounded-lg bg-black/55 backdrop-blur-sm transition-all',
+            'absolute top-1.5 left-1.5 p-1.5 sm:p-1 rounded-lg bg-black/55 backdrop-blur-sm transition-[opacity,color]',
             isSaved
               ? 'text-amber-400 opacity-100'
-              : 'text-white/85 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:text-amber-300'
+              : 'text-white/85 touch-reveal hover:text-amber-300'
           )}
         >
           <svg className="w-3.5 h-3.5" fill={isSaved ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">

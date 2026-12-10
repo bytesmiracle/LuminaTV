@@ -142,8 +142,13 @@ async function startBackgroundDownload(
   if (inst.activeDownloadPromise) return inst.activeDownloadPromise;
 
   const task = (async () => {
-    const versionDir = path.join(UPDATES_BASE_DIR, version);
-    const finalPath = path.join(versionDir, assetName);
+    const cleanVer = path.basename(version).replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!/^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$/.test(cleanVer)) {
+      throw new Error('非法的版本号格式');
+    }
+    const cleanAsset = path.basename(assetName);
+    const versionDir = path.join(UPDATES_BASE_DIR, cleanVer);
+    const finalPath = path.join(versionDir, cleanAsset);
     const partPath = `${finalPath}.part`;
 
     await fsp.mkdir(versionDir, { recursive: true });
@@ -355,31 +360,39 @@ export async function applyUpdateAndRestart(): Promise<{ ok: boolean; message: s
     const mntPath = path.join(UPDATES_BASE_DIR, `mnt-${stamp}`);
     const script = `#!/bin/bash
 set -e
+MNT_PATH="$1"
+PKG_PATH="$2"
+APP_PATH="$3"
+SCRIPT_PATH="$4"
+PID_TARGET="$5"
 sleep 1.2
 osascript -e 'quit app "LuminaTV"' >/dev/null 2>&1 || true
 sleep 1
 pkill -x LuminaTV >/dev/null 2>&1 || true
-kill -9 ${process.pid} >/dev/null 2>&1 || true
-mkdir -p "${mntPath}"
-hdiutil attach -nobrowse -quiet -mountpoint "${mntPath}" "${pkgPath}"
-if [ -d "${mntPath}/LuminaTV.app" ]; then
-  rm -rf "${appPath}.bak"
-  mv "${appPath}" "${appPath}.bak"
-  if ditto "${mntPath}/LuminaTV.app" "${appPath}"; then
-    xattr -cr "${appPath}" >/dev/null 2>&1 || true
-    rm -rf "${appPath}.bak"
+kill -9 "$PID_TARGET" >/dev/null 2>&1 || true
+mkdir -p "$MNT_PATH"
+hdiutil attach -nobrowse -quiet -mountpoint "$MNT_PATH" "$PKG_PATH"
+if [ -d "$MNT_PATH/LuminaTV.app" ]; then
+  rm -rf "$APP_PATH.bak"
+  mv "$APP_PATH" "$APP_PATH.bak"
+  if ditto "$MNT_PATH/LuminaTV.app" "$APP_PATH"; then
+    xattr -cr "$APP_PATH" >/dev/null 2>&1 || true
+    rm -rf "$APP_PATH.bak"
   else
-    rm -rf "${appPath}"
-    mv "${appPath}.bak" "${appPath}"
+    rm -rf "$APP_PATH"
+    mv "$APP_PATH.bak" "$APP_PATH"
   fi
 fi
-hdiutil detach "${mntPath}" -quiet >/dev/null 2>&1 || true
-rmdir "${mntPath}" >/dev/null 2>&1 || true
-open "${appPath}"
-rm -f "${scriptPath}"
+hdiutil detach "$MNT_PATH" -quiet >/dev/null 2>&1 || true
+rmdir "$MNT_PATH" >/dev/null 2>&1 || true
+open "$APP_PATH"
+rm -f "$SCRIPT_PATH"
 `;
     await fsp.writeFile(scriptPath, script, { mode: 0o755 });
-    const child = spawn('/bin/bash', [scriptPath], { detached: true, stdio: 'ignore' });
+    const child = spawn('/bin/bash', [scriptPath, mntPath, pkgPath, appPath, scriptPath, String(process.pid)], {
+      detached: true,
+      stdio: 'ignore',
+    });
     child.unref();
     return { ok: true, message: '正在安装新版本并重启 LuminaTV...' };
   }
@@ -388,15 +401,34 @@ rm -f "${scriptPath}"
     // 标准 NSIS 安装程序原生支持 /S 静默覆盖升级，自动保留 .env 与 LuminaTV.ini 并重启新版
     const scriptPath = path.join(UPDATES_BASE_DIR, `apply-win-${stamp}.ps1`);
     const rootPath = target.rootPath;
-    const script = `Start-Sleep -Milliseconds 1200
-Start-Process -FilePath "${pkgPath}" -ArgumentList '/S', '/D=${rootPath}' -WindowStyle Hidden
+    const script = `param(
+  [string]$PkgPath,
+  [string]$RootPath,
+  [string]$ScriptPath
+)
+Start-Sleep -Milliseconds 1200
+Start-Process -FilePath $PkgPath -ArgumentList @('/S', "/D=$RootPath") -WindowStyle Hidden
 Start-Sleep -Milliseconds 500
-Remove-Item -Force "${scriptPath}" -ErrorAction SilentlyContinue
+Remove-Item -Force -LiteralPath $ScriptPath -ErrorAction SilentlyContinue
 `;
     await fsp.writeFile(scriptPath, script, 'utf8');
     const child = spawn(
       'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-File',
+        scriptPath,
+        '-PkgPath',
+        pkgPath,
+        '-RootPath',
+        rootPath,
+        '-ScriptPath',
+        scriptPath,
+      ],
       { detached: true, stdio: 'ignore' }
     );
     child.unref();
@@ -409,33 +441,41 @@ Remove-Item -Force "${scriptPath}" -ErrorAction SilentlyContinue
   const stageDir = path.join(UPDATES_BASE_DIR, `stage-${stamp}`);
   const script = `#!/bin/bash
 set -e
+STAGE_DIR="$1"
+PKG_PATH="$2"
+ROOT_PATH="$3"
+SCRIPT_PATH="$4"
+PID_TARGET="$5"
 sleep 1.2
-mkdir -p "${stageDir}"
-tar -xzf "${pkgPath}" -C "${stageDir}"
+mkdir -p "$STAGE_DIR"
+tar -xzf "$PKG_PATH" -C "$STAGE_DIR"
 ENV_BAK=""
-if [ -f "${rootPath}/app/.env" ]; then
-  ENV_BAK=$(cat "${rootPath}/app/.env")
+if [ -f "$ROOT_PATH/app/.env" ]; then
+  ENV_BAK=$(cat "$ROOT_PATH/app/.env")
 fi
-SRC_APP="${stageDir}/LuminaTV-Linux-Deploy/app"
+SRC_APP="$STAGE_DIR/LuminaTV-Linux-Deploy/app"
 if [ -d "$SRC_APP" ]; then
-  rm -rf "${rootPath}/app.bak"
-  mv "${rootPath}/app" "${rootPath}/app.bak"
-  cp -R "$SRC_APP" "${rootPath}/app"
+  rm -rf "$ROOT_PATH/app.bak"
+  mv "$ROOT_PATH/app" "$ROOT_PATH/app.bak"
+  cp -R "$SRC_APP" "$ROOT_PATH/app"
   if [ -n "$ENV_BAK" ]; then
-    printf "%s" "$ENV_BAK" > "${rootPath}/app/.env"
+    printf "%s" "$ENV_BAK" > "$ROOT_PATH/app/.env"
   fi
-  rm -rf "${rootPath}/app.bak"
+  rm -rf "$ROOT_PATH/app.bak"
 fi
-rm -rf "${stageDir}"
+rm -rf "$STAGE_DIR"
 if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q luminatv; then
   systemctl restart luminatv || true
 else
-  kill -TERM ${process.pid} >/dev/null 2>&1 || true
+  kill -TERM "$PID_TARGET" >/dev/null 2>&1 || true
 fi
-rm -f "${scriptPath}"
+rm -f "$SCRIPT_PATH"
 `;
   await fsp.writeFile(scriptPath, script, { mode: 0o755 });
-  const child = spawn('/bin/bash', [scriptPath], { detached: true, stdio: 'ignore' });
+  const child = spawn('/bin/bash', [scriptPath, stageDir, pkgPath, rootPath, scriptPath, String(process.pid)], {
+    detached: true,
+    stdio: 'ignore',
+  });
   child.unref();
   return { ok: true, message: '正在更新并重启服务...' };
 }

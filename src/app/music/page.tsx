@@ -6,18 +6,37 @@ import { MV_RESTORE_EVENT } from '@/components/global-mini-player';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
+import { useBodyScrollLock, useFocusTrap } from '@/components/use-focus-trap';
 import type { MusicAlbum, MusicMvDetail, MusicMvItem } from '@/lib/types';
+import { inspectLxScript, resolveTrackWithLxScript, testLxScript } from '@/lib/lx-runner';
 import { useMiniPlayerStore } from '@/lib/mini-player';
 import {
   CURATED_RADIO_STATIONS,
+  LX_SOURCE_LABELS,
   MUSIC_PLATFORM_LABELS,
+  parseLxScriptMeta,
+  type LxSourceScript,
   type MusicPlatform,
   type MusicTrack,
 } from '@/lib/music-providers';
 import { useMusicStore, type MusicQuality } from '@/lib/music-store';
 import { cn, formatTime } from '@/lib/utils';
 
-type ChartTab = 'hot' | 'new' | 'classic' | 'west' | 'jpkr' | 'artists' | 'mv' | 'radio' | 'favorites';
+type ChartTab =
+  | 'hot'
+  | 'douyin'
+  | 'new'
+  | 'classic'
+  | 'west'
+  | 'jpkr'
+  | 'bilibili'
+  | 'audius'
+  | 'artists'
+  | 'mv'
+  | 'radio'
+  | 'favorites';
+
+const AUDIUS_GENRES = ['全部', 'Electronic', 'Lo-Fi', 'Hip-Hop/Rap', 'Pop', 'Rock', 'Ambient'] as const;
 
 const MV_AREAS = ['全部', '内地', '港台', '欧美', '日本', '韩国'] as const;
 type MvBrowseMode = 'all' | 'toplist' | 'first' | 'live' | 'exclusive';
@@ -63,24 +82,38 @@ const FEATURED_ARTISTS = [
 
 const CHART_META: Record<ChartTab, { label: string; desc: string; gradient: string }> = {
   hot: { label: '热歌榜', desc: '全网热门金曲实时更新 · 点击即播', gradient: 'from-amber-500/25 via-orange-500/10 to-transparent' },
+  douyin: { label: '抖音热歌', desc: '抖音爆款神曲与热门翻唱实时同步 · 自动过滤 30 秒试听', gradient: 'from-pink-500/25 via-rose-500/10 to-transparent' },
   new: { label: '新歌榜', desc: '每日最新发布热门单曲抢先听', gradient: 'from-rose-500/25 via-pink-500/10 to-transparent' },
   classic: { label: '飙升榜', desc: '近期播放热度飙升最快单曲', gradient: 'from-indigo-500/25 via-violet-500/10 to-transparent' },
   west: { label: '欧美流行', desc: '欧美流行热单与高口碑单曲', gradient: 'from-sky-500/25 via-cyan-500/10 to-transparent' },
   jpkr: { label: '日韩精选', desc: 'J-Pop / K-Pop 人气热歌合集', gradient: 'from-fuchsia-500/25 via-purple-500/10 to-transparent' },
+  bilibili: { label: 'B站音乐', desc: 'B站音乐区实时飙升 · 翻唱 / Live / 动漫 OST / BGM 纯享音频直听', gradient: 'from-pink-500/25 via-sky-500/10 to-transparent' },
+  audius: { label: 'Audius', desc: '全球去中心化独立音乐 · 电音 / Lo-Fi / 原声无限制畅听与下载', gradient: 'from-purple-500/25 via-indigo-500/10 to-transparent' },
   artists: { label: '歌手 · 专辑', desc: '点击任意歌手查看 TA 的全部高清专辑与热门单曲', gradient: 'from-amber-500/25 via-rose-500/10 to-transparent' },
   mv: { label: '高清 MV', desc: '全网热门与最新官方高清 MV · 支持 1080P 蓝光在线观看与下载', gradient: 'from-violet-500/25 via-fuchsia-500/10 to-transparent' },
   radio: { label: '24/7 电台', desc: '国内高速直连电台 · 流行 / 老歌 / 粤语 / 轻音乐', gradient: 'from-emerald-500/25 via-teal-500/10 to-transparent' },
   favorites: { label: '我喜欢的音乐', desc: '保存在本机的个人红心收藏歌单', gradient: 'from-rose-500/25 via-amber-500/10 to-transparent' },
 };
 
-const DISCOVER_TABS: ChartTab[] = ['hot', 'new', 'classic', 'west', 'jpkr', 'artists', 'mv', 'radio'];
+const DISCOVER_TABS: ChartTab[] = [
+  'hot',
+  'douyin',
+  'new',
+  'classic',
+  'west',
+  'jpkr',
+  'bilibili',
+  'audius',
+  'artists',
+  'mv',
+  'radio',
+];
 
 const SOURCE_FILTERS: Array<{ id: 'all' | Exclude<MusicPlatform, 'radio'>; label: string }> = [
   { id: 'all', label: '全平台' },
   { id: 'netease', label: '网易云' },
-  { id: 'tencent', label: 'QQ音乐' },
-  { id: 'kuwo', label: '酷我' },
-  { id: 'kugou', label: '酷狗' },
+  { id: 'bilibili', label: 'B站音乐' },
+  { id: 'audius', label: 'Audius' },
 ];
 
 const QUALITY_OPTIONS: Array<{ id: MusicQuality; label: string }> = [
@@ -148,20 +181,37 @@ export default function MusicPage() {
   const quality = useMusicStore((s) => s.quality);
   const favorites = useMusicStore((s) => s.favorites);
   const customMusicApi = useMusicStore((s) => s.customMusicApi);
+  const lxScripts = useMusicStore((s) => s.lxScripts);
+  const activeLxScriptId = useMusicStore((s) => s.activeLxScriptId);
+  const lxPriority = useMusicStore((s) => s.lxPriority);
   const playTrack = useMusicStore((s) => s.playTrack);
   const toggleFavorite = useMusicStore((s) => s.toggleFavorite);
   const setQuality = useMusicStore((s) => s.setQuality);
   const setCustomMusicApi = useMusicStore((s) => s.setCustomMusicApi);
+  const addLxScript = useMusicStore((s) => s.addLxScript);
+  const removeLxScript = useMusicStore((s) => s.removeLxScript);
+  const setActiveLxScript = useMusicStore((s) => s.setActiveLxScript);
+  const setLxPriority = useMusicStore((s) => s.setLxPriority);
+  const updateLxScriptSources = useMusicStore((s) => s.updateLxScriptSources);
   const setLyricsOpen = useMusicStore((s) => s.setLyricsOpen);
 
   const [query, setQuery] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | Exclude<MusicPlatform, 'radio'>>('all');
   const [activeTab, setActiveTab] = useState<ChartTab>('hot');
+  const [audiusGenre, setAudiusGenre] = useState<(typeof AUDIUS_GENRES)[number]>('全部');
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [loading, setLoading] = useState(false);
   const [apiBoxOpen, setApiBoxOpen] = useState(false);
   const [apiDraft, setApiDraft] = useState(customMusicApi);
+  const [lxUrlDraft, setLxUrlDraft] = useState('');
+  const [lxCodeDraft, setLxCodeDraft] = useState('');
+  const [lxPasteOpen, setLxPasteOpen] = useState(false);
+  const [lxImporting, setLxImporting] = useState(false);
+  const [lxTestingId, setLxTestingId] = useState('');
+  const [lxTestResults, setLxTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
+  const lxFileInputRef = useRef<HTMLInputElement>(null);
+  const activeLxScript = lxScripts.find((s) => s.id === activeLxScriptId) ?? null;
   /** 歌手主页 & 专辑详情浏览状态 */
   const [selectedArtist, setSelectedArtist] = useState<string>('');
   const [artistAlbums, setArtistAlbums] = useState<MusicAlbum[]>([]);
@@ -178,6 +228,9 @@ export default function MusicPage() {
   const [mvDetailLoading, setMvDetailLoading] = useState(false);
   const [activeMvBr, setActiveMvBr] = useState<string>('1080');
   const mvVideoRef = useRef<HTMLVideoElement>(null);
+  const mvPanelRef = useRef<HTMLDivElement>(null);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const mvAbortRef = useRef<AbortController | null>(null);
   const mvInitialTimeRef = useRef<number>(0);
   const mvCurrentTimeRef = useRef<number>(0);
   const activeMvSnapshotRef = useRef<{ mv: MusicMvDetail | null; br: string }>({ mv: null, br: '1080' });
@@ -194,21 +247,28 @@ export default function MusicPage() {
     async (rawArtist: string) => {
       const artistName = rawArtist.split(/[\/、,&]/)[0]?.trim() || rawArtist.trim();
       if (!artistName || artistName === '未知歌手' || artistName.includes('电台')) return;
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
       setActiveQuery('');
       setActiveTab('artists');
       setSelectedAlbum(null);
       setSelectedArtist(artistName);
       setLoading(true);
       try {
-        const res = await fetch(`/api/music/catalog?type=artist&name=${encodeURIComponent(artistName)}`);
+        const res = await fetch(`/api/music/catalog?type=artist&name=${encodeURIComponent(artistName)}`, {
+          signal: ctrl.signal,
+        });
         if (!res.ok) throw new Error('拉取歌手专辑失败');
         const data = (await res.json()) as { albums?: MusicAlbum[]; topTracks?: MusicTrack[] };
+        if (ctrl.signal.aborted) return;
         setArtistAlbums(data.albums ?? []);
         setTracks(data.topTracks ?? []);
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         toast(err instanceof Error ? err.message : '拉取歌手主页失败', 'error');
       } finally {
-        setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       }
     },
     [toast]
@@ -216,18 +276,25 @@ export default function MusicPage() {
 
   const openAlbum = useCallback(
     async (album: MusicAlbum) => {
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
       setSelectedAlbum(album);
       setLoading(true);
       try {
-        const res = await fetch(`/api/music/catalog?type=album&id=${encodeURIComponent(album.id)}`);
+        const res = await fetch(`/api/music/catalog?type=album&id=${encodeURIComponent(album.id)}`, {
+          signal: ctrl.signal,
+        });
         if (!res.ok) throw new Error('拉取专辑曲目失败');
         const data = (await res.json()) as { album?: MusicAlbum; tracks?: MusicTrack[] };
+        if (ctrl.signal.aborted) return;
         if (data.album) setSelectedAlbum(data.album);
         setTracks(data.tracks ?? []);
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         toast(err instanceof Error ? err.message : '拉取专辑详情失败', 'error');
       } finally {
-        setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       }
     },
     [toast]
@@ -235,6 +302,9 @@ export default function MusicPage() {
 
   const loadMvs = useCallback(
     async (opts: { mode?: MvBrowseMode | 'search'; area?: string; q?: string; offset?: number; append?: boolean }) => {
+      mvAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      mvAbortRef.current = ctrl;
       const targetOffset = opts.offset ?? 0;
       const append = Boolean(opts.append);
       if (append) setMvLoadingMore(true);
@@ -247,9 +317,10 @@ export default function MusicPage() {
           offset: String(targetOffset),
         });
         if (opts.q) sp.set('q', opts.q);
-        const res = await fetch(`/api/music/mv?${sp.toString()}`);
+        const res = await fetch(`/api/music/mv?${sp.toString()}`, { signal: ctrl.signal });
         if (!res.ok) throw new Error('MV 列表加载失败');
         const data = (await res.json()) as { list?: MusicMvItem[]; hasMore?: boolean };
+        if (ctrl.signal.aborted) return;
         const incoming = data.list ?? [];
         setMvOffset(targetOffset + incoming.length);
         setMvHasMore(Boolean(data.hasMore) && incoming.length > 0);
@@ -266,11 +337,14 @@ export default function MusicPage() {
           return merged;
         });
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         toast(err instanceof Error ? err.message : 'MV 加载失败', 'error');
         if (!append) setMvItems([]);
       } finally {
-        setMvLoading(false);
-        setMvLoadingMore(false);
+        if (!ctrl.signal.aborted) {
+          setMvLoading(false);
+          setMvLoadingMore(false);
+        }
       }
     },
     [mvMode, mvArea, toast]
@@ -422,14 +496,8 @@ export default function MusicPage() {
     } catch { /* 忽略 */ }
   }, [openMvPlayer]);
 
-  useEffect(() => {
-    if (!activeMv) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') minimizeMvToFloating();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [activeMv, minimizeMvToFloating]);
+  useBodyScrollLock(Boolean(activeMv));
+  useFocusTrap(Boolean(activeMv), mvPanelRef, { onEscape: minimizeMvToFloating });
 
   const loadChart = useCallback(async (tab: ChartTab) => {
     if (tab === 'mv') {
@@ -456,18 +524,25 @@ export default function MusicPage() {
       setTracks(CURATED_RADIO_STATIONS);
       return;
     }
+    listAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    listAbortRef.current = ctrl;
     setLoading(true);
     try {
-      const res = await fetch(`/api/music/chart?type=${encodeURIComponent(tab)}`);
+      const sp = new URLSearchParams({ type: tab });
+      if (tab === 'audius' && audiusGenre !== '全部') sp.set('genre', audiusGenre);
+      if (useMusicStore.getState().activeLxScriptId) sp.set('hasLx', '1');
+      const res = await fetch(`/api/music/chart?${sp.toString()}`, { signal: ctrl.signal });
       if (!res.ok) throw new Error('榜单加载失败');
       const data = (await res.json()) as { list?: MusicTrack[] };
-      setTracks(data.list ?? []);
-    } catch {
+      if (!ctrl.signal.aborted) setTracks(data.list ?? []);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setTracks(CURATED_RADIO_STATIONS);
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) setLoading(false);
     }
-  }, [openArtist, selectedArtist, loadMvs, mvMode, mvArea]);
+  }, [openArtist, selectedArtist, loadMvs, mvMode, mvArea, audiusGenre]);
 
   const runSearch = useCallback(
     async (kw: string, src: 'all' | Exclude<MusicPlatform, 'radio'>) => {
@@ -481,23 +556,35 @@ export default function MusicPage() {
         void loadMvs({ mode: 'search', q });
         return;
       }
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
       setLoading(true);
       try {
+        const st = useMusicStore.getState();
         const sp = new URLSearchParams({ q, source: src });
-        const custom = useMusicStore.getState().customMusicApi;
-        if (custom) sp.set('api', custom);
-        const res = await fetch(`/api/music/search?${sp.toString()}`);
+        if (st.customMusicApi) sp.set('api', st.customMusicApi);
+        if (st.activeLxScriptId) sp.set('hasLx', '1');
+        const res = await fetch(`/api/music/search?${sp.toString()}`, { signal: ctrl.signal });
         if (!res.ok) throw new Error('音乐搜索失败');
         const data = (await res.json()) as { list?: MusicTrack[] };
-        setTracks(data.list ?? []);
+        if (!ctrl.signal.aborted) setTracks(data.list ?? []);
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         toast(err instanceof Error ? err.message : '音乐搜索失败', 'error');
       } finally {
-        setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       }
     },
     [toast, activeTab, loadMvs]
   );
+
+  useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort();
+      mvAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeQuery) {
@@ -511,10 +598,100 @@ export default function MusicPage() {
     }
   }, [favorites, activeTab, activeQuery]);
 
-  const triggerDownload = (t: MusicTrack) => {
+  const importLxFromCode = useCallback(
+    async (code: string, sourceUrl?: string) => {
+      const trimmed = code.trim();
+      if (!trimmed) {
+        toast('脚本内容不能为空', 'warning');
+        return;
+      }
+      const meta = parseLxScriptMeta(trimmed);
+      const id = `lx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const draft: LxSourceScript = {
+        id,
+        name: meta.name,
+        version: meta.version,
+        author: meta.author,
+        description: meta.description,
+        homepage: meta.homepage,
+        sourceUrl,
+        code: trimmed,
+        supportedSources: [],
+        updatedAt: Date.now(),
+      };
+      setLxImporting(true);
+      try {
+        const supported = await inspectLxScript(draft);
+        draft.supportedSources = supported;
+        addLxScript(draft, true);
+        if (supported.length > 0) updateLxScriptSources(draft.id, supported);
+        setLxPasteOpen(false);
+        setLxCodeDraft('');
+        setLxUrlDraft('');
+        toast(`已启用洛雪音源「${draft.name}」`, 'success');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '洛雪脚本初始化失败，请检查脚本格式', 'error');
+      } finally {
+        setLxImporting(false);
+      }
+    },
+    [addLxScript, updateLxScriptSources, toast]
+  );
+
+  const importLxFromUrl = useCallback(async () => {
+    const url = lxUrlDraft.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      toast('请输入以 http:// 或 https:// 开头的 .js 脚本地址', 'warning');
+      return;
+    }
+    setLxImporting(true);
+    try {
+      const res = await fetch(`/api/music/lx-proxy?action=fetch-script&url=${encodeURIComponent(url)}`);
+      const data = (await res.json()) as { ok?: boolean; code?: string; error?: string };
+      if (!res.ok || !data.code) throw new Error(data.error || '拉取脚本失败');
+      await importLxFromCode(data.code, url);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '远程脚本导入失败', 'error');
+      setLxImporting(false);
+    }
+  }, [lxUrlDraft, importLxFromCode, toast]);
+
+  const handleTestLx = useCallback(
+    async (script: LxSourceScript) => {
+      setLxTestingId(script.id);
+      const res = await testLxScript(script);
+      setLxTestingId('');
+      if (res.supportedSources.length > 0) {
+        updateLxScriptSources(script.id, res.supportedSources);
+      }
+      if (res.ok && res.resolvedUrl) {
+        setLxTestResults((prev) => ({
+          ...prev,
+          [script.id]: { ok: true, msg: `握手成功 (${res.latencyMs}ms) · 已成功解析示例音频` },
+        }));
+      } else if (res.ok) {
+        setLxTestResults((prev) => ({
+          ...prev,
+          [script.id]: { ok: true, msg: `脚本握手正常 (${res.latencyMs}ms) · 等待实测点播` },
+        }));
+      } else {
+        setLxTestResults((prev) => ({
+          ...prev,
+          [script.id]: { ok: false, msg: res.error || '测试未通过' },
+        }));
+      }
+    },
+    [updateLxScriptSources]
+  );
+
+  const triggerDownload = async (t: MusicTrack) => {
     if (t.isRadio) {
       toast('在线广播电台为实时流，暂不支持下载', 'info');
       return;
+    }
+    let lxUrl: string | null = null;
+    if (activeLxScript && (lxPriority || t.isVip || t.source === 'kuwo')) {
+      lxUrl = await resolveTrackWithLxScript(activeLxScript, t, quality);
     }
     const sp = new URLSearchParams({
       id: t.id,
@@ -523,7 +700,12 @@ export default function MusicPage() {
       download: '1',
       filename: `${t.name} - ${t.artist}`,
     });
-    if (t.playUrl) sp.set('playUrl', t.playUrl);
+    if (lxUrl) {
+      sp.set('playUrl', lxUrl);
+      sp.set('lxResolved', '1');
+    } else if (t.playUrl) {
+      sp.set('playUrl', t.playUrl);
+    }
     if (customMusicApi) sp.set('api', customMusicApi);
     const a = document.createElement('a');
     a.href = `/api/music/url?${sp.toString()}`;
@@ -580,6 +762,16 @@ export default function MusicPage() {
                       )}
                     >
                       <span>{CHART_META[tab].label}</span>
+                      {tab === 'bilibili' && (
+                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
+                          B站
+                        </span>
+                      )}
+                      {tab === 'audius' && (
+                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
+                          OPEN
+                        </span>
+                      )}
                       {tab === 'mv' && (
                         <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
                           1080P
@@ -628,7 +820,9 @@ export default function MusicPage() {
                   )}
                 >
                   <span>音源设置</span>
-                  <span className="text-[10px] text-faint">{customMusicApi ? '自定义' : '内置'}</span>
+                  <span className="text-[10px] text-faint">
+                    {activeLxScript ? '洛雪' : customMusicApi ? '自定义' : '内置'}
+                  </span>
                 </button>
               </nav>
             </div>
@@ -671,7 +865,12 @@ export default function MusicPage() {
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-faint tabular-nums">
                     <span className="truncate text-accent/85 max-w-[110px]">
-                      {lyrics.findLast((l) => l.time <= currentTime + 0.25)?.text || '♪ 播放中'}
+                      {(() => {
+                        for (let i = lyrics.length - 1; i >= 0; i--) {
+                          if (lyrics[i].time <= currentTime + 0.25) return lyrics[i].text;
+                        }
+                        return '♪ 播放中';
+                      })()}
                     </span>
                     <span className="shrink-0">{formatTime(currentTime)} / {formatTime(duration)}</span>
                   </div>
@@ -785,29 +984,235 @@ export default function MusicPage() {
                 {CHART_META[tab].label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setApiBoxOpen((v) => !v)}
+              className={cn(
+                'shrink-0 px-3 py-1.5 rounded-full text-xs font-medium transition-colors',
+                apiBoxOpen ? 'bg-accent/20 text-accent border border-accent/40' : 'bg-chip text-muted hover:text-content'
+              )}
+            >
+              音源设置{activeLxScript ? '·洛雪' : ''}
+            </button>
           </div>
 
           {apiBoxOpen && (
-            <div className="rounded-xl border border-line/60 bg-card p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">
-              <span className="text-muted shrink-0">自定义 Meting 音源地址：</span>
-              <input
-                type="url"
-                value={apiDraft}
-                onChange={(e) => setApiDraft(e.target.value)}
-                placeholder="留空使用内置多节点 Meting 聚合接口"
-                className="input h-8 flex-1 text-xs"
-              />
-              <button
-                type="button"
-                className="btn-primary btn-sm shrink-0"
-                onClick={() => {
-                  setCustomMusicApi(apiDraft);
-                  setApiBoxOpen(false);
-                  toast(apiDraft.trim() ? '已保存自定义音乐源' : '已恢复内置多节点音乐源', 'success');
-                }}
-              >
-                保存
-              </button>
+            <div className="rounded-2xl border border-line/70 bg-card p-4 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-content">自定义音源与洛雪脚本配置</h2>
+                  <p className="text-[11px] text-faint mt-0.5">
+                    支持标准洛雪 <code className="text-accent">.js</code> 音源脚本（纯隔离沙箱运行，无本地权限泄露风险）与 Meting 聚合节点
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setApiBoxOpen(false)}
+                  className="px-2.5 py-1 rounded-lg bg-chip text-muted hover:text-content"
+                >
+                  收起
+                </button>
+              </div>
+
+              {/* 洛雪自定义音源 (.js) 区域 */}
+              <div className="rounded-xl border border-line/60 bg-surface-raised/60 p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-content">洛雪自定义音源 (.js)</span>
+                    {activeLxScript && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10px]">
+                        当前启用：{activeLxScript.name}
+                      </span>
+                    )}
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-muted">
+                    <input
+                      type="checkbox"
+                      checked={lxPriority}
+                      onChange={(e) => setLxPriority(e.target.checked)}
+                      className="rounded border-line accent-amber-500"
+                    />
+                    <span>优先使用洛雪音源解析（关闭则仅作失败/会员歌兜底）</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    ref={lxFileInputRef}
+                    type="file"
+                    accept=".js,.txt"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const text = await file.text();
+                      await importLxFromCode(text);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={lxImporting}
+                    onClick={() => lxFileInputRef.current?.click()}
+                    className="btn-ghost btn-sm border border-line shrink-0"
+                  >
+                    选择本地 .js 文件
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLxPasteOpen((v) => !v)}
+                    className="btn-ghost btn-sm border border-line shrink-0"
+                  >
+                    {lxPasteOpen ? '收起代码框' : '粘贴脚本代码'}
+                  </button>
+                  <input
+                    type="url"
+                    value={lxUrlDraft}
+                    onChange={(e) => setLxUrlDraft(e.target.value)}
+                    placeholder="或粘贴洛雪音源 .js 的 Raw 直链 URL（https://...）"
+                    className="input h-8 flex-1 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={lxImporting}
+                    onClick={() => void importLxFromUrl()}
+                    className="btn-primary btn-sm shrink-0 disabled:opacity-50"
+                  >
+                    {lxImporting ? '导入中...' : '从 URL 导入'}
+                  </button>
+                </div>
+
+                {lxPasteOpen && (
+                  <div className="space-y-2 pt-1">
+                    <textarea
+                      value={lxCodeDraft}
+                      onChange={(e) => setLxCodeDraft(e.target.value)}
+                      rows={6}
+                      placeholder="//@name 我的洛雪音源&#10;//@version 1.0.0&#10;const { EVENT_NAMES, on, send, request } = globalThis.lx..."
+                      className="input w-full py-2 font-mono text-[11px] leading-relaxed"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLxPasteOpen(false);
+                          setLxCodeDraft('');
+                        }}
+                        className="btn-ghost btn-sm"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={lxImporting}
+                        onClick={() => void importLxFromCode(lxCodeDraft)}
+                        className="btn-primary btn-sm disabled:opacity-50"
+                      >
+                        {lxImporting ? '解析中...' : '解析并启用'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {lxScripts.length === 0 ? (
+                  <p className="text-[11px] text-faint">
+                    暂未添加洛雪音源脚本。导入后可配合内置网易云 / B站音乐 / Audius 使用，自动保留并解锁更多 VIP 与无损曲目。
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {lxScripts.map((sc) => {
+                      const isActive = sc.id === activeLxScriptId;
+                      const testRes = lxTestResults[sc.id];
+                      return (
+                        <div
+                          key={sc.id}
+                          className={cn(
+                            'rounded-xl border p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2',
+                            isActive ? 'border-accent/60 bg-accent/5' : 'border-line/60 bg-surface/50'
+                          )}
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-content">{sc.name}</span>
+                              {sc.version && (
+                                <span className="px-1.5 py-0.5 rounded bg-chip text-[10px] text-faint">
+                                  {sc.version}
+                                </span>
+                              )}
+                              {sc.author && <span className="text-[11px] text-faint">by {sc.author}</span>}
+                              {sc.supportedSources?.map((code) => (
+                                <span
+                                  key={code}
+                                  className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px]"
+                                >
+                                  {LX_SOURCE_LABELS[code] || code}
+                                </span>
+                              ))}
+                            </div>
+                            {sc.description && <p className="text-[11px] text-muted line-clamp-1">{sc.description}</p>}
+                            {testRes && (
+                              <p className={cn('text-[11px]', testRes.ok ? 'text-emerald-400' : 'text-rose-400')}>
+                                {testRes.msg}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={lxTestingId === sc.id}
+                              onClick={() => void handleTestLx(sc)}
+                              className="px-2.5 py-1 rounded-lg bg-chip text-muted hover:text-content disabled:opacity-50"
+                            >
+                              {lxTestingId === sc.id ? '测试中...' : '测试'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setActiveLxScript(isActive ? '' : sc.id)}
+                              className={cn(
+                                'px-2.5 py-1 rounded-lg font-medium transition-colors',
+                                isActive
+                                  ? 'bg-accent text-on-accent'
+                                  : 'bg-chip text-content hover:bg-accent/20'
+                              )}
+                            >
+                              {isActive ? '已启用（点击停用）' : '启用'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeLxScript(sc.id)}
+                              className="px-2 py-1 rounded-lg bg-chip text-faint hover:text-rose-400"
+                            >
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 自定义 Meting 接口 */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <span className="text-muted shrink-0">自定义 Meting 节点：</span>
+                <input
+                  type="url"
+                  value={apiDraft}
+                  onChange={(e) => setApiDraft(e.target.value)}
+                  placeholder="留空使用内置多节点 Meting 聚合接口"
+                  className="input h-8 flex-1 text-xs"
+                />
+                <button
+                  type="button"
+                  className="btn-primary btn-sm shrink-0"
+                  onClick={() => {
+                    setCustomMusicApi(apiDraft);
+                    toast(apiDraft.trim() ? '已保存自定义 Meting 节点' : '已恢复内置多节点音乐源', 'success');
+                  }}
+                >
+                  保存
+                </button>
+              </div>
             </div>
           )}
 
@@ -914,6 +1319,28 @@ export default function MusicPage() {
               />
             </div>
           </section>
+
+          {/* Audius 流派筛选胶囊 */}
+          {!activeQuery && activeTab === 'audius' && (
+            <section className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-faint mr-1">流派筛选：</span>
+              {AUDIUS_GENRES.map((genre) => (
+                <button
+                  key={genre}
+                  type="button"
+                  onClick={() => setAudiusGenre(genre)}
+                  className={cn(
+                    'px-3 py-1 rounded-full text-xs font-medium transition-colors',
+                    audiusGenre === genre
+                      ? 'bg-accent text-on-accent shadow-sm'
+                      : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                  )}
+                >
+                  {genre}
+                </button>
+              ))}
+            </section>
+          )}
 
           {/* 歌手快捷切换胶囊 + 歌手专辑封面墙 */}
           {!activeQuery && activeTab === 'artists' && (
@@ -1209,8 +1636,13 @@ export default function MusicPage() {
                           <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-chip text-faint">
                             {MUSIC_PLATFORM_LABELS[t.source]}
                           </span>
+                          {t.isVip && (
+                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                              VIP·洛雪
+                            </span>
+                          )}
                         </div>
-                        <div className="text-xs text-faint truncate mt-0.5 flex items-center gap-1">
+                        <div className="text-xs text-faint mt-0.5 flex items-center gap-1 min-w-0">
                           {!t.isRadio ? (
                             <button
                               type="button"
@@ -1218,15 +1650,15 @@ export default function MusicPage() {
                                 e.stopPropagation();
                                 void openArtist(t.artist);
                               }}
-                              className="hover:text-accent hover:underline truncate"
+                              className="hover:text-accent hover:underline truncate min-w-0"
                               title={`查看 ${t.artist} 的专辑与热门单曲`}
                             >
                               {t.artist}
                             </button>
                           ) : (
-                            <span className="truncate">{t.artist}</span>
+                            <span className="truncate min-w-0">{t.artist}</span>
                           )}
-                          {t.album && <span className="truncate">· {t.album}</span>}
+                          {t.album && <span className="truncate min-w-0">· {t.album}</span>}
                         </div>
                       </div>
 
@@ -1284,10 +1716,14 @@ export default function MusicPage() {
       {/* 居中高清 MV 影院弹窗（点击背景遮罩或按 Esc 自动缩成悬浮小窗） */}
       {activeMv && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-6 overscroll-contain"
           onClick={minimizeMvToFloating}
         >
           <div
+            ref={mvPanelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`正在播放 MV：${activeMv.name}`}
             className="w-full max-w-4xl rounded-2xl border border-white/10 bg-surface-raised shadow-2xl overflow-hidden flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >

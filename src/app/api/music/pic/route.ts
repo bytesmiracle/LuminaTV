@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
+import { guardRequest } from '@/lib/api-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
-import { getCache, setCache } from '@/lib/fetch-utils';
+import { fetchWithSafeRedirects, getCache, setCache } from '@/lib/fetch-utils';
 
 export const runtime = 'nodejs';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PIC_CACHE_TTL = 24 * 60 * 60 * 1000;
+const SAFE_RASTER_IMAGE_RE = /^image\/(jpeg|jpg|png|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)\b/i;
 
 /** 把网易云 90y90 / 130y130 模糊缩略图自动升级为 600x600 超清原图 */
 function upgradeCoverUrl(url: string): string {
@@ -46,14 +48,18 @@ async function fetchHdImageBytes(rawUrl: string): Promise<{ buf: ArrayBuffer; ct
     const v2 = await checkUpstreamAllowed(targetUrl);
     if (!v2.ok) return null;
 
-    const res = await fetch(targetUrl, {
-      headers: { 'User-Agent': UA, Accept: 'image/*,*/*;q=0.8' },
-      redirect: 'follow',
+    const isBili = /(?:hdslb|bilibili)\.(?:com|cn)$/i.test(new URL(targetUrl).hostname);
+    const { res } = await fetchWithSafeRedirects(targetUrl, {
+      headers: {
+        'User-Agent': UA,
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*;q=0.5',
+        ...(isBili ? { Referer: 'https://www.bilibili.com/' } : {}),
+      },
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return null;
     const ct = res.headers.get('content-type') || '';
-    if (!ct.startsWith('image/')) return null;
+    if (!SAFE_RASTER_IMAGE_RE.test(ct)) return null;
     const buf = await res.arrayBuffer();
     if (buf.byteLength < 200) return null;
     return { buf, ct };
@@ -88,6 +94,8 @@ async function lookupItunesCover(query: string): Promise<string | null> {
  * - 去除 Referer 防盗链并支持 Apple Music 600x600 兜底。
  */
 export async function GET(req: Request) {
+  const guarded = guardRequest(req);
+  if (guarded) return guarded;
   const sp = new URL(req.url).searchParams;
   const rawUrl = (sp.get('url') || '').trim();
   const q = (sp.get('q') || '').trim().slice(0, 80);
@@ -112,6 +120,8 @@ export async function GET(req: Request) {
     headers: {
       'Content-Type': img.ct,
       'Cache-Control': 'public, max-age=86400, immutable',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
     },
   });
 }

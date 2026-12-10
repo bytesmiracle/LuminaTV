@@ -1,16 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="/tmp/lumina-mac-native"
 SRC_APP_DIR="${1:-/Users/nexa/Downloads/LuminaTV-macOS-arm64 (2)}"
 OUT_DMG="${2:-/Users/nexa/Desktop/LuminaTV-macOS-arm64.dmg}"
-VERSION="1.2.0"
+VERSION="${3:-1.2.1}"
 
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/stage"
 
 echo "[1/5] 生成高清 AppIcon.icns..."
-swift "$WORK_DIR/make-icon.swift" "$WORK_DIR/icon-1024.png" >/dev/null 2>&1 || swift /tmp/lumina-src/make-icon.swift "$WORK_DIR/icon-1024.png"
+swift "$SCRIPT_DIR/make-icon.swift" "$WORK_DIR/icon-1024.png"
 ICONSET="$WORK_DIR/AppIcon.iconset"
 mkdir -p "$ICONSET"
 for sz in 16 32 128 256 512; do
@@ -25,7 +26,7 @@ APP_BUNDLE="$WORK_DIR/stage/LuminaTV.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/runtime"
 swiftc -O -target arm64-apple-macosx12.0 \
   -framework Cocoa -framework WebKit -framework CFNetwork \
-  /tmp/lumina-src/LuminaTV.swift \
+  "$SCRIPT_DIR/LuminaTV.swift" \
   -o "$APP_BUNDLE/Contents/MacOS/LuminaTV"
 
 echo "[3/5] 组装自包含 LuminaTV.app Bundle..."

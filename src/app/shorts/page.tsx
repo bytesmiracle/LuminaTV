@@ -12,7 +12,16 @@ import { enqueueBatchDownloads, enqueueDownload } from '@/components/download-ma
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
 import { useMiniPlayerStore } from '@/lib/mini-player';
-import { resolveSource, useAppStore } from '@/lib/store';
+import { useLiveProbe, type ProbeResult } from '@/components/use-live-probe';
+import { createHlsLoader } from '@/lib/hls-loader';
+import { isSlowSource } from '@/lib/live-channel-filter';
+import {
+  buildShortsFeedCacheKey,
+  buildShortsSourceSignature,
+  getSmartCache,
+  setSmartCache,
+} from '@/lib/smart-cache';
+import { LIVE_PROBE_TTL_MS, resolveSource, useAppStore } from '@/lib/store';
 import { isAdultSourceConfig } from '@/lib/adult-filter';
 import type { ShortFeedItem, SourceConfig } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
@@ -32,15 +41,41 @@ const CATEGORIES: Array<{ id: ShortCategory; label: string; desc: string; adultO
 const CUSTOM_FEED_KEY = 'lumina-shorts-custom-feed';
 const MINI_SHORT_CACHE_KEY = 'lumina-shorts-mini-cache';
 
+const shortProbeUrl = (it: ShortFeedItem): string => it.episodes?.[0] || it.videoUrl || '';
+
+function formatShortProbeBadge(r: ProbeResult | undefined): {
+  label: string;
+  tone: 'fast' | 'slow' | 'bad' | 'idle';
+} {
+  if (!r) return { label: '待测速', tone: 'idle' };
+  if (!r.ok) return { label: r.timedOut ? '超时' : '不可达', tone: 'bad' };
+  const slow = isSlowSource(r);
+  const speedStr =
+    typeof r.kbps === 'number' && r.kbps >= 1000
+      ? `${(r.kbps / 1000).toFixed(1)}M`
+      : typeof r.ms === 'number'
+        ? r.ms >= 1000
+          ? `${(r.ms / 1000).toFixed(1)}s`
+          : `${r.ms}ms`
+        : '可播';
+  if (r.level === 'segment' && !slow) {
+    return { label: speedStr, tone: 'fast' };
+  }
+  return { label: slow ? `偏慢 ${speedStr}` : speedStr, tone: 'slow' };
+}
+
 /**
  * 短视频频道：先分类浏览海报卡片墙，点击任意卡片弹出居中沉浸式刷流弹窗，支持滚轮/方向键/手势上下连刷。
  */
 export default function ShortsPage() {
   const store = useAppStore();
   const { toast } = useToast();
+  const { results: probeResults, progress: probeProgress, probe: probeShorts, cancel: cancelProbe, isProbing } = useLiveProbe();
 
   const [category, setCategory] = useState<ShortCategory>('all');
   const [keyword, setKeyword] = useState('');
+  const [sortBySpeed, setSortBySpeed] = useState(false);
+  const [onlyFast, setOnlyFast] = useState(false);
   const [items, setItems] = useState<ShortFeedItem[]>([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -55,10 +90,13 @@ export default function ShortsPage() {
   const [customFeedUrl, setCustomFeedUrl] = useState('');
   const [customDraft, setCustomDraft] = useState('');
   const [feedBoxOpen, setFeedBoxOpen] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState<'cached' | 'refreshing' | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const feedAbortRef = useRef<AbortController | null>(null);
+  const probeCancelledRef = useRef(false);
   const wheelLockRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
   const initialStartTimeRef = useRef<number>(0);
@@ -141,16 +179,42 @@ export default function ShortsPage() {
   }, [sources, category, store.customAPIs, store.envSources]);
 
   const loadFeed = useCallback(
-    async (targetPage = 1, append = false) => {
-      if (append) setLoadingMore(true);
-      else {
+    async (targetPage = 1, append = false, opts?: { forceNetwork?: boolean }) => {
+      feedAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      feedAbortRef.current = ctrl;
+
+      const sourceSig = buildShortsSourceSignature(targetSources);
+      const cacheKey = buildShortsFeedCacheKey(category, targetPage, sourceSig, customFeedUrl);
+      let showedCache = false;
+
+      if (!append && !opts?.forceNetwork) {
+        const hit = await getSmartCache<{ list?: ShortFeedItem[]; hasMore?: boolean }>(cacheKey);
+        if (ctrl.signal.aborted) return;
+        if (hit?.data?.list && hit.data.list.length > 0) {
+          showedCache = true;
+          setItems(hit.data.list);
+          setPage(targetPage);
+          setHasMore(Boolean(hit.data.hasMore));
+          setLoading(false);
+          setCacheNotice(hit.stale ? 'refreshing' : 'cached');
+          if (!hit.stale) return;
+        }
+      }
+
+      if (append) {
+        setLoadingMore(true);
+      } else if (!showedCache) {
         setLoading(true);
         setActiveIndex(null);
+        setCacheNotice(null);
       }
+
       try {
         const res = await fetch('/api/shorts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
           body: JSON.stringify({
             sources: targetSources,
             category,
@@ -161,9 +225,18 @@ export default function ShortsPage() {
         });
         if (!res.ok) throw new Error('拉取短剧流失败');
         const data = (await res.json()) as { list?: ShortFeedItem[]; hasMore?: boolean };
+        if (ctrl.signal.aborted) return;
         const incoming = data.list ?? [];
         setPage(targetPage);
         setHasMore(Boolean(data.hasMore));
+        setCacheNotice(incoming.length > 0 ? 'cached' : null);
+        if (incoming.length > 0) {
+          void setSmartCache(
+            cacheKey,
+            { list: incoming, hasMore: Boolean(data.hasMore) },
+            { kind: 'shorts-feed', category, priority: category === 'all' ? 7 : 6 }
+          );
+        }
         setItems((prev) => {
           if (!append) return incoming;
           const seen = new Set(prev.map((x) => x.title.toLowerCase()));
@@ -177,11 +250,17 @@ export default function ShortsPage() {
           return merged;
         });
       } catch (err) {
-        toast(err instanceof Error ? err.message : '短剧加载失败', 'error');
-        if (!append) setItems([]);
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!showedCache) {
+          toast(err instanceof Error ? err.message : '短剧加载失败', 'error');
+          if (!append) setItems([]);
+        }
+        setCacheNotice(showedCache ? 'cached' : null);
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (!ctrl.signal.aborted) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [targetSources, category, adultEnabled, customFeedUrl, toast]
@@ -191,21 +270,81 @@ export default function ShortsPage() {
     if (targetSources.length > 0 || customFeedUrl) {
       void loadFeed(1, false);
     } else {
+      feedAbortRef.current?.abort();
       setItems([]);
+      setCacheNotice(null);
       setLoading(false);
     }
+    return () => {
+      feedAbortRef.current?.abort();
+    };
   }, [loadFeed, targetSources.length, customFeedUrl]);
+
+  // 短剧卡片自动后台测速（6 小时内已有结果跳过）
+  useEffect(() => {
+    if (loading || probeCancelledRef.current || isProbing || items.length === 0) return;
+    const now = Date.now();
+    const cached = useAppStore.getState().liveProbeResults;
+    const targets = items
+      .map((it) => ({ url: shortProbeUrl(it) }))
+      .filter((t) => {
+        if (!t.url) return false;
+        const e = cached[t.url];
+        return !e || now - e.timestamp >= LIVE_PROBE_TTL_MS;
+      });
+    if (targets.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void probeShorts(targets, { silent: true });
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [loading, isProbing, items, probeShorts]);
+
+  const probeStats = useMemo(() => {
+    let fast = 0;
+    let ok = 0;
+    for (const it of items) {
+      const r = probeResults.get(shortProbeUrl(it));
+      if (!r?.ok) continue;
+      ok += 1;
+      if (r.level === 'segment' && !isSlowSource(r)) fast += 1;
+    }
+    return { fast, ok };
+  }, [items, probeResults]);
 
   const filteredItems = useMemo(() => {
     const q = keyword.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (i) =>
-        i.title.toLowerCase().includes(q) ||
-        (i.typeName || '').toLowerCase().includes(q) ||
-        (i.sourceName || '').toLowerCase().includes(q)
-    );
-  }, [items, keyword]);
+    let list = !q
+      ? items
+      : items.filter(
+          (i) =>
+            i.title.toLowerCase().includes(q) ||
+            (i.typeName || '').toLowerCase().includes(q) ||
+            (i.sourceName || '').toLowerCase().includes(q)
+        );
+
+    if (onlyFast) {
+      list = list.filter((i) => {
+        const r = probeResults.get(shortProbeUrl(i));
+        return Boolean(r?.ok && !isSlowSource(r));
+      });
+    }
+
+    if (sortBySpeed) {
+      list = [...list].sort((a, b) => {
+        const ra = probeResults.get(shortProbeUrl(a));
+        const rb = probeResults.get(shortProbeUrl(b));
+        const scoreOf = (r: typeof ra): number => {
+          if (!r) return 50_000;
+          if (!r.ok) return 999_999;
+          const penalty = r.level === 'segment' && !isSlowSource(r) ? 0 : 10_000;
+          return penalty + (r.ms ?? 2000);
+        };
+        return scoreOf(ra) - scoreOf(rb);
+      });
+    }
+
+    return list;
+  }, [items, keyword, onlyFast, sortBySpeed, probeResults]);
 
   const current =
     activeIndex !== null
@@ -532,6 +671,7 @@ export default function ShortsPage() {
           maxBufferLength: 15,
           maxMaxBufferLength: 30,
           startPosition: seekSec > 1 ? seekSec : -1,
+          loader: createHlsLoader(Hls, { blockAd: store.adFilter }),
         });
         hlsRef.current = hls;
         hls.loadSource(srcUrl);
@@ -566,7 +706,7 @@ export default function ShortsPage() {
         video.load();
       } catch { /* 忽略 */ }
     };
-  }, [current, activeVideoUrl, store.proxyPlayback]);
+  }, [current, activeVideoUrl, store.proxyPlayback, store.adFilter]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.muted = muted;
@@ -634,7 +774,7 @@ export default function ShortsPage() {
 
               <button
                 type="button"
-                onClick={() => void loadFeed(page >= 6 ? 1 : page + 1, false)}
+                onClick={() => void loadFeed(page >= 6 ? 1 : page + 1, false, { forceNetwork: true })}
                 className="btn-ghost btn-sm text-xs border border-line/70"
                 title="翻页拉取下一批全新内容"
               >
@@ -675,14 +815,86 @@ export default function ShortsPage() {
               ))}
             </div>
 
-            <div className="flex items-center gap-2 text-xs text-faint">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-faint">
+              {cacheNotice === 'refreshing' && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 border border-accent/25 px-2 py-0.5 text-[11px] text-accent">
+                  ⚡ 秒开缓存 · 后台更新中…
+                </span>
+              )}
+              {cacheNotice === 'cached' && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 text-[11px] text-emerald-400">
+                  ⚡ 本地已预缓存
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setSortBySpeed((v) => !v)}
+                className={cn(
+                  'px-2.5 py-1 rounded-lg border text-[11px] transition-colors',
+                  sortBySpeed
+                    ? 'bg-accent/15 border-accent/40 text-accent font-medium'
+                    : 'bg-chip/70 border-line text-muted hover:text-content'
+                )}
+                title="将测速最快的秒开短剧排在最前面"
+              >
+                ⚡ 最快优先
+              </button>
+
+              {probeStats.fast > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyFast((v) => !v)}
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg border text-[11px] transition-colors',
+                    onlyFast
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 font-medium'
+                      : 'bg-chip/70 border-line text-muted hover:text-content'
+                  )}
+                  title="仅展示当前已测通的高速秒开短剧"
+                >
+                  🟢 秒开 {probeStats.fast}
+                </button>
+              )}
+
+              {isProbing ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    probeCancelledRef.current = true;
+                    cancelProbe();
+                  }}
+                  className="px-2 py-1 rounded-lg border border-line bg-chip text-[11px] text-amber-400 tabular-nums"
+                  title="点击停止后台测速"
+                >
+                  测速中 {probeProgress?.done ?? 0}/{probeProgress?.total ?? 0}
+                </button>
+              ) : (
+                items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      probeCancelledRef.current = false;
+                      const targets = items.map((it) => ({ url: shortProbeUrl(it) })).filter((t) => Boolean(t.url));
+                      void probeShorts(targets);
+                    }}
+                    className="px-2 py-1 rounded-lg border border-line bg-chip/60 text-[11px] text-muted hover:text-content transition-colors"
+                    title="后台自动测速，点击可补测未完成条目"
+                  >
+                    测速
+                  </button>
+                )
+              )}
+
               <span className="tabular-nums">共 {filteredItems.length} 条</span>
-              {(category !== 'all' || keyword) && (
+              {(category !== 'all' || keyword || onlyFast || sortBySpeed) && (
                 <button
                   type="button"
                   onClick={() => {
                     setCategory('all');
                     setKeyword('');
+                    setOnlyFast(false);
+                    setSortBySpeed(false);
                   }}
                   className="text-accent hover:underline"
                 >
@@ -733,12 +945,14 @@ export default function ShortsPage() {
         ) : (
           <>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
-              {filteredItems.map((item, idx) => (
+              {filteredItems.map((item, idx) => {
+                const probeBadge = formatShortProbeBadge(probeResults.get(shortProbeUrl(item)));
+                return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => openShortCard(item, idx)}
-                  className="group card text-left flex flex-col overflow-hidden hover:border-accent/60 transition-all"
+                  className="group card cv-auto text-left flex flex-col overflow-hidden hover:border-accent/60 transition-[border-color,box-shadow,transform]"
                 >
                   <div className={cn('relative aspect-[3/4] w-full overflow-hidden', store.coverAspect === 'original' ? 'bg-black/45' : 'bg-chip')}>
                     {item.cover ? (
@@ -782,13 +996,43 @@ export default function ShortsPage() {
                     </div>
                   </div>
 
-                  <div className="p-2.5">
+                  <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
                     <p className="text-xs font-semibold text-content line-clamp-2 group-hover:text-accent transition-colors leading-snug">
                       {item.title}
                     </p>
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="text-faint truncate min-w-0">{item.sourceName}</span>
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0.5 font-mono tabular-nums border',
+                          probeBadge.tone === 'fast'
+                            ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                            : probeBadge.tone === 'slow'
+                              ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                              : probeBadge.tone === 'bad'
+                                ? 'bg-danger/15 text-danger border-danger/30'
+                                : 'bg-chip text-faint border-line/60'
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'w-1.5 h-1.5 rounded-full',
+                            probeBadge.tone === 'fast'
+                              ? 'bg-emerald-400'
+                              : probeBadge.tone === 'slow'
+                                ? 'bg-amber-400'
+                                : probeBadge.tone === 'bad'
+                                  ? 'bg-danger'
+                                  : 'bg-faint/50'
+                          )}
+                        />
+                        {probeBadge.label}
+                      </span>
+                    </div>
                   </div>
                 </button>
-              ))}
+                );
+              })}
             </div>
             {hasMore && !keyword && (
               <div className="flex justify-center pt-3">
@@ -952,7 +1196,7 @@ export default function ShortsPage() {
                       </button>
                     </div>
                   </div>
-                  <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin grid grid-cols-5 sm:grid-cols-6 gap-1.5 pr-1">
+                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-thin grid grid-cols-5 sm:grid-cols-6 gap-1.5 pr-1">
                     {currentEpisodes.map((_, epIdx) => (
                       <button
                         key={epIdx}
@@ -1084,6 +1328,58 @@ export default function ShortsPage() {
                 </Link>
               )}
             </div>
+          </div>
+
+          {/* 移动端（<sm）快捷操作栏：避免右侧快捷条在手机端被隐藏后无法切集/看全集/下载 */}
+          <div className="sm:hidden flex flex-wrap items-center justify-center gap-2 mt-2 pb-[env(safe-area-inset-bottom)]">
+            <button
+              type="button"
+              disabled={activeIndex === null || activeIndex <= 0}
+              onClick={goPrev}
+              className="px-3 py-1.5 rounded-full bg-surface-raised border border-line text-xs text-content disabled:opacity-35"
+            >
+              ↑ 上一条
+            </button>
+            <button
+              type="button"
+              onClick={goNext}
+              className="px-3 py-1.5 rounded-full bg-surface-raised border border-line text-xs text-content"
+            >
+              ↓ 下一条
+            </button>
+            {currentEpisodes && (
+              <button
+                type="button"
+                onClick={() => setEpisodeDrawerOpen((v) => !v)}
+                className={cn(
+                  'px-3 py-1.5 rounded-full border text-xs font-medium',
+                  episodeDrawerOpen ? 'bg-accent border-accent text-on-accent' : 'bg-surface-raised border-line text-content'
+                )}
+              >
+                选集 ({currentEpisodes.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                enqueueDownload({
+                  url: activeVideoUrl || current.videoUrl,
+                  title: currentEpisodes ? `${current.title} 第${episodeIndex + 1}集` : current.title,
+                  format: 'MP4',
+                });
+              }}
+              className="px-3 py-1.5 rounded-full bg-surface-raised border border-line text-xs text-content"
+            >
+              下载
+            </button>
+            {fullWatchHref && (
+              <Link
+                href={fullWatchHref}
+                className="px-3 py-1.5 rounded-full bg-accent/20 border border-accent/40 text-accent text-xs font-medium"
+              >
+                看全集
+              </Link>
+            )}
           </div>
 
           {/* 底部键盘快捷键提示条 */}

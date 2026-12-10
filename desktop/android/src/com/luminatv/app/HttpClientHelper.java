@@ -129,66 +129,71 @@ public final class HttpClientHelper {
         for (int hop = 0; hop <= 5; hop++) {
             URL url = new URL(current);
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setInstanceFollowRedirects(false);
-            conn.setRequestMethod(method);
-            conn.setConnectTimeout(connectTimeoutMs);
-            conn.setReadTimeout(readTimeoutMs);
-            conn.setRequestProperty("User-Agent", DEFAULT_UA);
-            conn.setRequestProperty("Accept-Encoding", bufferBody ? "gzip" : "identity");
-            if (headers != null) {
-                for (Map.Entry<String, String> entry : headers.entrySet()) {
-                    if (entry.getKey() != null && entry.getValue() != null) {
-                        conn.setRequestProperty(entry.getKey(), entry.getValue());
+            boolean streamReturned = false;
+            try {
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod(method);
+                conn.setConnectTimeout(connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setRequestProperty("User-Agent", DEFAULT_UA);
+                conn.setRequestProperty("Accept-Encoding", bufferBody ? "gzip" : "identity");
+                if (headers != null) {
+                    for (Map.Entry<String, String> entry : headers.entrySet()) {
+                        if (entry.getKey() != null && entry.getValue() != null) {
+                            conn.setRequestProperty(entry.getKey(), entry.getValue());
+                        }
                     }
                 }
-            }
 
-            int status = conn.getResponseCode();
-            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                String loc = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (loc == null || loc.trim().isEmpty()) {
-                    throw new IOException("重定向缺少 Location");
+                int status = conn.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) {
+                        throw new IOException("重定向缺少 Location");
+                    }
+                    current = new URL(url, loc).toString();
+                    continue;
                 }
-                current = new URL(url, loc).toString();
-                continue;
-            }
 
-            String contentType = conn.getContentType();
-            String contentRange = conn.getHeaderField("Content-Range");
-            String acceptRanges = conn.getHeaderField("Accept-Ranges");
-            long contentLength = -1;
-            try {
-                String cl = conn.getHeaderField("Content-Length");
-                if (cl != null && !cl.trim().isEmpty()) {
-                    contentLength = Long.parseLong(cl.trim());
-                }
-            } catch (Exception ignored) {}
-
-            InputStream rawStream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            if (rawStream == null) {
-                conn.disconnect();
-                return new HttpResult(status, current, contentType, contentRange, acceptRanges, contentLength, new byte[0], null, null);
-            }
-
-            String enc = conn.getContentEncoding();
-            InputStream decoded = rawStream;
-            if ("gzip".equalsIgnoreCase(enc)) {
-                decoded = new GZIPInputStream(rawStream);
-            } else if ("deflate".equalsIgnoreCase(enc)) {
-                decoded = new InflaterInputStream(rawStream);
-            }
-
-            if (bufferBody) {
+                String contentType = conn.getContentType();
+                String contentRange = conn.getHeaderField("Content-Range");
+                String acceptRanges = conn.getHeaderField("Accept-Ranges");
+                long contentLength = -1;
                 try {
-                    byte[] body = readAll(decoded, maxBodyBytes);
-                    return new HttpResult(status, current, contentType, contentRange, acceptRanges, body.length, body, null, null);
-                } finally {
-                    try { decoded.close(); } catch (Exception ignored) {}
+                    String cl = conn.getHeaderField("Content-Length");
+                    if (cl != null && !cl.trim().isEmpty()) {
+                        contentLength = Long.parseLong(cl.trim());
+                    }
+                } catch (Exception ignored) {}
+
+                InputStream rawStream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (rawStream == null) {
+                    return new HttpResult(status, current, contentType, contentRange, acceptRanges, contentLength, new byte[0], null, null);
+                }
+
+                String enc = conn.getContentEncoding();
+                InputStream decoded = rawStream;
+                if ("gzip".equalsIgnoreCase(enc)) {
+                    decoded = new GZIPInputStream(rawStream);
+                } else if ("deflate".equalsIgnoreCase(enc)) {
+                    decoded = new InflaterInputStream(rawStream);
+                }
+
+                if (bufferBody) {
+                    try {
+                        byte[] body = readAll(decoded, maxBodyBytes);
+                        return new HttpResult(status, current, contentType, contentRange, acceptRanges, body.length, body, null, null);
+                    } finally {
+                        try { decoded.close(); } catch (Exception ignored) {}
+                    }
+                } else {
+                    streamReturned = true;
+                    return new HttpResult(status, current, contentType, contentRange, acceptRanges, contentLength, null, conn, decoded);
+                }
+            } finally {
+                if (!streamReturned) {
                     conn.disconnect();
                 }
-            } else {
-                return new HttpResult(status, current, contentType, contentRange, acceptRanges, contentLength, null, conn, decoded);
             }
         }
         throw new IOException("重定向次数过多");

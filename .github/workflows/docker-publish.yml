@@ -38,14 +38,15 @@ jobs:
           node-version: 22
           cache: npm
 
-      # tag 触发时强制 tag 与 package.json 版本一致，避免镜像标签与 /api/status 返回值不一致
-      - name: 校验 tag 与 package.json 版本一致
+      # tag 触发时校对 LUMINA_APP_VERSION 或 package.json 版本与 tag 一致
+      - name: 校验 tag 与应用版本一致
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           tag="${GITHUB_REF_NAME#v}"
           pkg="$(node -p "require('./package.json').version")"
-          if [ "$tag" != "$pkg" ]; then
-            echo "::error::tag v${tag} 与 package.json 版本 ${pkg} 不一致。请改用 npm version ${tag} 更新版本后再推 tag。"
+          lumina="$(node -e "const fs=require('fs');const m=fs.readFileSync('src/lib/app-version.ts','utf8').match(/LUMINA_APP_VERSION\\s*=\\s*'([^']+)'/);console.log(m?m[1]:'')")"
+          if [ "$tag" != "$pkg" ] && [ "$tag" != "$lumina" ]; then
+            echo "::error::tag v${tag} 与 LUMINA_APP_VERSION(${lumina}) / package.json(${pkg}) 均不一致。"
             exit 1
           fi
 

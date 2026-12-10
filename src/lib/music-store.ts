@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { LrcLine, MusicTrack } from './music-providers';
+import type { LrcLine, LxSourceScript, MusicTrack } from './music-providers';
 
 export type MusicQuality = '128' | '320' | '999';
 export type MusicPlayMode = 'list' | 'single' | 'shuffle';
@@ -24,6 +24,9 @@ interface MusicState {
   playMode: MusicPlayMode;
   favorites: MusicTrack[];
   customMusicApi: string;
+  lxScripts: LxSourceScript[];
+  activeLxScriptId: string;
+  lxPriority: boolean;
   lyricsOpen: boolean;
 
   playTrack: (track: MusicTrack, nextQueue?: MusicTrack[], forcedIndex?: number) => void;
@@ -38,6 +41,11 @@ interface MusicState {
   playPrev: () => void;
   toggleFavorite: (track: MusicTrack) => void;
   setCustomMusicApi: (url: string) => void;
+  addLxScript: (script: LxSourceScript, activate?: boolean) => void;
+  removeLxScript: (id: string) => void;
+  setActiveLxScript: (id: string) => void;
+  setLxPriority: (priority: boolean) => void;
+  updateLxScriptSources: (id: string, supportedSources: string[]) => void;
   setLyricsOpen: (open: boolean) => void;
   stopAndClose: () => void;
 }
@@ -63,6 +71,9 @@ export const useMusicStore = create<MusicState>()(
       playMode: 'list',
       favorites: [],
       customMusicApi: '',
+      lxScripts: [],
+      activeLxScriptId: '',
+      lxPriority: true,
       lyricsOpen: false,
 
       playTrack: (track, nextQueue, forcedIndex) => {
@@ -143,6 +154,37 @@ export const useMusicStore = create<MusicState>()(
         }),
 
       setCustomMusicApi: (url) => set({ customMusicApi: url.trim() }),
+      addLxScript: (script, activate = true) =>
+        set((s) => {
+          const existingIdx = s.lxScripts.findIndex(
+            (x) => x.id === script.id || (script.sourceUrl && x.sourceUrl === script.sourceUrl)
+          );
+          const next = [...s.lxScripts];
+          const finalScript =
+            existingIdx >= 0 ? { ...script, id: next[existingIdx].id } : script;
+          if (existingIdx >= 0) next[existingIdx] = finalScript;
+          else next.unshift(finalScript);
+          return {
+            lxScripts: next.slice(0, 12),
+            activeLxScriptId: activate ? finalScript.id : s.activeLxScriptId,
+          };
+        }),
+      removeLxScript: (id) =>
+        set((s) => {
+          const next = s.lxScripts.filter((x) => x.id !== id);
+          return {
+            lxScripts: next,
+            activeLxScriptId: s.activeLxScriptId === id ? '' : s.activeLxScriptId,
+          };
+        }),
+      setActiveLxScript: (id) => set({ activeLxScriptId: id }),
+      setLxPriority: (lxPriority) => set({ lxPriority }),
+      updateLxScriptSources: (id, supportedSources) =>
+        set((s) => ({
+          lxScripts: s.lxScripts.map((x) =>
+            x.id === id ? { ...x, supportedSources } : x
+          ),
+        })),
       setLyricsOpen: (lyricsOpen) => set({ lyricsOpen }),
       stopAndClose: () =>
         set({
@@ -164,6 +206,9 @@ export const useMusicStore = create<MusicState>()(
         playMode: s.playMode,
         favorites: s.favorites,
         customMusicApi: s.customMusicApi,
+        lxScripts: s.lxScripts,
+        activeLxScriptId: s.activeLxScriptId,
+        lxPriority: s.lxPriority,
       }),
     }
   )

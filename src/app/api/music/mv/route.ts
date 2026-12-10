@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getCache, setCache } from '@/lib/fetch-utils';
+import { guardRequest } from '@/lib/api-guard';
+import { fetchWithSafeRedirects, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import type { MusicMvDetail, MusicMvItem, MusicMvQuality } from '@/lib/types';
 
@@ -172,6 +173,8 @@ async function fetchMvDetail(id: string): Promise<MusicMvDetail | null> {
 }
 
 export async function GET(req: Request) {
+  const guarded = guardRequest(req);
+  if (guarded) return guarded;
   const { searchParams } = new URL(req.url);
   const id = (searchParams.get('id') || '').trim();
   const stream = searchParams.get('stream') === '1';
@@ -201,9 +204,8 @@ export async function GET(req: Request) {
       const range = req.headers.get('range');
       if (range) fwdHeaders.Range = range;
 
-      const upstream = await fetch(chosen.url, {
+      const { res: upstream } = await fetchWithSafeRedirects(chosen.url, {
         headers: fwdHeaders,
-        redirect: 'follow',
         signal: req.signal,
       });
       if (!upstream.ok && upstream.status !== 206) {

@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -28,10 +29,14 @@ import java.util.regex.Pattern;
  */
 public final class MusicApiHandler {
 
-    private static final String[] METING_NODES = {
-            "https://api.i-meto.com/meting/api",
+    private static final String[] NETEASE_METING_NODES = {
             "https://api.injahow.cn/meting/",
+            "https://api.i-meto.com/meting/api",
     };
+    private static final String[] KUGOU_METING_NODES = {
+            "https://api.qijieya.cn/meting/",
+    };
+    private static final String[] METING_NODES = NETEASE_METING_NODES;
 
     private static final Map<String, String> CHART_PLAYLISTS = new HashMap<>();
     private static final Map<String, String> AREA_PLAYLISTS = new HashMap<>();
@@ -40,6 +45,7 @@ public final class MusicApiHandler {
 
     static {
         CHART_PLAYLISTS.put("hot", "3778678");
+        CHART_PLAYLISTS.put("douyin", "2250011882");
         CHART_PLAYLISTS.put("new", "3779629");
         CHART_PLAYLISTS.put("classic", "19723756");
         CHART_PLAYLISTS.put("west", "2809513713");
@@ -66,6 +72,258 @@ public final class MusicApiHandler {
 
     private static final HttpClientHelper.TtlCache<String> JSON_CACHE = new HttpClientHelper.TtlCache<>(96);
     private static final HttpClientHelper.TtlCache<CachedImage> PIC_CACHE = new HttpClientHelper.TtlCache<>(180);
+    private static final HttpClientHelper.TtlCache<Integer> FEE_CACHE = new HttpClientHelper.TtlCache<>(512);
+
+    private static boolean isKnownTrialAudioUrl(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains("/jd-musicrep-ts/")
+                || lower.contains("/rs02")
+                || lower.contains("itunes.apple.com")
+                || lower.contains("mzstatic.com");
+    }
+
+    private static Set<String> fetchNeteaseTrialIds(List<String> numericIds) {
+        Set<String> trialIds = new HashSet<>();
+        List<String> missing = new ArrayList<>();
+        Set<String> seenMissing = new HashSet<>();
+        for (String id : numericIds) {
+            if (id == null || !id.matches("\\d+")) continue;
+            Integer cachedFee = FEE_CACHE.get(id);
+            if (cachedFee != null) {
+                if (cachedFee == 1 || cachedFee == 4) trialIds.add(id);
+            } else if (seenMissing.add(id)) {
+                missing.add(id);
+            }
+        }
+        for (int start = 0; start < missing.size(); start += 100) {
+            List<String> chunk = missing.subList(start, Math.min(missing.size(), start + 100));
+            StringBuilder idsJoined = new StringBuilder("[");
+            for (int i = 0; i < chunk.size(); i++) {
+                if (i > 0) idsJoined.append(',');
+                idsJoined.append(chunk.get(i));
+            }
+            idsJoined.append(']');
+            try {
+                String txt = HttpClientHelper.fetchText(
+                        "https://music.163.com/api/song/detail/?ids=" + idsJoined,
+                        neteaseHeaders(),
+                        4500);
+                JSONArray songs = new JSONObject(txt).optJSONArray("songs");
+                if (songs != null) {
+                    for (int i = 0; i < songs.length(); i++) {
+                        JSONObject s = songs.optJSONObject(i);
+                        if (s == null || !s.has("id")) continue;
+                        String sid = String.valueOf(s.opt("id"));
+                        int fee = s.optInt("fee", 0);
+                        FEE_CACHE.put(sid, fee, 7_200_000L);
+                        if (fee == 1 || fee == 4) trialIds.add(sid);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return trialIds;
+    }
+
+    private static String cleanBilibiliTitle(String raw) {
+        if (raw == null) return "";
+        return raw.replaceAll("<[^>]+>", "")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static String upgradeHttps(String url) {
+        if (url == null) return "";
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return "";
+        if (trimmed.startsWith("//")) return "https:" + trimmed;
+        return trimmed.replaceFirst("(?i)^http://", "https://");
+    }
+
+    private static boolean isBilibiliHost(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            String host = new URL(rawUrl).getHost().toLowerCase(Locale.ROOT);
+            return host.endsWith("bilivideo.com")
+                    || host.endsWith("bilivideo.cn")
+                    || host.endsWith("bilibili.com")
+                    || host.endsWith("bilibili.cn")
+                    || host.endsWith("hdslb.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static JSONArray fetchBilibiliChart() {
+        JSONArray out = new JSONArray();
+        try {
+            String txt = HttpClientHelper.fetchText(
+                    "https://api.bilibili.com/x/web-interface/ranking/v2?rid=3&type=all",
+                    HttpClientHelper.headersOf("Referer", "https://www.bilibili.com/", "Accept", "application/json"),
+                    8000);
+            JSONObject obj = new JSONObject(txt);
+            if (obj.optInt("code", -1) != 0) return out;
+            JSONObject data = obj.optJSONObject("data");
+            JSONArray list = data != null ? data.optJSONArray("list") : null;
+            if (list == null) return out;
+            for (int i = 0; i < list.length() && out.length() < 50; i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                String bvid = item.optString("bvid", "").trim();
+                String title = cleanBilibiliTitle(item.optString("title", ""));
+                if (bvid.isEmpty() || title.isEmpty()) continue;
+                long cid = item.optLong("cid", 0);
+                JSONObject owner = item.optJSONObject("owner");
+                JSONObject t = new JSONObject();
+                t.put("id", cid > 0 ? bvid + ":" + cid : bvid);
+                t.put("name", title);
+                t.put("artist", owner != null ? owner.optString("name", "B站音乐人").trim() : "B站音乐人");
+                t.put("album", item.optString("tname", "B站音乐区").trim());
+                t.put("source", "bilibili");
+                String pic = upgradeHttps(item.optString("pic", ""));
+                if (!pic.isEmpty()) t.put("coverUrl", pic);
+                out.put(t);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static JSONArray fetchAudiusTrending(String genre) {
+        JSONArray out = new JSONArray();
+        try {
+            String url = "https://api.audius.co/v1/tracks/trending?app_name=LuminaTV&limit=45";
+            if (genre != null && !genre.isEmpty() && !"全部".equals(genre) && !"All".equals(genre)) {
+                url += "&genre=" + HttpClientHelper.urlEncode(genre);
+            }
+            String txt = HttpClientHelper.fetchText(url, HttpClientHelper.headersOf("Accept", "application/json"), 8000);
+            JSONArray data = new JSONObject(txt).optJSONArray("data");
+            if (data == null) return out;
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject item = data.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("id", "").trim();
+                String title = item.optString("title", "").trim();
+                if (id.isEmpty() || title.isEmpty()) continue;
+                JSONObject user = item.optJSONObject("user");
+                JSONObject art = item.optJSONObject("artwork");
+                String cov = "";
+                if (art != null) {
+                    cov = upgradeHttps(art.optString("480x480", art.optString("1000x1000", art.optString("150x150", ""))));
+                }
+                JSONObject t = new JSONObject();
+                t.put("id", id);
+                t.put("name", title);
+                t.put("artist", user != null ? user.optString("name", "Audius Artist").trim() : "Audius Artist");
+                t.put("album", item.optString("genre", "Audius 开放音乐").trim());
+                t.put("source", "audius");
+                if (!cov.isEmpty()) t.put("coverUrl", cov);
+                out.put(t);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static JSONArray searchBilibiliMusic(String q) {
+        JSONArray out = new JSONArray();
+        try {
+            String txt = HttpClientHelper.fetchText(
+                    "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword="
+                            + HttpClientHelper.urlEncode(q) + "&tids=3&page=1",
+                    HttpClientHelper.headersOf(
+                            "Referer", "https://search.bilibili.com/",
+                            "Cookie", "buvid3=luminatv-12345678-music-search-infoc;",
+                            "Accept", "application/json"),
+                    7000);
+            JSONObject obj = new JSONObject(txt);
+            if (obj.optInt("code", -1) != 0) return out;
+            JSONObject data = obj.optJSONObject("data");
+            JSONArray res = data != null ? data.optJSONArray("result") : null;
+            if (res == null) return out;
+            for (int i = 0; i < res.length() && out.length() < 16; i++) {
+                JSONObject item = res.optJSONObject(i);
+                if (item == null) continue;
+                String bvid = item.optString("bvid", "").trim();
+                String title = cleanBilibiliTitle(item.optString("title", ""));
+                if (bvid.isEmpty() || title.isEmpty()) continue;
+                JSONObject t = new JSONObject();
+                t.put("id", bvid);
+                t.put("name", title);
+                t.put("artist", item.optString("author", "B站UP主").trim());
+                t.put("album", item.optString("typename", "B站音乐").trim());
+                t.put("source", "bilibili");
+                String pic = upgradeHttps(item.optString("pic", ""));
+                if (!pic.isEmpty()) t.put("coverUrl", pic);
+                out.put(t);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static JSONArray searchAudiusMusic(String q) {
+        JSONArray out = new JSONArray();
+        try {
+            String txt = HttpClientHelper.fetchText(
+                    "https://api.audius.co/v1/tracks/search?query="
+                            + HttpClientHelper.urlEncode(q) + "&app_name=LuminaTV&limit=15",
+                    HttpClientHelper.headersOf("Accept", "application/json"),
+                    6500);
+            JSONArray data = new JSONObject(txt).optJSONArray("data");
+            if (data == null) return out;
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject item = data.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("id", "").trim();
+                String title = item.optString("title", "").trim();
+                if (id.isEmpty() || title.isEmpty()) continue;
+                JSONObject user = item.optJSONObject("user");
+                JSONObject art = item.optJSONObject("artwork");
+                String cov = "";
+                if (art != null) {
+                    cov = upgradeHttps(art.optString("480x480", art.optString("1000x1000", art.optString("150x150", ""))));
+                }
+                JSONObject t = new JSONObject();
+                t.put("id", id);
+                t.put("name", title);
+                t.put("artist", user != null ? user.optString("name", "Audius Artist").trim() : "Audius Artist");
+                t.put("album", item.optString("genre", "Audius").trim());
+                t.put("source", "audius");
+                if (!cov.isEmpty()) t.put("coverUrl", cov);
+                out.put(t);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static JSONArray filterOutTrialTracks(JSONArray list, int maxCount, boolean keepVipForLx) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject t = list.optJSONObject(i);
+            if (t == null) continue;
+            if ("netease".equals(t.optString("source")) && t.optString("id").matches("\\d+")) {
+                ids.add(t.optString("id"));
+            }
+        }
+        Set<String> trials = fetchNeteaseTrialIds(ids);
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < list.length() && out.length() < maxCount; i++) {
+            JSONObject t = list.optJSONObject(i);
+            if (t == null) continue;
+            if (!keepVipForLx && isKnownTrialAudioUrl(t.optString("playUrl", ""))) continue;
+            boolean isTrial = "netease".equals(t.optString("source")) && trials.contains(t.optString("id"));
+            if (!keepVipForLx && isTrial) continue;
+            if (keepVipForLx && isTrial) {
+                try { t.put("isVip", true); } catch (Exception ignored) {}
+            }
+            out.put(t);
+        }
+        return out;
+    }
 
     private static final Pattern LRC_TIME_RE = Pattern.compile("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\]");
 
@@ -131,10 +389,30 @@ public final class MusicApiHandler {
 
     public static String handleChart(Map<String, String> params) throws Exception {
         String type = params.containsKey("type") ? params.get("type").trim() : "hot";
+        String genre = params.containsKey("genre") ? params.get("genre").trim() : "";
+        boolean hasLx = "1".equals(params.get("hasLx"));
         if ("radio".equals(type)) {
             return new JSONObject().put("list", curatedRadioArray()).toString();
         }
-        String cacheKey = "mc:" + type;
+        if ("bilibili".equals(type)) {
+            String cacheKey = "mc:bilibili";
+            String cached = JSON_CACHE.get(cacheKey);
+            if (cached != null) return cached;
+            JSONArray list = fetchBilibiliChart();
+            String json = new JSONObject().put("list", list).toString();
+            if (list.length() > 0) JSON_CACHE.put(cacheKey, json, 600_000L);
+            return json;
+        }
+        if ("audius".equals(type)) {
+            String cacheKey = "mc:audius:" + genre;
+            String cached = JSON_CACHE.get(cacheKey);
+            if (cached != null) return cached;
+            JSONArray list = fetchAudiusTrending(genre);
+            String json = new JSONObject().put("list", list).toString();
+            if (list.length() > 0) JSON_CACHE.put(cacheKey, json, 600_000L);
+            return json;
+        }
+        String cacheKey = "mc:" + type + ":" + (hasLx ? "lx" : "std");
         String cached = JSON_CACHE.get(cacheKey);
         if (cached != null) return cached;
 
@@ -148,7 +426,7 @@ public final class MusicApiHandler {
                         8000);
                 JSONArray raw = new JSONArray(txt);
                 JSONArray list = new JSONArray();
-                int cap = Math.min(35, raw.length());
+                int cap = Math.min(100, raw.length());
                 for (int i = 0; i < cap; i++) {
                     JSONObject r = raw.optJSONObject(i);
                     if (r == null) continue;
@@ -168,8 +446,9 @@ public final class MusicApiHandler {
                     if (!lrc.isEmpty()) t.put("lrcUrl", lrc);
                     list.put(t);
                 }
-                if (list.length() > 0) {
-                    String json = new JSONObject().put("list", list).toString();
+                JSONArray filtered = filterOutTrialTracks(list, 40, hasLx);
+                if (filtered.length() > 0) {
+                    String json = new JSONObject().put("list", filtered).toString();
                     JSON_CACHE.put(cacheKey, json, 600_000L);
                     return json;
                 }
@@ -178,98 +457,268 @@ public final class MusicApiHandler {
         return new JSONObject().put("list", curatedRadioArray()).toString();
     }
 
+    private static JSONArray searchTencentVkeys(String q) {
+        JSONArray out = new JSONArray();
+        try {
+            String txt = HttpClientHelper.fetchText(
+                    "https://api.vkeys.cn/v2/music/tencent?word=" + HttpClientHelper.urlEncode(q) + "&num=20",
+                    HttpClientHelper.headersOf("Accept", "application/json"),
+                    6500);
+            JSONObject obj = new JSONObject(txt);
+            if (obj.optInt("code", 0) != 200) return out;
+            JSONArray data = obj.optJSONArray("data");
+            if (data == null) return out;
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject r = data.optJSONObject(i);
+                if (r == null) continue;
+                String name = r.optString("song", "").trim();
+                String mid = r.optString("mid", "").trim();
+                if (mid.isEmpty()) mid = String.valueOf(r.opt("id"));
+                if (name.isEmpty() || mid.isEmpty() || "null".equals(mid)) continue;
+                JSONObject t = new JSONObject();
+                t.put("id", mid);
+                t.put("name", name);
+                t.put("artist", r.optString("singer", "未知歌手").trim());
+                t.put("album", r.optString("album", "").trim());
+                t.put("source", "tencent");
+                t.put("lyricId", mid);
+                String cov = r.optString("cover", "").replaceFirst("^http://", "https://");
+                if (!cov.isEmpty()) t.put("coverUrl", cov);
+                out.put(t);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static JSONObject resolveTencentVkeysUrl(String idOrMid, String title, String artist, String br) {
+        boolean isMid = idOrMid != null && idOrMid.matches("[0-9A-Za-z]{10,20}") && !idOrMid.matches("\\d+");
+        String word = ((title != null ? title : "") + " " + (artist != null ? artist : "")).trim();
+        if (!isMid && word.isEmpty()) return null;
+        int[] quals = "999".equals(br) ? new int[]{10, 8, 4} : ("320".equals(br) ? new int[]{8, 4} : new int[]{4});
+        List<String> queries = new ArrayList<>();
+        if (isMid) {
+            for (int qVal : quals) {
+                queries.add("https://api.vkeys.cn/v2/music/tencent?mid=" + HttpClientHelper.urlEncode(idOrMid) + "&quality=" + qVal);
+            }
+        }
+        if (!word.isEmpty()) {
+            for (int qVal : quals) {
+                queries.add("https://api.vkeys.cn/v2/music/tencent?word=" + HttpClientHelper.urlEncode(word) + "&choose=1&quality=" + qVal);
+            }
+        }
+        for (String apiUrl : queries) {
+            try {
+                String txt = HttpClientHelper.fetchText(apiUrl, HttpClientHelper.headersOf("Accept", "application/json"), 5500);
+                JSONObject obj = new JSONObject(txt);
+                if (obj.optInt("code", 0) != 200) continue;
+                JSONObject data = obj.optJSONObject("data");
+                if (data == null) continue;
+                String u = data.optString("url", "").trim();
+                String qLabel = data.optString("quality", "").trim();
+                if (HttpClientHelper.isValidHttpUrl(u) && !isKnownTrialAudioUrl(u) && !"音乐试听".equals(qLabel)) {
+                    JSONObject res = new JSONObject();
+                    res.put("url", u);
+                    res.put("mid", data.optString("mid", isMid ? idOrMid : ""));
+                    res.put("quality", !qLabel.isEmpty() ? qLabel : "HQ");
+                    String cov = data.optString("cover", "").replaceFirst("^http://", "https://");
+                    if (!cov.isEmpty()) res.put("coverUrl", cov);
+                    return res;
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
     public static String handleSearch(Map<String, String> params) throws Exception {
         String q = params.containsKey("q") ? params.get("q").trim() : "";
         if (q.isEmpty()) return "{\"list\":[]}";
         if (q.length() > 80) q = q.substring(0, 80);
         String source = params.containsKey("source") ? params.get("source").trim() : "all";
         String customApi = params.containsKey("api") ? params.get("api").trim() : "";
+        boolean hasLx = "1".equals(params.get("hasLx"));
 
-        String cacheKey = "ms:" + source + ":" + customApi + ":" + q;
+        String cacheKey = "ms:" + source + ":" + customApi + ":" + (hasLx ? "lx:" : "") + q;
         String cached = JSON_CACHE.get(cacheKey);
         if (cached != null) return cached;
 
-        List<String> nodes = new ArrayList<>();
-        if (HttpClientHelper.isValidHttpUrl(customApi)) nodes.add(customApi);
-        nodes.addAll(Arrays.asList(METING_NODES));
-
         List<String> platforms = "all".equals(source)
-                ? Arrays.asList("netease", "tencent", "kuwo", "kugou")
+                ? Arrays.asList("netease", "bilibili", "audius")
                 : Collections.singletonList(source);
 
-        JSONArray merged = new JSONArray();
-        Set<String> seen = new HashSet<>();
-
+        List<JSONArray> buckets = new ArrayList<>();
         for (String srv : platforms) {
             if ("radio".equals(srv)) continue;
-            for (String node : nodes) {
+            if ("bilibili".equals(srv)) {
+                buckets.add(searchBilibiliMusic(q));
+                continue;
+            }
+            if ("audius".equals(srv)) {
+                buckets.add(searchAudiusMusic(q));
+                continue;
+            }
+            if (!"netease".equals(srv)) continue;
+            JSONArray bucket = new JSONArray();
+            boolean handledCustom = false;
+            if (HttpClientHelper.isValidHttpUrl(customApi)) {
                 try {
-                    String sep = node.contains("?") ? "&" : "?";
+                    String sep = customApi.contains("?") ? "&" : "?";
                     String txt = HttpClientHelper.fetchText(
-                            node + sep + "server=" + HttpClientHelper.urlEncode(srv) + "&type=search&id=" + HttpClientHelper.urlEncode(q),
+                            customApi + sep + "server=" + HttpClientHelper.urlEncode(srv) + "&type=search&id=" + HttpClientHelper.urlEncode(q),
                             HttpClientHelper.headersOf("Accept", "application/json"),
                             8000);
                     JSONArray raw = new JSONArray(txt);
-                    if (raw.length() == 0) continue;
                     for (int i = 0; i < raw.length(); i++) {
                         JSONObject r = raw.optJSONObject(i);
                         if (r == null) continue;
                         String name = r.optString("title", r.optString("name", "")).trim();
                         String playUrl = r.optString("url", "").trim();
-                        if (name.isEmpty() || playUrl.isEmpty()) continue;
-                        String artist = r.optString("author", r.optString("artist", "未知歌手")).trim();
-                        String dedupKey = (name + "|" + artist + "|" + srv).toLowerCase(Locale.ROOT);
-                        if (!seen.add(dedupKey)) continue;
+                        if (name.isEmpty() || playUrl.isEmpty() || playUrl.contains("id=undefined")) continue;
                         JSONObject t = new JSONObject();
                         t.put("id", extractQueryId(playUrl, srv + "_" + i + "_" + name));
                         t.put("name", name);
-                        t.put("artist", artist);
+                        t.put("artist", r.optString("author", r.optString("artist", "未知歌手")).trim());
                         t.put("album", "");
                         t.put("source", srv);
-                        String pic = r.optString("pic", "");
-                        if (!pic.isEmpty()) t.put("coverUrl", pic);
+                        if (r.has("pic")) t.put("coverUrl", r.optString("pic"));
                         t.put("playUrl", playUrl);
-                        String lrc = r.optString("lrc", "");
-                        if (!lrc.isEmpty()) t.put("lrcUrl", lrc);
-                        merged.put(t);
+                        if (r.has("lrc")) t.put("lrcUrl", r.optString("lrc"));
+                        bucket.put(t);
                     }
-                    break;
+                    if (bucket.length() > 0) handledCustom = true;
                 } catch (Exception ignored) {}
+            }
+            if (!handledCustom) {
+                for (String node : NETEASE_METING_NODES) {
+                    try {
+                        String sep = node.contains("?") ? "&" : "?";
+                        String txt = HttpClientHelper.fetchText(
+                                node + sep + "server=" + HttpClientHelper.urlEncode(srv) + "&type=search&id=" + HttpClientHelper.urlEncode(q),
+                                HttpClientHelper.headersOf("Accept", "application/json"),
+                                8000);
+                        JSONArray raw = new JSONArray(txt);
+                        if (raw.length() == 0) continue;
+                        for (int i = 0; i < raw.length(); i++) {
+                            JSONObject r = raw.optJSONObject(i);
+                            if (r == null) continue;
+                            String name = r.optString("title", r.optString("name", "")).trim();
+                            String playUrl = r.optString("url", "").trim();
+                            if (name.isEmpty() || playUrl.isEmpty() || playUrl.contains("id=undefined")) continue;
+                            JSONObject t = new JSONObject();
+                            t.put("id", extractQueryId(playUrl, srv + "_" + i + "_" + name));
+                            t.put("name", name);
+                            t.put("artist", r.optString("author", r.optString("artist", "未知歌手")).trim());
+                            t.put("album", "");
+                            t.put("source", srv);
+                            String pic = r.optString("pic", "");
+                            if (!pic.isEmpty()) t.put("coverUrl", pic);
+                            t.put("playUrl", playUrl);
+                            String lrc = r.optString("lrc", "");
+                            if (!lrc.isEmpty()) t.put("lrcUrl", lrc);
+                            bucket.put(t);
+                        }
+                        if (bucket.length() > 0) break;
+                    } catch (Exception ignored) {}
+                }
+            }
+            buckets.add(bucket);
+        }
+
+        JSONArray merged = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        int maxBucket = 0;
+        for (JSONArray b : buckets) if (b.length() > maxBucket) maxBucket = b.length();
+        for (int i = 0; i < maxBucket; i++) {
+            for (JSONArray b : buckets) {
+                JSONObject t = b.optJSONObject(i);
+                if (t == null) continue;
+                String dk = (t.optString("name") + "|" + t.optString("artist") + "|" + t.optString("source")).toLowerCase(Locale.ROOT);
+                if (seen.add(dk)) merged.put(t);
             }
         }
 
-        // Apple iTunes 试听兜底
-        if (merged.length() == 0) {
+        JSONArray filtered = filterOutTrialTracks(merged, 60, hasLx);
+        String out = new JSONObject().put("list", filtered).toString();
+        if (filtered.length() > 0) JSON_CACHE.put(cacheKey, out, 300_000L);
+        return out;
+    }
+
+    private static JSONObject resolveBilibiliAudio(String rawId, String br) {
+        if (rawId == null || rawId.isEmpty()) return null;
+        String[] parts = rawId.split(":", 2);
+        String bvid = parts[0].trim();
+        String cid = parts.length > 1 ? parts[1].trim() : "";
+        if (bvid.isEmpty()) return null;
+
+        String cover = "";
+        if (cid.isEmpty()) {
             try {
-                String txt = HttpClientHelper.fetchText(
-                        "https://itunes.apple.com/search?term=" + HttpClientHelper.urlEncode(q) + "&media=music&entity=song&limit=20&country=CN",
-                        null,
-                        7000);
-                JSONArray results = new JSONObject(txt).optJSONArray("results");
-                if (results != null) {
-                    for (int i = 0; i < results.length(); i++) {
-                        JSONObject r = results.optJSONObject(i);
-                        if (r == null) continue;
-                        String trackName = r.optString("trackName", "").trim();
-                        String preview = r.optString("previewUrl", "").trim();
-                        if (trackName.isEmpty() || preview.isEmpty()) continue;
-                        JSONObject t = new JSONObject();
-                        t.put("id", String.valueOf(r.opt("trackId")));
-                        t.put("name", trackName);
-                        t.put("artist", r.optString("artistName", "未知歌手"));
-                        t.put("album", r.optString("collectionName", ""));
-                        t.put("source", "netease");
-                        t.put("coverUrl", r.optString("artworkUrl100", "").replace("100x100", "300x300"));
-                        t.put("playUrl", preview);
-                        merged.put(t);
-                    }
+                String vTxt = HttpClientHelper.fetchText(
+                        "https://api.bilibili.com/x/web-interface/view?bvid=" + HttpClientHelper.urlEncode(bvid),
+                        HttpClientHelper.headersOf("Referer", "https://www.bilibili.com/", "Accept", "application/json"),
+                        5500);
+                JSONObject vObj = new JSONObject(vTxt);
+                JSONObject vData = vObj.optInt("code", -1) == 0 ? vObj.optJSONObject("data") : null;
+                if (vData != null && vData.has("cid")) {
+                    cid = String.valueOf(vData.optLong("cid", 0));
+                    cover = upgradeHttps(vData.optString("pic", ""));
                 }
             } catch (Exception ignored) {}
         }
+        if (cid.isEmpty() || "0".equals(cid)) return null;
 
-        String out = new JSONObject().put("list", merged).toString();
-        if (merged.length() > 0) JSON_CACHE.put(cacheKey, out, 300_000L);
-        return out;
+        try {
+            String pTxt = HttpClientHelper.fetchText(
+                    "https://api.bilibili.com/x/player/playurl?bvid=" + HttpClientHelper.urlEncode(bvid)
+                            + "&cid=" + HttpClientHelper.urlEncode(cid) + "&fnval=16",
+                    HttpClientHelper.headersOf("Referer", "https://www.bilibili.com/", "Accept", "application/json"),
+                    6500);
+            JSONObject dash = new JSONObject(pTxt).optJSONObject("data");
+            JSONObject dashObj = dash != null ? dash.optJSONObject("dash") : null;
+            JSONArray audios = dashObj != null ? dashObj.optJSONArray("audio") : null;
+            if (audios == null || audios.length() == 0) return null;
+
+            List<JSONObject> sorted = new ArrayList<>();
+            for (int i = 0; i < audios.length(); i++) {
+                JSONObject a = audios.optJSONObject(i);
+                if (a == null) continue;
+                String baseUrl = a.optString("baseUrl", a.optString("base_url", "")).trim();
+                if (HttpClientHelper.isValidHttpUrl(baseUrl)) sorted.add(a);
+            }
+            if (sorted.isEmpty()) return null;
+            Collections.sort(sorted, new Comparator<JSONObject>() {
+                @Override
+                public int compare(JSONObject a, JSONObject b) {
+                    return Long.compare(a.optLong("bandwidth", 0), b.optLong("bandwidth", 0));
+                }
+            });
+
+            JSONObject picked = sorted.get(sorted.size() - 1);
+            if ("128".equals(br)) {
+                for (JSONObject a : sorted) {
+                    if (a.optLong("bandwidth", 0) > 80_000) {
+                        picked = a;
+                        break;
+                    }
+                }
+            }
+            JSONArray urls = new JSONArray();
+            urls.put(picked.optString("baseUrl", picked.optString("base_url", "")).trim());
+            JSONArray bk = picked.optJSONArray("backupUrl");
+            if (bk == null) bk = picked.optJSONArray("backup_url");
+            if (bk != null) {
+                for (int i = 0; i < bk.length(); i++) {
+                    String bu = bk.optString(i, "").trim();
+                    if (HttpClientHelper.isValidHttpUrl(bu)) urls.put(bu);
+                }
+            }
+            JSONObject res = new JSONObject();
+            res.put("urls", urls);
+            res.put("quality", "128".equals(br) ? "B站 128K AAC" : "B站 Hi-Res AAC");
+            if (!cover.isEmpty()) res.put("coverUrl", cover);
+            return res;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static void handleUrl(
@@ -286,25 +735,71 @@ public final class MusicApiHandler {
         boolean isStream = "1".equals(params.get("stream"));
         boolean isDownload = "1".equals(params.get("download"));
         String filenameParam = params.containsKey("filename") ? params.get("filename").trim() : "music";
+        boolean isLxResolved = "1".equals(params.get("lxResolved"));
+        boolean allowShortTrack = "bilibili".equals(source) || "audius".equals(source) || "radio".equals(source) || isLxResolved;
 
+        String brParam = params.containsKey("br") ? params.get("br").trim() : "320";
         List<String> candidates = new ArrayList<>();
         String matchedLrcUrl = lrcUrlParam;
-        boolean isPreviewOnly = playUrlParam.toLowerCase(Locale.ROOT).contains("itunes.apple.com")
-                || playUrlParam.toLowerCase(Locale.ROOT).contains("mzstatic.com");
+        String resolvedTencentMid = "tencent".equals(source) && !id.matches("\\d+") ? id : "";
+        String resolvedCover = "";
+        String resolvedQuality = "HQ";
+        boolean isPreviewOnly = isKnownTrialAudioUrl(playUrlParam);
+        boolean neteaseBlockedTrial = false;
 
-        if (isPreviewOnly && !titleParam.isEmpty()) {
+        if (isLxResolved && HttpClientHelper.isValidHttpUrl(playUrlParam) && !isPreviewOnly) {
+            candidates.add(playUrlParam);
+            resolvedQuality = "999".equals(brParam) ? "洛雪无损" : ("320".equals(brParam) ? "洛雪 320K" : "洛雪 128K");
+        }
+
+        if (!isLxResolved && "netease".equals(source) && id.matches("\\d+") && !isPreviewOnly) {
+            Set<String> tIds = fetchNeteaseTrialIds(Collections.singletonList(id));
+            if (tIds.contains(id)) neteaseBlockedTrial = true;
+        }
+
+        boolean freshDirectStream = false;
+        if ("bilibili".equals(source) && !HttpClientHelper.isValidHttpUrl(playUrlParam)) {
+            JSONObject bili = resolveBilibiliAudio(id, brParam);
+            if (bili != null) {
+                JSONArray uArr = bili.optJSONArray("urls");
+                if (uArr != null) {
+                    for (int i = 0; i < uArr.length(); i++) {
+                        String u = uArr.optString(i, "");
+                        if (!u.isEmpty()) candidates.add(u);
+                    }
+                }
+                resolvedQuality = bili.optString("quality", "B站 Hi-Res AAC");
+                if (!bili.optString("coverUrl").isEmpty()) resolvedCover = bili.optString("coverUrl");
+                freshDirectStream = !candidates.isEmpty();
+            }
+        } else if ("audius".equals(source) && !HttpClientHelper.isValidHttpUrl(playUrlParam) && !id.isEmpty()) {
+            candidates.add("https://api.audius.co/v1/tracks/" + HttpClientHelper.urlEncode(id) + "/stream?app_name=LuminaTV");
+            resolvedQuality = "Audius MP3";
+            freshDirectStream = true;
+        }
+
+        if (!isLxResolved && (isPreviewOnly || neteaseBlockedTrial) && !titleParam.isEmpty() && isPreviewOnly) {
             try {
                 String q = (titleParam + " " + artistParam).trim();
                 String txt = HttpClientHelper.fetchText(
-                        "https://api.i-meto.com/meting/api?server=netease&type=search&id=" + HttpClientHelper.urlEncode(q),
+                        "https://api.injahow.cn/meting/?server=netease&type=search&id=" + HttpClientHelper.urlEncode(q),
                         HttpClientHelper.headersOf("Accept", "application/json"),
                         5000);
                 JSONArray rows = new JSONArray(txt);
+                List<String> rowIds = new ArrayList<>();
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject r = rows.optJSONObject(i);
+                    if (r == null) continue;
+                    String rid = extractQueryId(r.optString("url", ""), "");
+                    if (rid.matches("\\d+")) rowIds.add(rid);
+                }
+                Set<String> trialRowIds = fetchNeteaseTrialIds(rowIds);
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject r = rows.optJSONObject(i);
                     if (r == null) continue;
                     String u = r.optString("url", "").trim();
-                    if (!u.isEmpty()) {
+                    String rid = extractQueryId(u, "");
+                    if (!u.isEmpty() && !isKnownTrialAudioUrl(u) && !trialRowIds.contains(rid)) {
                         candidates.add(u);
                         String l = r.optString("lrc", "").trim();
                         if (!l.isEmpty() && matchedLrcUrl.isEmpty()) matchedLrcUrl = l;
@@ -314,26 +809,33 @@ public final class MusicApiHandler {
             } catch (Exception ignored) {}
         }
 
-        if (HttpClientHelper.isValidHttpUrl(playUrlParam)) candidates.add(playUrlParam);
-        if (!id.isEmpty() && !isPreviewOnly) {
-            for (String node : METING_NODES) {
+        if (HttpClientHelper.isValidHttpUrl(playUrlParam) && !isPreviewOnly && !neteaseBlockedTrial && !isLxResolved) candidates.add(playUrlParam);
+        if (!id.isEmpty() && !isPreviewOnly && !neteaseBlockedTrial && "netease".equals(source)) {
+            for (String node : NETEASE_METING_NODES) {
                 String sep = node.contains("?") ? "&" : "?";
                 candidates.add(node + sep + "server=" + HttpClientHelper.urlEncode(source) + "&type=url&id=" + HttpClientHelper.urlEncode(id));
             }
         }
 
         if (candidates.isEmpty()) {
-            LuminaLocalServer.writeSimpleResponse(clientOut, 400, "application/json; charset=utf-8",
-                    "{\"error\":\"缺少音频地址或歌曲 ID\"}".getBytes(StandardCharsets.UTF_8));
+            LuminaLocalServer.writeSimpleResponse(clientOut, (neteaseBlockedTrial || isPreviewOnly) ? 404 : 400,
+                    "application/json; charset=utf-8",
+                    (neteaseBlockedTrial || isPreviewOnly
+                            ? "{\"error\":\"该曲目仅含 30 秒试听片段，已自动剔除\"}"
+                            : "{\"error\":\"缺少音频地址或歌曲 ID\"}").getBytes(StandardCharsets.UTF_8));
             return;
         }
 
         if (isStream || isDownload) {
-            Map<String, String> fwd = new HashMap<>();
-            fwd.put("Accept", "*/*");
-            if (rangeHeader != null && !rangeHeader.trim().isEmpty()) fwd.put("Range", rangeHeader.trim());
-
             for (String target : candidates) {
+                if (isKnownTrialAudioUrl(target)) continue;
+                Map<String, String> fwd = new HashMap<>();
+                fwd.put("Accept", "*/*");
+                if (rangeHeader != null && !rangeHeader.trim().isEmpty()) fwd.put("Range", rangeHeader.trim());
+                if (isBilibiliHost(target)) {
+                    fwd.put("Referer", "https://www.bilibili.com/");
+                    fwd.put("Origin", "https://www.bilibili.com");
+                }
                 HttpClientHelper.HttpResult res = null;
                 try {
                     res = HttpClientHelper.openRequest(
@@ -345,10 +847,17 @@ public final class MusicApiHandler {
                             false,
                             0);
                     String ct = res.contentType != null ? res.contentType : "audio/mpeg";
-                    if (res.status >= 400 || ct.contains("text/html") || ct.contains("application/json")) {
+                    boolean tooSmallFullTrack = !allowShortTrack
+                            && (rangeHeader == null || rangeHeader.isEmpty())
+                            && res.contentLength > 0 && res.contentLength < 650_000L;
+                    if (res.status >= 400 || ct.contains("text/html") || ct.contains("application/json")
+                            || isKnownTrialAudioUrl(res.finalUrl) || tooSmallFullTrack) {
                         if (res.stream != null) try { res.stream.close(); } catch (Exception ignored) {}
                         if (res.streamConn != null) try { res.streamConn.disconnect(); } catch (Exception ignored) {}
                         continue;
+                    }
+                    if ("bilibili".equals(source) || isBilibiliHost(target) || isBilibiliHost(res.finalUrl)) {
+                        if (ct.contains("video/mp4") || ct.contains("octet-stream")) ct = "audio/mp4";
                     }
                     String ext = ct.toLowerCase(Locale.ROOT).contains("flac") ? "flac"
                             : (ct.toLowerCase(Locale.ROOT).contains("mp4") || ct.toLowerCase(Locale.ROOT).contains("aac") || ct.toLowerCase(Locale.ROOT).contains("m4a")) ? "m4a"
@@ -382,28 +891,51 @@ public final class MusicApiHandler {
             return;
         }
 
-        // 元数据模式：校验可用候选项 + 解析同步歌词
-        String okCandidate = candidates.get(0);
-        for (String c : candidates) {
-            try {
-                HttpClientHelper.HttpResult head = HttpClientHelper.openRequest("HEAD", c, null, 5000, 6000, false, 0);
-                if (head.stream != null) try { head.stream.close(); } catch (Exception ignored) {}
-                if (head.streamConn != null) try { head.streamConn.disconnect(); } catch (Exception ignored) {}
-                String ct = head.contentType != null ? head.contentType : "";
-                if (head.status >= 200 && head.status < 400 && !ct.contains("text/html") && !ct.contains("application/json")) {
-                    okCandidate = c;
-                    break;
-                }
-            } catch (Exception ignored) {}
+        // 元数据模式：Audius/B站新鲜直链免重复 HEAD 探活；其他曲目剔除 30s 试听片段后解析同步歌词
+        String okCandidate = "";
+        if (freshDirectStream && !candidates.isEmpty()) {
+            okCandidate = candidates.get(0);
+        } else {
+            for (String c : candidates) {
+                if (isKnownTrialAudioUrl(c)) continue;
+                Map<String, String> headHeaders = isBilibiliHost(c)
+                        ? HttpClientHelper.headersOf("Referer", "https://www.bilibili.com/", "Origin", "https://www.bilibili.com")
+                        : null;
+                try {
+                    HttpClientHelper.HttpResult head = HttpClientHelper.openRequest("HEAD", c, headHeaders, 5000, 6000, false, 0);
+                    if (head.stream != null) try { head.stream.close(); } catch (Exception ignored) {}
+                    if (head.streamConn != null) try { head.streamConn.disconnect(); } catch (Exception ignored) {}
+                    String ct = head.contentType != null ? head.contentType : "";
+                    boolean tooSmall = !allowShortTrack && head.contentLength > 0 && head.contentLength < 650_000L;
+                    if (head.status >= 200 && head.status < 400 && !ct.contains("text/html") && !ct.contains("application/json")
+                            && !isKnownTrialAudioUrl(head.finalUrl) && !tooSmall) {
+                        okCandidate = c;
+                        break;
+                    }
+                    if (head.status == 405) {
+                        okCandidate = c;
+                        break;
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        if (okCandidate.isEmpty()) {
+            LuminaLocalServer.writeSimpleResponse(clientOut, 404, "application/json; charset=utf-8",
+                    "{\"error\":\"该曲目仅含 30 秒试听片段或暂无可用完整音源\"}".getBytes(StandardCharsets.UTF_8));
+            return;
         }
 
-        JSONArray lyrics = resolveLrcLines(id, source, matchedLrcUrl, titleParam, artistParam, isPreviewOnly);
+        JSONArray lyrics = ("audius".equals(source) || "radio".equals(source))
+                ? new JSONArray()
+                : resolveLrcLines(id, source, matchedLrcUrl, titleParam, artistParam, isPreviewOnly, resolvedTencentMid);
         String streamUrl = "/api/music/url?id=" + HttpClientHelper.urlEncode(id)
                 + "&source=" + HttpClientHelper.urlEncode(source)
-                + "&stream=1&playUrl=" + HttpClientHelper.urlEncode(okCandidate);
+                + "&stream=1&playUrl=" + HttpClientHelper.urlEncode(okCandidate)
+                + (isLxResolved ? "&lxResolved=1" : "");
         JSONObject out = new JSONObject();
         out.put("url", streamUrl);
-        out.put("br", "HQ");
+        out.put("br", resolvedQuality);
+        if (!resolvedCover.isEmpty()) out.put("coverUrl", resolvedCover);
         out.put("lyrics", lyrics);
         LuminaLocalServer.writeSimpleResponse(clientOut, 200, "application/json; charset=utf-8",
                 out.toString().getBytes(StandardCharsets.UTF_8));
@@ -415,7 +947,21 @@ public final class MusicApiHandler {
             String matchedLrcUrl,
             String titleParam,
             String artistParam,
-            boolean isPreviewOnly) {
+            boolean isPreviewOnly,
+            String resolvedTencentMid) {
+        if (!resolvedTencentMid.isEmpty()) {
+            try {
+                String txt = HttpClientHelper.fetchText(
+                        "https://api.vkeys.cn/v2/music/tencent/lyric?mid=" + HttpClientHelper.urlEncode(resolvedTencentMid),
+                        HttpClientHelper.headersOf("Accept", "application/json"),
+                        4500);
+                JSONObject dataObj = new JSONObject(txt).optJSONObject("data");
+                if (dataObj != null) {
+                    JSONArray parsed = parseLrcToJson(dataObj.optString("lrc", ""));
+                    if (parsed.length() > 0) return parsed;
+                }
+            } catch (Exception ignored) {}
+        }
         if ("netease".equals(source) && id.matches("\\d+") && !isPreviewOnly) {
             try {
                 String txt = HttpClientHelper.fetchText(
@@ -432,8 +978,10 @@ public final class MusicApiHandler {
 
         List<String> targets = new ArrayList<>();
         if (HttpClientHelper.isValidHttpUrl(matchedLrcUrl)) targets.add(matchedLrcUrl);
-        if (!id.isEmpty() && !isPreviewOnly) {
-            for (String node : METING_NODES) {
+        if (!id.isEmpty() && !isPreviewOnly && !"tencent".equals(source)
+                && !"bilibili".equals(source) && !"audius".equals(source) && !"radio".equals(source)) {
+            String[] nodes = "kugou".equals(source) ? KUGOU_METING_NODES : NETEASE_METING_NODES;
+            for (String node : nodes) {
                 String sep = node.contains("?") ? "&" : "?";
                 targets.add(node + sep + "server=" + HttpClientHelper.urlEncode(source) + "&type=lrc&id=" + HttpClientHelper.urlEncode(id));
             }
@@ -566,20 +1114,26 @@ public final class MusicApiHandler {
         try {
             if (target.toLowerCase(Locale.ROOT).contains("meting")) {
                 HttpURLConnection probe = (HttpURLConnection) new URL(target).openConnection();
-                probe.setInstanceFollowRedirects(false);
-                probe.setConnectTimeout(4500);
-                probe.setReadTimeout(4500);
-                probe.setRequestProperty("User-Agent", HttpClientHelper.DEFAULT_UA);
-                String loc = probe.getHeaderField("Location");
-                probe.disconnect();
-                if (HttpClientHelper.isValidHttpUrl(loc)) {
-                    target = upgradeCoverUrl(loc);
+                try {
+                    probe.setInstanceFollowRedirects(false);
+                    probe.setConnectTimeout(4500);
+                    probe.setReadTimeout(4500);
+                    probe.setRequestProperty("User-Agent", HttpClientHelper.DEFAULT_UA);
+                    String loc = probe.getHeaderField("Location");
+                    if (HttpClientHelper.isValidHttpUrl(loc)) {
+                        target = upgradeCoverUrl(loc);
+                    }
+                } finally {
+                    probe.disconnect();
                 }
             }
+            Map<String, String> imgHeaders = isBilibiliHost(target)
+                    ? HttpClientHelper.headersOf("Accept", "image/*,*/*;q=0.8", "Referer", "https://www.bilibili.com/")
+                    : HttpClientHelper.headersOf("Accept", "image/*,*/*;q=0.8");
             HttpClientHelper.HttpResult res = HttpClientHelper.openRequest(
                     "GET",
                     target,
-                    HttpClientHelper.headersOf("Accept", "image/*,*/*;q=0.8"),
+                    imgHeaders,
                     5000,
                     8000,
                     true,
@@ -686,14 +1240,14 @@ public final class MusicApiHandler {
             }
         } catch (Exception ignored) {}
 
-        JSONArray topTracks = new JSONArray();
+        JSONArray rawTopTracks = new JSONArray();
         try {
             String txt = HttpClientHelper.fetchText(
                     "https://api.i-meto.com/meting/api?server=netease&type=search&id=" + HttpClientHelper.urlEncode(name),
                     HttpClientHelper.headersOf("Accept", "application/json"),
                     7000);
             JSONArray raw = new JSONArray(txt);
-            for (int i = 0; i < Math.min(25, raw.length()); i++) {
+            for (int i = 0; i < Math.min(40, raw.length()); i++) {
                 JSONObject r = raw.optJSONObject(i);
                 if (r == null) continue;
                 String tName = r.optString("title", r.optString("name", "")).trim();
@@ -708,9 +1262,10 @@ public final class MusicApiHandler {
                 if (r.has("pic")) t.put("coverUrl", r.optString("pic"));
                 t.put("playUrl", playUrl);
                 if (r.has("lrc")) t.put("lrcUrl", r.optString("lrc"));
-                topTracks.put(t);
+                rawTopTracks.put(t);
             }
         } catch (Exception ignored) {}
+        JSONArray topTracks = filterOutTrialTracks(rawTopTracks, 20, false);
 
         String cover = albums.length() > 0
                 ? albums.getJSONObject(0).optString("coverUrl", "")
@@ -992,6 +1547,168 @@ public final class MusicApiHandler {
         base.put("qualities", qualities);
         if (qualities.length() > 0) JSON_CACHE.put(cacheKey, base.toString(), 900_000L);
         return base;
+    }
+
+    public static void handleLxProxy(
+            String method,
+            Map<String, String> query,
+            byte[] bodyBytes,
+            OutputStream clientOut) throws Exception {
+        if ("GET".equalsIgnoreCase(method)) {
+            String action = query.containsKey("action") ? query.get("action").trim() : "";
+            String targetUrl = query.containsKey("url") ? query.get("url").trim() : "";
+            if (!"fetch-script".equals(action) || !HttpClientHelper.isValidHttpUrl(targetUrl)) {
+                LuminaLocalServer.writeSimpleResponse(clientOut, 400, "application/json; charset=utf-8",
+                        "{\"error\":\"无效的脚本地址\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if (HttpClientHelper.isPrivateOrLoopbackHost(targetUrl)) {
+                LuminaLocalServer.writeSimpleResponse(clientOut, 403, "application/json; charset=utf-8",
+                        "{\"error\":\"该脚本地址不在允许的网络范围内\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            HttpClientHelper.HttpResult res = HttpClientHelper.openRequest(
+                    "GET",
+                    targetUrl,
+                    HttpClientHelper.headersOf("Accept", "text/plain,application/javascript,*/*"),
+                    6000,
+                    10_000,
+                    true,
+                    512 * 1024);
+            if (res.status < 200 || res.status >= 300) {
+                LuminaLocalServer.writeSimpleResponse(clientOut, 502, "application/json; charset=utf-8",
+                        ("{\"error\":\"脚本下载失败 (HTTP " + res.status + ")\"}").getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            String ct = res.contentType != null ? res.contentType.toLowerCase(Locale.ROOT) : "";
+            if (ct.contains("text/html")) {
+                LuminaLocalServer.writeSimpleResponse(clientOut, 400, "application/json; charset=utf-8",
+                        "{\"error\":\"请提供 Raw .js 直链而非网页 HTML\"}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            String code = new String(res.body != null ? res.body : new byte[0], StandardCharsets.UTF_8);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("code", code);
+            LuminaLocalServer.writeSimpleResponse(clientOut, 200, "application/json; charset=utf-8",
+                    out.toString().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        if (!"POST".equalsIgnoreCase(method)) {
+            LuminaLocalServer.writeSimpleResponse(clientOut, 405, "application/json; charset=utf-8",
+                    "{\"error\":\"Method Not Allowed\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        JSONObject payload = bodyBytes != null && bodyBytes.length > 0
+                ? new JSONObject(new String(bodyBytes, StandardCharsets.UTF_8))
+                : new JSONObject();
+        String targetUrl = payload.optString("url", "").trim();
+        if (!HttpClientHelper.isValidHttpUrl(targetUrl)) {
+            LuminaLocalServer.writeSimpleResponse(clientOut, 400, "application/json; charset=utf-8",
+                    "{\"error\":\"非法的上游请求地址\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (HttpClientHelper.isPrivateOrLoopbackHost(targetUrl)) {
+            LuminaLocalServer.writeSimpleResponse(clientOut, 403, "application/json; charset=utf-8",
+                    "{\"error\":\"目标地址受安全策略限制\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        JSONObject opts = payload.optJSONObject("options");
+        if (opts == null) opts = new JSONObject();
+        String reqMethod = opts.optString("method", "GET").toUpperCase(Locale.ROOT);
+        if (!"GET".equals(reqMethod) && !"POST".equals(reqMethod) && !"HEAD".equals(reqMethod)) {
+            LuminaLocalServer.writeSimpleResponse(clientOut, 405, "application/json; charset=utf-8",
+                    "{\"error\":\"不支持的请求方法\"}".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+
+        int timeoutMs = Math.min(12_000, Math.max(2000, opts.optInt("timeout", 8500)));
+        HttpURLConnection conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+        try {
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod(reqMethod);
+            conn.setConnectTimeout(Math.min(timeoutMs, 6000));
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", HttpClientHelper.DEFAULT_UA);
+            JSONObject hdrs = opts.optJSONObject("headers");
+            if (hdrs != null) {
+                Iterator<String> keys = hdrs.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String kl = k.toLowerCase(Locale.ROOT);
+                    if ("host".equals(kl) || "connection".equals(kl) || "content-length".equals(kl)
+                            || "origin".equals(kl) || "cookie".equals(kl)) continue;
+                    String v = hdrs.optString(k, "");
+                    if (!v.isEmpty()) conn.setRequestProperty(k, v);
+                }
+            }
+
+            if ("POST".equals(reqMethod)) {
+                String reqBody = null;
+                JSONObject formObj = opts.optJSONObject("formUrlEncoded");
+                if (formObj == null) formObj = opts.optJSONObject("form");
+                if (formObj != null) {
+                    StringBuilder sb = new StringBuilder();
+                    Iterator<String> fk = formObj.keys();
+                    while (fk.hasNext()) {
+                        String k = fk.next();
+                        if (sb.length() > 0) sb.append('&');
+                        sb.append(HttpClientHelper.urlEncode(k)).append('=').append(HttpClientHelper.urlEncode(formObj.optString(k, "")));
+                    }
+                    reqBody = sb.toString();
+                    if (conn.getRequestProperty("Content-Type") == null) {
+                        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                    }
+                } else if (opts.has("body") && !opts.isNull("body")) {
+                    Object bObj = opts.opt("body");
+                    if (bObj instanceof String) {
+                        reqBody = (String) bObj;
+                    } else {
+                        reqBody = String.valueOf(bObj);
+                        if (conn.getRequestProperty("Content-Type") == null) {
+                            conn.setRequestProperty("Content-Type", "application/json");
+                        }
+                    }
+                }
+                if (reqBody != null) {
+                    conn.setDoOutput(true);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(reqBody.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
+
+            int status = conn.getResponseCode();
+            java.io.InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] respBytes = in != null ? HttpClientHelper.readAll(in, 2 * 1024 * 1024) : new byte[0];
+            String text = new String(respBytes, StandardCharsets.UTF_8);
+
+            JSONObject out = new JSONObject();
+            out.put("statusCode", status);
+            out.put("statusMessage", conn.getResponseMessage() != null ? conn.getResponseMessage() : "OK");
+            JSONObject respHdrs = new JSONObject();
+            for (Map.Entry<String, List<String>> e : conn.getHeaderFields().entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                    respHdrs.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue().get(0));
+                }
+            }
+            out.put("headers", respHdrs);
+            String trimmed = text.trim();
+            if (trimmed.startsWith("{")) {
+                try { out.put("body", new JSONObject(trimmed)); } catch (Exception ignored) { out.put("body", text); }
+            } else if (trimmed.startsWith("[")) {
+                try { out.put("body", new JSONArray(trimmed)); } catch (Exception ignored) { out.put("body", text); }
+            } else {
+                out.put("body", text);
+            }
+            LuminaLocalServer.writeSimpleResponse(clientOut, 200, "application/json; charset=utf-8",
+                    out.toString().getBytes(StandardCharsets.UTF_8));
+        } finally {
+            conn.disconnect();
+        }
     }
 
     private static void writeStreamHeaders(

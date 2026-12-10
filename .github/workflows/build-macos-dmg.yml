@@ -1,0 +1,95 @@
+name: build-macos-dmg
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & attach DMG (e.g. v1.2.1)'
+        required: true
+        default: 'v1.2.1'
+
+permissions:
+  contents: write
+
+jobs:
+  macos-dmg:
+    runs-on: macos-14
+    timeout-minutes: 25
+    steps:
+      - name: Determine target tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies and build standalone
+        shell: bash
+        env:
+          DOCKER_BUILD: '1'
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Prepare macOS app payload
+        shell: bash
+        run: |
+          STAGE="${{ runner.temp }}/lumina-mac-src"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/app" "$STAGE/runtime"
+          cp -R .next/standalone/. "$STAGE/app/"
+          mkdir -p "$STAGE/app/.next/static"
+          cp -R .next/static/. "$STAGE/app/.next/static/"
+          cp -R public "$STAGE/app/public"
+          cp "$(command -v node)" "$STAGE/runtime/node-mac-arm64"
+          chmod +x "$STAGE/runtime/node-mac-arm64"
+          cat > "$STAGE/app/.env" <<'ENV_EOF'
+          # 光影 · LuminaTV 配置
+          PASSWORD=123456
+          COOKIE_SECURE=false
+          DEFAULT_RECOMMEND_SOURCE=douban
+          DEFAULT_SOURCES=[{"name":"主力·豪华资源","url":"https://jszyapi.com/api.php/provide/vod","detail":"https://jszyapi.com","isAdult":false},{"name":"主力·无尽影视","url":"https://api.wujinapi.me/api.php/provide/vod","detail":"https://api.wujinapi.me","isAdult":false},{"name":"主力·无尽影视B","url":"https://api.wujinapi.com/api.php/provide/vod","detail":"https://api.wujinapi.com","isAdult":false},{"name":"主力·虎牙资源","url":"https://www.huyaapi.com/api.php/provide/vod","detail":"https://www.huyaapi.com","isAdult":false},{"name":"主力·光速资源","url":"https://api.guangsuapi.com/api.php/provide/vod","detail":"https://api.guangsuapi.com","isAdult":false},{"name":"主力·最大资源B","url":"https://zuidazy.me/api.php/provide/vod","detail":"https://zuidazy.me","isAdult":false},{"name":"主力·金鹰资源","url":"https://jinyingzy.com/api.php/provide/vod","detail":"https://jinyingzy.com","isAdult":false},{"name":"主力·最大资源","url":"https://api.zuidapi.com/api.php/provide/vod","detail":"https://api.zuidapi.com","isAdult":false},{"name":"主力·速播资源","url":"https://subocaiji.com/api.php/provide/vod","detail":"https://subocaiji.com","isAdult":false},{"name":"主力·iKun资源","url":"https://ikunzyapi.com/api.php/provide/vod","detail":"https://ikunzyapi.com","isAdult":false},{"name":"补充·电影天堂","url":"http://caiji.dyttzyapi.com/api.php/provide/vod","detail":"http://caiji.dyttzyapi.com","isAdult":false},{"name":"补充·红牛资源","url":"https://www.hongniuzy2.com/api.php/provide/vod","detail":"https://www.hongniuzy2.com","isAdult":false},{"name":"补充·U酷资源","url":"https://api.ukuapi88.com/api.php/provide/vod","detail":"https://api.ukuapi88.com","isAdult":false},{"name":"补充·闪电资源","url":"https://sdzyapi.com/api.php/provide/vod","detail":"https://sdzyapi.com","isAdult":false},{"name":"补充·魔都资源","url":"https://www.mdzyapi.com/api.php/provide/vod","detail":"https://www.mdzyapi.com","isAdult":false},{"name":"补充·360资源","url":"https://360zy.com/api.php/provide/vod","detail":"https://360zy.com","isAdult":false},{"name":"补充·索尼资源","url":"https://suoniapi.com/api.php/provide/vod","detail":"https://suoniapi.com","isAdult":false},{"name":"补充·猫眼资源","url":"https://api.maoyanapi.top/api.php/provide/vod","detail":"https://api.maoyanapi.top","isAdult":false},{"name":"补充·暴风资源","url":"https://bfzyapi.com/api.php/provide/vod","detail":"https://bfzyapi.com","isAdult":false},{"name":"补充·如意资源","url":"https://cj.rycjapi.com/api.php/provide/vod","detail":"https://cj.rycjapi.com","isAdult":false},{"name":"补充·爱奇艺资源","url":"https://iqiyizyapi.com/api.php/provide/vod","detail":"https://iqiyizyapi.com","isAdult":false},{"name":"动漫·魔都动漫","url":"https://caiji.moduapi.cc/api.php/provide/vod","detail":"https://caiji.moduapi.cc","isAdult":false},{"name":"补充·量子资源","url":"https://cj.lziapi.com/api.php/provide/vod","detail":"https://cj.lziapi.com","isAdult":false},{"name":"补充·非凡资源","url":"https://cj.ffzyapi.com/api.php/provide/vod","detail":"https://cj.ffzyapi.com","isAdult":false},{"name":"补充·茅台资源","url":"https://caiji.maotaizy.cc/api.php/provide/vod","detail":"https://caiji.maotaizy.cc","isAdult":false},{"name":"补充·牛牛资源","url":"https://api.niuniuzy.me/api.php/provide/vod","detail":"https://api.niuniuzy.me","isAdult":false},{"name":"补充·新浪资源","url":"https://api.xinlangapi.com/xinlangapi.php/provide/vod","detail":"https://api.xinlangapi.com","isAdult":false},{"name":"补充·豪华资源B","url":"https://hhzyapi.com/api.php/provide/vod","detail":"https://hhzyapi.com","isAdult":false},{"name":"补充·优质资源","url":"https://api.yzzy-api.com/inc/apijson.php","detail":"https://api.yzzy-api.com","isAdult":false},{"name":"补充·樱花资源","url":"https://m3u8.apiyhzy.com/api.php/provide/vod","detail":"https://m3u8.apiyhzy.com","isAdult":false},{"name":"补充·天涯资源","url":"https://tyyszy.com/api.php/provide/vod","detail":"https://tyyszy.com","isAdult":false},{"name":"补充·百度云资源","url":"https://api.apibdzy.com/api.php/provide/vod","detail":"https://api.apibdzy.com","isAdult":false}]
+          DEFAULT_LIVE_SOURCES=[{"name":"IPTV-org 华语公开频道","url":"https://iptv-org.github.io/iptv/languages/zho.m3u"},{"name":"IPTV-org 国际电影台","url":"https://iptv-org.github.io/iptv/categories/movies.m3u"},{"name":"IPTV-org 国际体育台","url":"https://iptv-org.github.io/iptv/categories/sports.m3u"},{"name":"IPTV-org 国际新闻台","url":"https://iptv-org.github.io/iptv/categories/news.m3u"}]
+          DEFAULT_SUBSCRIPTIONS=[{"name":"光影每日自动巡检源","url":"https://cdn.jsdelivr.net/gh/bytesmiracle/LuminaTV@main/sources/lumina-sources.json","refreshDays":1}]
+          AUTH_MODE=settings
+          ENV_EOF
+
+      - name: Build LuminaTV-macOS-arm64.dmg
+        shell: bash
+        run: |
+          bash desktop/macos/build-dmg.sh "${{ runner.temp }}/lumina-mac-src" "${{ runner.temp }}/LuminaTV-macOS-arm64.dmg" "${{ steps.meta.outputs.version }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LuminaTV-macOS-arm64.dmg
+          path: ${{ runner.temp }}/LuminaTV-macOS-arm64.dmg
+          retention-days: 7
+
+      - name: Upload DMG to GitHub Release if present
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${{ steps.meta.outputs.tag }}" >/dev/null 2>&1; then
+            gh release upload "${{ steps.meta.outputs.tag }}" "${{ runner.temp }}/LuminaTV-macOS-arm64.dmg" --clobber
+          else
+            echo "Release ${{ steps.meta.outputs.tag }} not yet created; artifact saved for manual attachment."
+          fi

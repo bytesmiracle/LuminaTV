@@ -112,10 +112,10 @@ export function useLiveProbe() {
   }, []);
 
   const probe = useCallback(
-    async (targets: { url: string }[]) => {
+    async (targets: { url: string }[], opts?: { silent?: boolean }) => {
       const allUrls = [...new Set(targets.map((t) => t.url))];
       if (allUrls.length === 0) return;
-      if (allUrls.length > MAX_TARGETS) {
+      if (allUrls.length > MAX_TARGETS && !opts?.silent) {
         showHint(`频道数超过 ${MAX_TARGETS}，仅测前 ${MAX_TARGETS} 个，请精简订阅源`);
       }
       const urls = allUrls.slice(0, MAX_TARGETS);
@@ -128,9 +128,10 @@ export function useLiveProbe() {
         return !e || now - e.timestamp >= LIVE_PROBE_TTL_MS;
       });
       if (stale.length === 0) {
-        showHint('测活结果 6 小时内有效，无需重测');
+        if (!opts?.silent) showHint('测活结果 6 小时内有效，无需重测');
         return;
       }
+      if (opts?.silent && abortRef.current) return;
 
       const runId = ++runIdRef.current;
       // 作废上一轮的在途请求，避免切换筛选/重复点击后旧结果继续写回

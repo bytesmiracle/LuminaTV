@@ -1,13 +1,13 @@
 'use client';
 
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { SmartImage } from './smart-image';
 import { Dropdown } from './dropdown';
 import { Icon } from './icon';
 import { EmptyState } from './states';
-import { useAppStore } from '@/lib/store';
+import { LIVE_PROBE_TTL_MS, useAppStore } from '@/lib/store';
 import {
   isSlowSource,
   matchesAlive,
@@ -76,6 +76,7 @@ export function LivePortal({
   const customImageProxy = useAppStore((s) => s.customImageProxy);
 
   const { results: probeResults, progress, probe, cancel, clear, isProbing, hint } = useLiveProbe();
+  const autoCancelledRef = useRef(false);
 
   // 预分类全部频道（仅在 channels 变化时计算一次）
   const classified = useMemo<ClassifiedChannel[]>(
@@ -265,6 +266,25 @@ export function LivePortal({
     setVisibleCount(PAGE_SIZE);
   }, [subCategory, keyword, aliveFilter, sortMode]);
 
+  // 进入直播页或切换分类/大区时，后台自动静默完成绿点测活（跳过 6 小时内已有结果的频道）
+  useEffect(() => {
+    if (loading || autoCancelledRef.current || isProbing || filteredItems.length === 0) return;
+    const now = Date.now();
+    const cached = useAppStore.getState().liveProbeResults;
+    const targets = filteredItems
+      .slice(0, 240)
+      .map((m) => m.channel)
+      .filter((ch) => {
+        const prev = cached[ch.url];
+        return !prev || now - prev.timestamp >= LIVE_PROBE_TTL_MS;
+      });
+    if (targets.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void probe(targets, { silent: true });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [loading, isProbing, filteredItems, probe]);
+
   const favUrlSet = useMemo(() => new Set(favorites), [favorites]);
 
   const handleToggleFav = useCallback(
@@ -304,7 +324,7 @@ export function LivePortal({
                   type="button"
                   onClick={() => switchTab(t.id)}
                   className={cn(
-                    'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium transition-all',
+                    'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium transition-colors',
                     active
                       ? 'bg-accent text-on-accent shadow-sm'
                       : 'bg-chip/80 text-muted hover:text-content hover:bg-hover'
@@ -419,24 +439,28 @@ export function LivePortal({
             {isProbing ? (
               <button
                 type="button"
-                onClick={cancel}
+                onClick={() => {
+                  autoCancelledRef.current = true;
+                  cancel();
+                }}
                 className="btn-ghost btn-sm text-xs text-danger"
-                title="点击停止测活"
+                title="点击停止自动测活"
               >
                 停止测活 ({progress?.done ?? 0}/{progress?.total ?? 0})
               </button>
             ) : (
               <button
                 type="button"
-                onClick={() =>
-                  void probe(filteredItems.map((m) => m.channel))
-                }
+                onClick={() => {
+                  autoCancelledRef.current = false;
+                  void probe(filteredItems.map((m) => m.channel));
+                }}
                 disabled={filteredItems.length === 0}
                 className="btn-ghost btn-sm text-xs"
-                title="检测当前列表内频道的可达性与速度"
+                title="自动后台持续测活；点击可立即补测当前列表剩余频道"
               >
                 <Icon name="bolt" className="w-3.5 h-3.5 text-accent" />
-                测当前页速度 ({filteredItems.length})
+                补测全页 ({filteredItems.length})
               </button>
             )}
 
@@ -613,7 +637,7 @@ const LiveChannelCard = memo(function LiveChannelCard({
         }
       }}
       className={cn(
-        'group card relative p-3.5 cursor-pointer flex flex-col justify-between gap-2.5 text-left transition-all',
+        'group card cv-auto relative p-3.5 cursor-pointer flex flex-col justify-between gap-2.5 text-left transition-[border-color,box-shadow,background-color]',
         'hover:border-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
         active && 'border-2 border-accent ring-2 ring-accent/40 bg-accent/10 shadow-[0_0_24px_-4px_rgba(245,158,11,0.45)]'
       )}
@@ -671,10 +695,10 @@ const LiveChannelCard = memo(function LiveChannelCard({
           aria-label={isFav ? '取消收藏' : '收藏频道'}
           title={isFav ? '取消收藏' : '收藏频道'}
           className={cn(
-            'absolute top-2.5 right-2.5 p-1 rounded-lg transition-colors',
+            'absolute top-2.5 right-2.5 p-1.5 sm:p-1 rounded-lg transition-[opacity,color,background-color]',
             isFav
               ? 'text-amber-400 hover:bg-amber-400/15'
-              : 'text-faint/70 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:text-amber-400 hover:bg-hover'
+              : 'text-faint/80 touch-reveal hover:text-amber-400 hover:bg-hover'
           )}
         >
           <svg className="w-4 h-4" fill={isFav ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24">

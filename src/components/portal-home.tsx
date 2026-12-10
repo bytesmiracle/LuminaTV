@@ -403,7 +403,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                         e.stopPropagation();
                         void removeHistory(h.sourceKey, h.vodId);
                       }}
-                      className="absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded-full bg-black/65 hover:bg-danger text-white/90 hover:text-white flex items-center justify-center backdrop-blur-sm opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all shadow-sm"
+                      className="touch-reveal absolute top-1.5 right-1.5 z-10 w-7 h-7 sm:w-6 sm:h-6 rounded-full bg-black/65 hover:bg-danger text-white/90 hover:text-white flex items-center justify-center backdrop-blur-sm transition-[opacity,background-color,color] shadow-sm"
                     >
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M6 18L18 6M6 6l12 12" />

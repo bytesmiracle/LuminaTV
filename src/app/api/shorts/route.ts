@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
+import { guardRequest } from '@/lib/api-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { isAdultSourceConfig } from '@/lib/adult-filter';
-import { getCache, setCache } from '@/lib/fetch-utils';
+import { fetchWithSafeRedirects, getCache, setCache } from '@/lib/fetch-utils';
 import type { ShortFeedItem } from '@/lib/types';
 
 export type { ShortFeedItem };
@@ -58,7 +59,7 @@ async function fetchJsonSafe(url: string, timeoutMs = 6000): Promise<Record<stri
   try {
     const verdict = await checkUpstreamAllowed(url);
     if (!verdict.ok) return null;
-    const res = await fetch(url, {
+    const { res } = await fetchWithSafeRedirects(url, {
       headers: { 'User-Agent': UA, Accept: 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -88,6 +89,9 @@ async function getSourceClasses(srcUrl: string): Promise<Array<{ type_id: string
 }
 
 export async function POST(req: Request) {
+  const guarded = guardRequest(req);
+  if (guarded) return guarded;
+
   let body: {
     sources?: Array<{ key: string; name: string; url: string; isAdult?: boolean }>;
     category?: string;
@@ -106,6 +110,13 @@ export async function POST(req: Request) {
   const isAdultTab = (category === 'adult' || category === 'adult_ai') && Boolean(body.allowAdult);
   const page = Math.min(20, Math.max(1, Math.floor(Number(body.page) || 1)));
   const customFeedUrl = (body.customFeedUrl || '').trim();
+  const srcSig = (body.sources || []).slice(0, 18).map((s) => s?.key || '').join(',');
+  const feedCacheKey = `shorts-feed-v2:${category}:p${page}:${isAdultTab ? 1 : 0}:${srcSig}:${customFeedUrl}`;
+  const cachedFeed = getCache<{ list: ShortFeedItem[]; hasMore: boolean; page: number }>(feedCacheKey);
+  if (cachedFeed) {
+    return NextResponse.json(cachedFeed);
+  }
+
   const items: ShortFeedItem[] = [];
 
   // 1) 自定义短剧 JSON 源（仅第 1 页且非成人专区附加）
@@ -213,9 +224,14 @@ export async function POST(req: Request) {
     }
   }
 
-  return NextResponse.json({
+  const payload = {
     list: items.slice(0, 60),
     hasMore: items.length >= 12 && page < 20,
     page,
-  });
+  };
+  if (payload.list.length > 0) {
+    setCache(feedCacheKey, payload, 10 * 60 * 1000);
+  }
+
+  return NextResponse.json(payload);
 }

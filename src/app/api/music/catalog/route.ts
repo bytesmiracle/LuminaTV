@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { filterOutTrialTracks } from '@/lib/music-filter';
 import type { MusicTrack } from '@/lib/music-providers';
 import type { MusicAlbum } from '@/lib/types';
 
@@ -37,9 +38,9 @@ async function fetchArtistMetingTracks(artistName: string): Promise<MusicTrack[]
       lrc?: string;
     }>;
     if (!Array.isArray(data)) return [];
-    return data
+    const rowsList = data
       .filter((i) => i && (i.title || i.name) && i.url)
-      .slice(0, 20)
+      .slice(0, 40)
       .map((i, idx) => {
         const playUrl = String(i.url || '');
         let id = `artist_${idx}`;
@@ -51,12 +52,13 @@ async function fetchArtistMetingTracks(artistName: string): Promise<MusicTrack[]
           name: String(i.title || i.name || '').trim(),
           artist: String(i.author || i.artist || artistName).trim(),
           album: '',
-          source: 'netease',
+          source: 'netease' as const,
           coverUrl: typeof i.pic === 'string' ? i.pic : undefined,
           playUrl,
           lrcUrl: typeof i.lrc === 'string' ? i.lrc : undefined,
         };
       });
+    return (await filterOutTrialTracks(rowsList)).slice(0, 20);
   } catch {
     return [];
   }

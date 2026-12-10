@@ -17,7 +17,25 @@ import {
   useSourceTests,
   type TestState,
 } from './settings-shared';
-import { loadCacheSettings, saveCacheSettings, getCacheSummary, clearVideoCache, type CacheSummary } from '@/lib/video-cache';
+import {
+  clearVideoCache,
+  enforceQuota,
+  getCacheSummary,
+  loadCacheSettings,
+  saveCacheSettings,
+  type CacheEvictionPolicy,
+  type CacheSettings,
+  type CacheSummary,
+} from '@/lib/video-cache';
+import {
+  clearAllSmartCache,
+  clearExpiredAllCaches,
+  enforceSmartCacheQuota,
+  getSmartCacheSummary,
+  onSmartCacheChanged,
+  runFullSmartPrewarmPass,
+  type SmartCacheSummary,
+} from '@/lib/smart-cache';
 import { EmptyState, Spinner } from './states';
 import { useSourceProbe } from './use-source-probe';
 import { allLiveSources, isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, resolveSource, subKeyPrefix, useAppStore } from '@/lib/store';
@@ -26,6 +44,7 @@ import { useToast } from './toast';
 import { formatRelativeTime, hostnameOf, validateSourceUrl, cn } from '@/lib/utils';
 import { exportConfig, importConfig } from '@/lib/db';
 import { PERSIST_KEY } from '@/lib/persist-storage';
+import { getCurrentAppVersion } from '@/lib/app-version';
 import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from './auth';
 import { api } from '@/lib/client-api';
@@ -133,7 +152,12 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
               <Icon name="gear" className="w-4 h-4" />
             </span>
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-content leading-tight">设置中心</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-content leading-tight">设置中心</h2>
+                <span className="inline-flex items-center rounded-full border border-line bg-chip px-2 py-0.5 text-[11px] font-mono tabular-nums text-muted">
+                  v{getCurrentAppVersion()}
+                </span>
+              </div>
               <p className="text-xs text-muted truncate hidden sm:block">源订阅、播放缓冲、界面显示与安全密码一站管理</p>
             </div>
           </div>
@@ -152,7 +176,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
           {/* 左侧导航栏（桌面纵排 / 移动端顶部横滑） */}
           <nav
             aria-label="设置导航"
-            className="md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-line bg-surface/35 p-2.5 md:p-3 overflow-x-auto md:overflow-y-auto"
+            className="md:w-56 shrink-0 border-b md:border-b-0 md:border-r border-line bg-surface/35 p-2.5 md:p-3 overflow-x-auto md:overflow-y-auto overscroll-contain"
           >
             <div className="flex md:flex-col gap-1 md:gap-4 min-w-max md:min-w-0">
               {SETTINGS_NAV.map((group) => (
@@ -186,7 +210,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
           </nav>
 
           {/* 右侧内容区 */}
-          <div ref={contentRef} className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6">
+          <div ref={contentRef} className="flex-1 min-w-0 overflow-y-auto overscroll-contain p-4 sm:p-6">
             <div className="mb-5 pb-3.5 border-b border-line/70">
               <h3 className="text-base font-semibold text-content">{currentMeta.label}</h3>
               <p className="text-xs text-muted mt-1 leading-relaxed">{currentMeta.desc}</p>
@@ -772,54 +796,237 @@ function PlaybackPanel() {
   );
 }
 
-/** 片段缓存：开启/关闭 + 用量展示 + 清理（数据在浏览器本地，独立于配置导出） */
+/** 智能本地缓存与设备闲置预缓存管控（数据在浏览器本地 IndexedDB / CacheStorage，独立于配置导出） */
 function VideoCachePanel() {
-  const [enabled, setEnabled] = useState(() => loadCacheSettings().enabled);
+  const { toast } = useToast();
+  const [settings, setSettings] = useState<CacheSettings>(() => loadCacheSettings());
   const [summary, setSummary] = useState<CacheSummary>({ segments: 0, bytes: 0, episodes: 0 });
+  const [smartSummary, setSmartSummary] = useState<SmartCacheSummary>({
+    entries: 0,
+    bytes: 0,
+    expiredEntries: 0,
+    shortsFeeds: 0,
+    vodDetails: 0,
+  });
   const [clearing, setClearing] = useState(false);
+  const [prewarming, setPrewarming] = useState(false);
 
   const refresh = useCallback(() => {
     void getCacheSummary().then(setSummary);
+    void getSmartCacheSummary().then(setSmartSummary);
   }, []);
 
   useEffect(() => {
     refresh();
+    return onSmartCacheChanged(refresh);
   }, [refresh]);
 
+  const updateCacheSetting = (patch: Partial<CacheSettings>) => {
+    const next = saveCacheSettings(patch);
+    setSettings(next);
+    void enforceQuota(next).then(() => enforceSmartCacheQuota(next)).then(refresh);
+  };
+
   const formatBytes = (bytes: number): string => {
-    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
-    return `${(bytes / 1024).toFixed(0)} KB`;
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${bytes} B`;
+  };
+
+  const videoPct = settings.maxTotalBytes > 0 ? Math.min(100, Math.round((summary.bytes / settings.maxTotalBytes) * 100)) : 0;
+  const metaPct = settings.metadataMaxBytes > 0 ? Math.min(100, Math.round((smartSummary.bytes / settings.metadataMaxBytes) * 100)) : 0;
+
+  const evictionHints: Record<CacheEvictionPolicy, string> = {
+    'pin-recent': '默认推荐：优先保护「在追历史 / 收藏」的剧集与片单，空间满时先清理久未观看的普通缓存',
+    lru: '按最近一次读取时间排序，优先清理最久未访问的内容',
+    lfu: '优先保留反复点看的热门片单与片段，清理打开次数最少的内容',
+    fifo: '严格按写入时间先后滚动覆盖，新缓存直接顶替最早缓存',
   };
 
   return (
-    <div className="space-y-3 pt-3 mt-3 border-t border-line">
-      <ToggleRow
-        label="片段本地缓存"
-        description="暂停或观看时把后续分片缓存到浏览器本地，二次播放与断网卡顿时直接命中（存储于本机，不计入配置导出）"
-        checked={enabled}
-        onChange={(v) => {
-          const next = saveCacheSettings({ enabled: v });
-          setEnabled(next.enabled);
-        }}
+    <div className="space-y-4 pt-4 mt-4 border-t border-line">
+      <SectionTitle
+        title="智能缓存与闲置预热"
+        hint="默认视频分片上限 2 GB（保留 7 天）、短剧与在追目录上限 64 MB（保留 6 小时），仅在本机生效"
       />
-      <div className="flex items-center justify-between text-xs text-faint">
-        <span>
-          已缓存 {summary.segments} 个分片 · {formatBytes(summary.bytes)} · {summary.episodes} 集
-        </span>
-        <button
-          type="button"
-          className="px-2 py-1 rounded bg-chip text-content hover:bg-hover transition-colors disabled:opacity-50"
-          disabled={clearing || summary.segments === 0}
-          onClick={async () => {
-            setClearing(true);
-            await clearVideoCache();
-            refresh();
-            setClearing(false);
-          }}
-        >
-          清理缓存
-        </button>
+
+      <div className="space-y-2.5">
+        <ToggleRow
+          label="片段本地缓存"
+          description="暂停或观看时把后续分片缓存到浏览器本地，二次播放与断网卡顿时直接命中"
+          checked={settings.enabled}
+          onChange={(v) => updateCacheSetting({ enabled: v })}
+        />
+        <ToggleRow
+          label="设备闲置智能预缓存"
+          description="页面空闲 3.5 秒后，后台提前缓存「在追剧集」下一集及「短剧大厅」各分类前排片单，实现点击秒开"
+          checked={settings.idlePreCacheEnabled}
+          onChange={(v) => updateCacheSetting({ idlePreCacheEnabled: v })}
+        />
+        <ToggleRow
+          label="允许移动网络下闲置预缓存"
+          description="默认关闭（仅 Wi-Fi / 有线宽带且未开启省流模式时执行后台预热，避免消耗手机流量）"
+          checked={settings.idlePreCacheOnCellular}
+          onChange={(v) => updateCacheSetting({ idlePreCacheOnCellular: v })}
+        />
+      </div>
+
+      <div className="space-y-2 pt-2 border-t border-line/60">
+        <SelectRow
+          label="视频分片缓存上限"
+          value={String(settings.maxTotalBytes)}
+          description="默认 2 GB；达到上限后按下方淘汰策略自动释放最早/冷门片段"
+          onChange={(v) => updateCacheSetting({ maxTotalBytes: Number(v) })}
+          options={[
+            { value: String(512 * 1024 * 1024), label: '512 MB', hint: '轻量手机推荐' },
+            { value: String(1024 ** 3), label: '1 GB', hint: '均衡空间' },
+            { value: String(2 * 1024 ** 3), label: '2 GB（默认）', hint: '推荐值' },
+            { value: String(4 * 1024 ** 3), label: '4 GB', hint: '桌面 / 平板追剧' },
+            { value: String(8 * 1024 ** 3), label: '8 GB', hint: '超大离线缓冲' },
+          ]}
+        />
+        <SelectRow
+          label="短剧与片单预缓存上限"
+          value={String(settings.metadataMaxBytes)}
+          description="存放短剧分类列表与在追剧详情（默认 64 MB，已足够保存数万条索引秒开）"
+          onChange={(v) => updateCacheSetting({ metadataMaxBytes: Number(v) })}
+          options={[
+            { value: String(16 * 1024 * 1024), label: '16 MB' },
+            { value: String(32 * 1024 * 1024), label: '32 MB' },
+            { value: String(64 * 1024 * 1024), label: '64 MB（默认）' },
+            { value: String(128 * 1024 * 1024), label: '128 MB' },
+          ]}
+        />
+        <SelectRow
+          label="每类短剧提前预热视频数"
+          value={String(settings.shortsPreloadCount)}
+          description="闲置时提前拉取每个短剧分类前 N 部首集片头，点击即刻播放"
+          onChange={(v) => updateCacheSetting({ shortsPreloadCount: Number(v) })}
+          options={[
+            { value: '0', label: '仅缓存列表（不预热视频）' },
+            { value: '3', label: '每分类前 3 部' },
+            { value: '6', label: '每分类前 6 部（默认）' },
+            { value: '10', label: '每分类前 10 部' },
+          ]}
+        />
+        <SelectRow
+          label="失效时间：片单与短剧缓存"
+          value={String(settings.metadataTtlMs)}
+          description="到期后仍先秒开旧缓存，并在后台静默拉取最新片源替换"
+          onChange={(v) => updateCacheSetting({ metadataTtlMs: Number(v) })}
+          options={[
+            { value: String(60 * 60 * 1000), label: '1 小时（高频追新）' },
+            { value: String(6 * 60 * 60 * 1000), label: '6 小时（默认）' },
+            { value: String(12 * 60 * 60 * 1000), label: '12 小时' },
+            { value: String(24 * 60 * 60 * 1000), label: '24 小时' },
+          ]}
+        />
+        <SelectRow
+          label="失效时间：视频分片保留期"
+          value={String(settings.videoTtlDays)}
+          description="超过保留期未使用的本地分片将在闲置时自动失效淘汰"
+          onChange={(v) => updateCacheSetting({ videoTtlDays: Number(v) })}
+          options={[
+            { value: '3', label: '3 天' },
+            { value: '7', label: '7 天（默认）' },
+            { value: '14', label: '14 天' },
+            { value: '30', label: '30 天' },
+            { value: '0', label: '不限期（仅按上限淘汰）' },
+          ]}
+        />
+        <SelectRow
+          label="缓存空间淘汰策略"
+          value={settings.evictionPolicy}
+          description={evictionHints[settings.evictionPolicy]}
+          onChange={(v) => updateCacheSetting({ evictionPolicy: v as CacheEvictionPolicy })}
+          options={[
+            { value: 'pin-recent', label: '智能追剧优先（PIN + LRU，默认）' },
+            { value: 'lru', label: '最近最少使用（LRU）' },
+            { value: 'lfu', label: '最不常用淘汰（LFU）' },
+            { value: 'fifo', label: '先进先出（FIFO）' },
+          ]}
+        />
+      </div>
+
+      {/* 实时占用进度条与管控按钮 */}
+      <div className="rounded-xl border border-line bg-surface/50 p-3 space-y-2.5 text-xs">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-muted">
+            <span>视频分片缓存：{summary.segments} 片 · {summary.episodes} 集</span>
+            <span className="tabular-nums font-medium text-content">
+              {formatBytes(summary.bytes)} / {formatBytes(settings.maxTotalBytes)} ({videoPct}%)
+            </span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-chip overflow-hidden">
+            <div className="h-full bg-accent transition-[width] duration-300" style={{ width: `${videoPct}%` }} />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-muted">
+            <span>
+              短剧与在追预缓存：{smartSummary.entries} 项
+              {smartSummary.expiredEntries > 0 ? `（含 ${smartSummary.expiredEntries} 项待淘汰）` : ''}
+            </span>
+            <span className="tabular-nums font-medium text-content">
+              {formatBytes(smartSummary.bytes)} / {formatBytes(settings.metadataMaxBytes)} ({metaPct}%)
+            </span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-chip overflow-hidden">
+            <div className="h-full bg-emerald-500 transition-[width] duration-300" style={{ width: `${metaPct}%` }} />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            disabled={prewarming || !settings.enabled}
+            onClick={async () => {
+              setPrewarming(true);
+              try {
+                const res = await runFullSmartPrewarmPass();
+                refresh();
+                toast(`预热完成：在追剧 ${res.watching} 部 · 短剧片单 ${res.shorts} 条`, 'success');
+              } catch {
+                toast('部分预热失败，请检查网络连接', 'warning');
+              } finally {
+                setPrewarming(false);
+              }
+            }}
+            className="btn-ghost btn-sm text-xs border border-accent/40 text-accent hover:bg-accent/15 disabled:opacity-50"
+          >
+            {prewarming ? '正在预热…' : '⚡ 立即预热短剧/在追'}
+          </button>
+          <button
+            type="button"
+            disabled={clearing || (summary.segments === 0 && smartSummary.entries === 0)}
+            onClick={async () => {
+              setClearing(true);
+              const r = await clearExpiredAllCaches();
+              refresh();
+              setClearing(false);
+              toast(`已淘汰过期项：索引 ${r.smartRemoved} 条 · 视频分片 ${r.segmentRemoved} 片`, 'success');
+            }}
+            className="btn-ghost btn-sm text-xs disabled:opacity-50"
+          >
+            清理过期
+          </button>
+          <button
+            type="button"
+            disabled={clearing || (summary.segments === 0 && smartSummary.entries === 0)}
+            onClick={async () => {
+              setClearing(true);
+              await Promise.all([clearVideoCache(), clearAllSmartCache()]);
+              refresh();
+              setClearing(false);
+              toast('已清空全部本地视频与预缓存', 'success');
+            }}
+            className="px-2.5 py-1 rounded-md bg-chip text-danger hover:bg-danger/15 transition-colors disabled:opacity-50"
+          >
+            清空全部
+          </button>
+        </div>
       </div>
     </div>
   );

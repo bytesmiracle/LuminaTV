@@ -19,7 +19,9 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 光影 LuminaTV 安卓端内置轻量本地 HTTP 网关：
@@ -35,7 +37,10 @@ public final class LuminaLocalServer {
     private final Context appContext;
     private final AssetManager assets;
     private final SourceCrypto.ParsedSubscription bundledSources;
-    private final ExecutorService requestPool = Executors.newCachedThreadPool();
+    private final ExecutorService requestPool = new ThreadPoolExecutor(
+            4, 48, 30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(256),
+            new ThreadPoolExecutor.CallerRunsPolicy());
 
     private volatile boolean running = false;
     private ServerSocket serverSocket;
@@ -176,7 +181,7 @@ public final class LuminaLocalServer {
                 st.put("settingsOnlyAuth", true);
                 st.put("proxyActive", true);
                 st.put("standaloneAndroid", true);
-                st.put("version", "1.2.0");
+                st.put("version", "1.2.1");
                 st.put("defaultSources", bundledSources.sources);
                 st.put("defaultLiveSources", bundledSources.liveSources);
                 JSONArray subs = new JSONArray();
@@ -403,6 +408,10 @@ public final class LuminaLocalServer {
                 MusicApiHandler.handleMv(method, query, headers.get("range"), out);
                 return;
             }
+            if ("/api/music/lx-proxy".equals(path)) {
+                MusicApiHandler.handleLxProxy(method, query, bodyBytes, out);
+                return;
+            }
 
             writeJson(out, 404, "{\"error\":\"独立模式未找到该接口\"}");
         } catch (IllegalArgumentException bad) {
@@ -490,7 +499,12 @@ public final class LuminaLocalServer {
         int b;
         while ((b = in.read()) != -1) {
             if (b == '\n') break;
-            if (b != '\r') buf.write(b);
+            if (b != '\r') {
+                if (buf.size() >= 16 * 1024) {
+                    throw new IOException("请求头行过长");
+                }
+                buf.write(b);
+            }
         }
         if (b == -1 && buf.size() == 0) return null;
         return new String(buf.toByteArray(), StandardCharsets.UTF_8);

@@ -127,7 +127,10 @@ export function createProbeQueue(deps: ProbeQueueDeps): ProbeQueue {
             await Promise.race([
               runPromise,
               new Promise<never>((_, reject) => {
-                watchdog = setTimeout(() => reject(new Error('探测超时')), timeoutMs);
+                watchdog = setTimeout(() => {
+                  controller.abort();
+                  reject(new Error('探测超时'));
+                }, timeoutMs);
               }),
             ]);
           } finally {

@@ -20,6 +20,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,6 +32,8 @@ import java.util.regex.Pattern;
 public final class CmsApiHandler {
 
     private static final ExecutorService POOL = Executors.newFixedThreadPool(16);
+    /** 独立分页池，避免 search 主池 >=16 源同时抓分页时发生线程池饥饿死锁 */
+    private static final ExecutorService PAGE_POOL = Executors.newFixedThreadPool(16);
 
     private static final HttpClientHelper.TtlCache<JSONObject> SEARCH_CACHE = new HttpClientHelper.TtlCache<>(64);
     private static final HttpClientHelper.TtlCache<JSONObject> DETAIL_CACHE = new HttpClientHelper.TtlCache<>(128);
@@ -221,7 +224,7 @@ public final class CmsApiHandler {
                             List<Future<List<JSONObject>>> extra = new ArrayList<>();
                             for (int p = 2; p <= pageCount; p++) {
                                 final int pageNum = p;
-                                extra.add(POOL.submit(new Callable<List<JSONObject>>() {
+                                extra.add(PAGE_POOL.submit(new Callable<List<JSONObject>>() {
                                     @Override
                                     public List<JSONObject> call() {
                                         try {
@@ -238,8 +241,10 @@ public final class CmsApiHandler {
                             }
                             for (Future<List<JSONObject>> f : extra) {
                                 try {
-                                    items.addAll(f.get());
-                                } catch (Exception ignored) {}
+                                    items.addAll(f.get(8500, TimeUnit.MILLISECONDS));
+                                } catch (Exception ignored) {
+                                    f.cancel(true);
+                                }
                             }
                         }
                         List<JSONObject> filtered = applyAdultFilter(items, filterAdult);
@@ -271,7 +276,7 @@ public final class CmsApiHandler {
 
         for (Future<JSONObject> f : futures) {
             try {
-                JSONObject o = f.get();
+                JSONObject o = f.get(16_000, TimeUnit.MILLISECONDS);
                 if (o.optBoolean("ok", false)) {
                     JSONArray arr = o.optJSONArray("list");
                     if (arr != null) {
@@ -557,7 +562,7 @@ public final class CmsApiHandler {
         Map<String, JSONObject> byTitle = new LinkedHashMap<>();
         for (Future<List<JSONObject>> f : futures) {
             try {
-                for (JSONObject item : applyAdultFilter(f.get(), filterAdult)) {
+                for (JSONObject item : applyAdultFilter(f.get(10_000, TimeUnit.MILLISECONDS), filterAdult)) {
                     String title = item.optString("name");
                     String norm = normalizeTitle(title);
                     if (norm.isEmpty()) norm = title;

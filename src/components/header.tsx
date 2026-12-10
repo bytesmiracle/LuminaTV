@@ -12,6 +12,7 @@ import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { HeaderUpdatePill } from './update-banner';
 import { BrandLogo } from './brand';
+import { getCurrentAppVersion } from '@/lib/app-version';
 import { BRAND } from '@/lib/brand';
 import { useWatchlistStore } from '@/lib/watchlist';
 import { useAuth } from './auth';
@@ -96,9 +97,18 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
     <>
       <header className="sticky top-0 z-40 bg-surface/85 backdrop-blur-md border-b border-line/80">
         <div className="w-full px-4 sm:px-6 lg:px-8 h-14 flex items-center gap-3 sm:gap-5">
-          <Link href="/" aria-label={`${BRAND.fullTitle} 首页`} className="flex items-center shrink-0">
-            <BrandLogo />
-          </Link>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link href="/" aria-label={`${BRAND.fullTitle} 首页`} className="flex items-center shrink-0">
+              <BrandLogo />
+            </Link>
+            <Link
+              href="/about"
+              title={`光影 LuminaTV v${getCurrentAppVersion()}`}
+              className="hidden md:inline-flex items-center rounded-full border border-line/80 bg-chip/70 px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-faint hover:text-accent hover:border-accent/40 transition-colors"
+            >
+              v{getCurrentAppVersion()}
+            </Link>
+          </div>
 
           {showSearch && (
             <form
@@ -281,7 +291,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
               </MenuAction>
             </div>
             <div className="mt-1.5 flex items-center justify-between rounded-lg bg-chip px-3 py-2">
-              <span className="text-xs text-muted">外观主题</span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted">外观主题</span>
+                <span className="text-[10px] font-mono text-faint tabular-nums">v{getCurrentAppVersion()}</span>
+              </div>
               <ThemeToggle />
             </div>
           </nav>

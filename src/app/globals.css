@@ -83,7 +83,11 @@ body {
 
 @layer components {
   .card {
-    @apply bg-card border border-line rounded-lg overflow-hidden transition-all duration-200;
+    @apply bg-card border border-line rounded-lg overflow-hidden transition-[transform,border-color,box-shadow,background-color] duration-200;
+  }
+  .cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 260px;
   }
   .btn {
     @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors disabled:opacity-40 disabled:cursor-not-allowed;
@@ -178,10 +182,25 @@ body {
  */
 @media (pointer: coarse) {
   .btn-sm {
-    @apply min-h-[36px] px-3;
+    @apply min-h-[40px] px-3;
   }
   .chip {
-    @apply min-h-[28px] px-2.5;
+    @apply min-h-[34px] px-2.5;
+  }
+}
+
+/* 卡片悬浮操作按钮：触屏默认低对比可见，仅桌面鼠标悬停隐藏 */
+.touch-reveal {
+  opacity: 0.78;
+}
+@media (hover: hover) and (pointer: fine) {
+  .touch-reveal {
+    opacity: 0;
+  }
+  .group:hover .touch-reveal,
+  .group:focus-within .touch-reveal,
+  .touch-reveal:focus-visible {
+    opacity: 1;
   }
 }
 

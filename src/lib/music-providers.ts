@@ -1,4 +1,4 @@
-export type MusicPlatform = 'netease' | 'tencent' | 'kuwo' | 'kugou' | 'radio';
+export type MusicPlatform = 'netease' | 'tencent' | 'kuwo' | 'kugou' | 'bilibili' | 'audius' | 'radio';
 
 export interface MusicTrack {
   id: string;
@@ -16,6 +16,21 @@ export interface MusicTrack {
   /** 广播电台或直链音频 */
   directUrl?: string;
   isRadio?: boolean;
+  /** 网易云/QQ 等标为 VIP 试听，在开启洛雪脚本时保留以供解析 */
+  isVip?: boolean;
+}
+
+export interface LxSourceScript {
+  id: string;
+  name: string;
+  version?: string;
+  author?: string;
+  description?: string;
+  homepage?: string;
+  sourceUrl?: string;
+  code: string;
+  supportedSources?: string[];
+  updatedAt: number;
 }
 
 export interface LrcLine {
@@ -28,7 +43,17 @@ export const MUSIC_PLATFORM_LABELS: Record<MusicPlatform, string> = {
   tencent: 'QQ音乐',
   kuwo: '酷我',
   kugou: '酷狗',
+  bilibili: 'B站音乐',
+  audius: 'Audius',
   radio: '电台',
+};
+
+export const LX_SOURCE_LABELS: Record<string, string> = {
+  wy: '网易云',
+  tx: 'QQ音乐',
+  kg: '酷狗',
+  kw: '酷我',
+  mg: '咪咕',
 };
 
 export const DEFAULT_MUSIC_API = 'https://music-api.gdstudio.xyz/api.php';
@@ -108,4 +133,61 @@ export function parseLrc(raw: string): LrcLine[] {
 
 export function sanitizeMusicFilename(name: string): string {
   return name.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 100) || 'music';
+}
+
+/** 网易云 30s VIP 试听目录、QQ 音乐 RS02 试听片段与 Apple 30s 试听域名 */
+export function isKnownTrialAudioUrl(url: string | undefined | null): boolean {
+  if (!url) return false;
+  return /\/jd-musicrep-ts\/|\/RS02[0-9A-Za-z]+\.|itunes\.apple\.com|mzstatic\.com/i.test(url);
+}
+
+/** 清理 B 站搜索标题里的 <em class="keyword"> 高亮标签与常见 HTML 实体 */
+export function cleanBilibiliTitle(raw: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 解析洛雪自定义音源脚本注释头 (@name / @version / @author / @description / @homepage) */
+export function parseLxScriptMeta(code: string): {
+  name: string;
+  version?: string;
+  author?: string;
+  description?: string;
+  homepage?: string;
+} {
+  const head = (code || '').slice(0, 4096);
+  const pick = (tag: string): string | undefined => {
+    const m = head.match(new RegExp(`^\\s*(?:\\/\\/|\\*)?\\s*@${tag}\\s+(.+)$`, 'im'));
+    return m?.[1]?.trim() || undefined;
+  };
+  return {
+    name: pick('name') || '未命名洛雪音源',
+    version: pick('version'),
+    author: pick('author'),
+    description: pick('description'),
+    homepage: pick('homepage'),
+  };
+}
+
+export function mapPlatformToLxSource(platform: MusicPlatform): string | null {
+  switch (platform) {
+    case 'netease':
+      return 'wy';
+    case 'tencent':
+      return 'tx';
+    case 'kugou':
+      return 'kg';
+    case 'kuwo':
+      return 'kw';
+    default:
+      return null;
+  }
 }

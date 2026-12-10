@@ -53,23 +53,23 @@ function parseBiliXml(xml: string): DanmakuComment[] {
 }
 
 async function resolveBiliCid(title: string, ep: number): Promise<{ cid: number; label: string } | null> {
-  // 1) 优先搜索番剧与影视 PGC 库（命中动漫/影视/纪录片官方分集）
-  for (const searchType of ['media_bangumi', 'media_ft'] as const) {
-    try {
+  // 1) 并行检索番剧与影视 PGC 库（命中动漫/影视/纪录片官方分集，比串行省 5s+ 等待）
+  const pgcResults = await Promise.allSettled(
+    (['media_bangumi', 'media_ft'] as const).map(async (searchType) => {
       const res = await fetch(
         `https://api.bilibili.com/x/web-interface/search/type?search_type=${searchType}&keyword=${encodeURIComponent(title)}`,
         { headers: BILI_HEADERS, signal: AbortSignal.timeout(5500) }
       );
-      if (!res.ok) continue;
+      if (!res.ok) return null;
       const json = (await res.json()) as { data?: { result?: Array<{ season_id?: number; title?: string }> } };
       const sid = json?.data?.result?.[0]?.season_id;
-      if (!sid) continue;
+      if (!sid) return null;
 
       const sRes = await fetch(`https://api.bilibili.com/pgc/view/web/season?season_id=${sid}`, {
         headers: BILI_HEADERS,
         signal: AbortSignal.timeout(5500),
       });
-      if (!sRes.ok) continue;
+      if (!sRes.ok) return null;
       const sJson = (await sRes.json()) as {
         result?: {
           title?: string;
@@ -77,15 +77,17 @@ async function resolveBiliCid(title: string, ep: number): Promise<{ cid: number;
         };
       };
       const eps = sJson?.result?.episodes ?? [];
-      if (eps.length === 0) continue;
+      if (eps.length === 0) return null;
       const picked = eps[Math.max(0, Math.min(ep - 1, eps.length - 1))] ?? eps[0];
-      if (picked?.cid) {
-        return {
-          cid: picked.cid,
-          label: `${(sJson?.result?.title || title).replace(/<[^>]+>/g, '')}${eps.length > 1 ? ` · 第${Math.min(ep, eps.length)}集` : ''}`,
-        };
-      }
-    } catch { /* 继续下一库 */ }
+      if (!picked?.cid) return null;
+      return {
+        cid: picked.cid,
+        label: `${(sJson?.result?.title || title).replace(/<[^>]+>/g, '')}${eps.length > 1 ? ` · 第${Math.min(ep, eps.length)}集` : ''}`,
+      };
+    })
+  );
+  for (const r of pgcResults) {
+    if (r.status === 'fulfilled' && r.value) return r.value;
   }
 
   // 2) 回退普通视频检索（热门电影解说 / 剧集 / 综艺片段弹幕）

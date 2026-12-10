@@ -51,6 +51,31 @@ export interface SegmentMetaEntry {
   /** 预取时记录的真实耗时（毫秒），loader 命中缓存时合成进 hls.js stats 防 ABR 误判 */
   costMs: number;
   lastAccess: number;
+  /** 首次写入时间（FIFO 与过期淘汰依据；旧版缺失时回退 lastAccess） */
+  createdAt?: number;
+  /** 命中次数（LFU 淘汰依据；旧版缺失时按 1 计） */
+  hitCount?: number;
+  /** 预缓存优先级：10 = 在追/收藏钉选；5 = 短剧前排预热；0 = 普通播看 */
+  priority?: number;
+}
+
+export interface MediaCacheEntry {
+  /** 缓存键，例如 shorts:feed:all:p1:... 或 vod:detail:sourceKey_vodId */
+  key: string;
+  /** 缓存类型 */
+  kind: 'shorts-feed' | 'vod-detail' | 'search-top';
+  /** 所属分类/分组标识 */
+  category: string;
+  /** 优先级：10 = 在追/收藏钉选；6 = 短剧前排；2 = 普通 */
+  priority: number;
+  /** JSON 序列化后的业务载荷 */
+  payload: string;
+  /** 占用字节估算 */
+  bytes: number;
+  createdAt: number;
+  lastAccess: number;
+  hitCount: number;
+  expiresAt: number;
 }
 
 export type DownloadStatus = 'waiting' | 'downloading' | 'paused' | 'completed' | 'error';
@@ -82,6 +107,7 @@ export const db = new Dexie('libretv') as Dexie & {
   searchHistory: EntityTable<SearchHistoryEntry, 'text'>;
   liveProbe: EntityTable<LiveProbeEntry & { url: string }, 'url'>;
   segmentMeta: EntityTable<SegmentMetaEntry, 'key'>;
+  mediaCache: EntityTable<MediaCacheEntry, 'key'>;
   downloads: EntityTable<DownloadTaskEntry, 'id'>;
 };
 
@@ -100,6 +126,11 @@ db.version(2).stores({
 db.version(3).stores({
   segmentMeta: 'key, episodeKey, lastAccess',
   downloads: 'id, createdAt',
+});
+
+// v4：智能片单/短剧/详情预缓存表（支持 TTL 失效与多策略淘汰）
+db.version(4).stores({
+  mediaCache: 'key, kind, category, expiresAt, lastAccess, createdAt, priority',
 });
 
 export const MAX_HISTORY = 100;

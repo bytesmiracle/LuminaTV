@@ -471,7 +471,7 @@ function HomeContent() {
                   searchHistory.visible
                     ? // 展开时：外框（含上圆角）沿用输入框的聚焦样式不变，只把底边改为内部分隔线，
                       // 使输入区在展开状态下仍是边界清晰的独立输入框，而非与列表糊成一片
-                      'rounded-t-xl rounded-b-none border-accent border-b-line bg-surface-raised'
+                      'rounded-t-xl rounded-b-none border-accent border-b-line bg-surface-raised focus-within:ring-1 focus-within:ring-accent/40'
                     : 'rounded-xl border-line bg-chip focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/40'
                 )}
               >

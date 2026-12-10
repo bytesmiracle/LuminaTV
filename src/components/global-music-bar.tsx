@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { resolveTrackWithLxScript } from '@/lib/lx-runner';
 import { useMusicStore } from '@/lib/music-store';
-import { MUSIC_PLATFORM_LABELS } from '@/lib/music-providers';
+import { isKnownTrialAudioUrl, MUSIC_PLATFORM_LABELS } from '@/lib/music-providers';
 import { useToast } from './toast';
 import { Icon } from './icon';
 import { cn, formatTime } from '@/lib/utils';
@@ -29,6 +30,9 @@ export function GlobalMusicBar() {
   const quality = useMusicStore((s) => s.quality);
   const playMode = useMusicStore((s) => s.playMode);
   const customMusicApi = useMusicStore((s) => s.customMusicApi);
+  const lxScripts = useMusicStore((s) => s.lxScripts);
+  const activeLxScriptId = useMusicStore((s) => s.activeLxScriptId);
+  const lxPriority = useMusicStore((s) => s.lxPriority);
   const lyricsOpen = useMusicStore((s) => s.lyricsOpen);
 
   const setPlaying = useMusicStore((s) => s.setPlaying);
@@ -56,6 +60,7 @@ export function GlobalMusicBar() {
     maxHeight: 288,
   });
   const [seekingTime, setSeekingTime] = useState<number | null>(null);
+  const [audioBuffering, setAudioBuffering] = useState(false);
 
   const updateLyricsPlacement = useCallback(() => {
     const rect = boxRef.current?.getBoundingClientRect();
@@ -109,16 +114,19 @@ export function GlobalMusicBar() {
         return nx === prev.x && ny === prev.y ? prev : { x: nx, y: ny };
       });
     };
+    let resizeTimer: number | null = null;
     const onResize = () => {
       syncDefaultDock();
       clampCustomPos();
       updateLyricsPlacement();
-      window.setTimeout(clampCustomPos, 140);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(clampCustomPos, 140);
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
     return () => {
       window.clearTimeout(t);
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
     };
@@ -171,64 +179,145 @@ export function GlobalMusicBar() {
 
   // 解析当前曲目音频链接 + 封面 + LRC 歌词
   useEffect(() => {
-    if (!currentTrack) return;
+    if (!currentTrack) {
+      setAudioBuffering(false);
+      return;
+    }
     if (currentTrack.directUrl) {
       const proxied = `/api/music/url?stream=1&playUrl=${encodeURIComponent(currentTrack.directUrl)}`;
+      setAudioBuffering(true);
       setResolved({ url: proxied, cover: currentTrack.coverUrl, br: 'LIVE', lyrics: [] });
+      return;
+    }
+    // Audius 开放曲库直接组装流代理 URL，省去冗余 HEAD 预检与歌词查询，缩短冷启动耗时
+    if (currentTrack.source === 'audius') {
+      const streamUrl = `/api/music/url?id=${encodeURIComponent(currentTrack.id)}&source=audius&stream=1`;
+      setAudioBuffering(true);
+      autoSkipCountRef.current = 0;
+      setResolved({ url: streamUrl, cover: currentTrack.coverUrl, br: 'Audius MP3', lyrics: [] });
       return;
     }
 
     const controller = new AbortController();
     setLoading(true);
-    const sp = new URLSearchParams({
-      id: currentTrack.id,
-      source: currentTrack.source,
-      br: quality,
-      title: currentTrack.name,
-      artist: currentTrack.artist,
-    });
-    if (currentTrack.playUrl) sp.set('playUrl', currentTrack.playUrl);
-    if (currentTrack.lrcUrl) sp.set('lrcUrl', currentTrack.lrcUrl);
-    if (currentTrack.picId) sp.set('picId', currentTrack.picId);
-    if (currentTrack.lyricId) sp.set('lyricId', currentTrack.lyricId);
-    if (customMusicApi) sp.set('api', customMusicApi);
 
-    fetch(`/api/music/url?${sp.toString()}`, { signal: controller.signal })
-      .then(async (res) => {
-        const data = (await res.json()) as {
-          url?: string;
-          br?: string;
-          coverUrl?: string;
-          lyrics?: Array<{ time: number; text: string }>;
-          error?: string;
-        };
-        if (!res.ok || !data.url) {
-          throw new Error(data.error || '无法解析音频链接');
+    const requestResolved = async (lxUrl?: string) => {
+      const sp = new URLSearchParams({
+        id: currentTrack.id,
+        source: currentTrack.source,
+        br: quality,
+        title: currentTrack.name,
+        artist: currentTrack.artist,
+      });
+      if (lxUrl) {
+        sp.set('playUrl', lxUrl);
+        sp.set('lxResolved', '1');
+      } else if (currentTrack.playUrl) {
+        sp.set('playUrl', currentTrack.playUrl);
+      }
+      if (currentTrack.lrcUrl) sp.set('lrcUrl', currentTrack.lrcUrl);
+      if (currentTrack.picId) sp.set('picId', currentTrack.picId);
+      if (currentTrack.lyricId) sp.set('lyricId', currentTrack.lyricId);
+      if (customMusicApi) sp.set('api', customMusicApi);
+
+      const res = await fetch(`/api/music/url?${sp.toString()}`, { signal: controller.signal });
+      const data = (await res.json()) as {
+        url?: string;
+        br?: string;
+        coverUrl?: string;
+        lyrics?: Array<{ time: number; text: string }>;
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || '无法解析音频链接');
+      }
+      return data;
+    };
+
+    const runResolve = async () => {
+      const activeScript = lxScripts.find((s) => s.id === activeLxScriptId);
+      const canTryLx = Boolean(activeScript);
+      const tryLxFirst = canTryLx && (lxPriority || currentTrack.isVip || currentTrack.source === 'kuwo');
+
+      if (tryLxFirst && activeScript) {
+        const lxUrl = await resolveTrackWithLxScript(activeScript, currentTrack, quality);
+        if (controller.signal.aborted) return;
+        if (lxUrl && !isKnownTrialAudioUrl(lxUrl)) {
+          try {
+            const data = await requestResolved(lxUrl);
+            autoSkipCountRef.current = 0;
+            setResolved({
+              url: data.url!,
+              cover: data.coverUrl,
+              br: data.br,
+              lyrics: data.lyrics ?? [],
+            });
+            return;
+          } catch {
+            // 洛雪直链不可达时自动回退内置解析链路
+          }
         }
+      }
+
+      try {
+        const data = await requestResolved();
+        autoSkipCountRef.current = 0;
         setResolved({
-          url: data.url,
+          url: data.url!,
           cover: data.coverUrl,
           br: data.br,
           lyrics: data.lyrics ?? [],
         });
-      })
-      .catch((err) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        const qLen = useMusicStore.getState().queue.length;
-        if (qLen > 1 && autoSkipCountRef.current < Math.min(5, qLen - 1)) {
-          autoSkipCountRef.current += 1;
-          toast(`《${currentTrack.name}》暂无可用音源，已自动跳到下一首`, 'info');
-          playNext();
-          return;
+      } catch (builtInErr) {
+        if (controller.signal.aborted) return;
+        if (canTryLx && !tryLxFirst && activeScript) {
+          const lxUrl = await resolveTrackWithLxScript(activeScript, currentTrack, quality);
+          if (controller.signal.aborted) return;
+          if (lxUrl && !isKnownTrialAudioUrl(lxUrl)) {
+            const data = await requestResolved(lxUrl);
+            autoSkipCountRef.current = 0;
+            setResolved({
+              url: data.url!,
+              cover: data.coverUrl,
+              br: data.br,
+              lyrics: data.lyrics ?? [],
+            });
+            return;
+          }
         }
-        autoSkipCountRef.current = 0;
-        setLoading(false);
-        setPlaying(false);
-        toast(err instanceof Error ? err.message : '音频加载失败，请切换音源', 'warning');
-      });
+        throw builtInErr;
+      }
+    };
+
+    runResolve().catch((err) => {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const qLen = useMusicStore.getState().queue.length;
+      if (qLen > 1 && autoSkipCountRef.current < Math.min(5, qLen - 1)) {
+        autoSkipCountRef.current += 1;
+        toast(`《${currentTrack.name}》暂无可用音源，已自动跳到下一首`, 'info');
+        playNext();
+        return;
+      }
+      autoSkipCountRef.current = 0;
+      setLoading(false);
+      setPlaying(false);
+      toast(err instanceof Error ? err.message : '音频加载失败，请切换音源', 'warning');
+    });
 
     return () => controller.abort();
-  }, [currentTrack, quality, customMusicApi, setLoading, setResolved, setPlaying, playNext, toast]);
+  }, [
+    currentTrack,
+    quality,
+    customMusicApi,
+    lxScripts,
+    activeLxScriptId,
+    lxPriority,
+    setLoading,
+    setResolved,
+    setPlaying,
+    playNext,
+    toast,
+  ]);
 
   // 同步 audio 播放/暂停与音量
   useEffect(() => {
@@ -241,6 +330,7 @@ export function GlobalMusicBar() {
     const audio = audioRef.current;
     if (!audio || !resolvedUrl) return;
     if (audio.getAttribute('src') !== resolvedUrl) {
+      setAudioBuffering(true);
       audio.setAttribute('src', resolvedUrl);
       audio.load();
     }
@@ -286,7 +376,18 @@ export function GlobalMusicBar() {
       download: '1',
       filename: `${currentTrack.name} - ${currentTrack.artist}`,
     });
-    if (currentTrack.playUrl) sp.set('playUrl', currentTrack.playUrl);
+    try {
+      if (resolvedUrl.startsWith('/api/music/url?')) {
+        const curSp = new URLSearchParams(resolvedUrl.split('?')[1] || '');
+        const resolvedPlay = curSp.get('playUrl');
+        if (resolvedPlay) sp.set('playUrl', resolvedPlay);
+        if (curSp.get('lxResolved') === '1') sp.set('lxResolved', '1');
+      } else if (currentTrack.playUrl) {
+        sp.set('playUrl', currentTrack.playUrl);
+      }
+    } catch {
+      if (currentTrack.playUrl) sp.set('playUrl', currentTrack.playUrl);
+    }
     if (customMusicApi) sp.set('api', customMusicApi);
     const a = document.createElement('a');
     a.href = `/api/music/url?${sp.toString()}`;
@@ -317,17 +418,23 @@ export function GlobalMusicBar() {
           }
         }}
         onCanPlay={(e) => {
+          setAudioBuffering(false);
           const el = e.currentTarget;
           if (useMusicStore.getState().playing && el.paused) {
             el.play().catch(() => {});
           }
         }}
+        onLoadedData={() => setAudioBuffering(false)}
+        onPlaying={() => setAudioBuffering(false)}
+        onWaiting={() => setAudioBuffering(true)}
         onTimeUpdate={(e) => {
+          setAudioBuffering(false);
           if (seekingTime !== null) return;
           const el = e.currentTarget;
           setTime(el.currentTime, Number.isFinite(el.duration) ? el.duration : 0);
         }}
         onEnded={() => {
+          setAudioBuffering(false);
           autoSkipCountRef.current = 0;
           if (playMode === 'single') {
             const el = audioRef.current;
@@ -341,6 +448,7 @@ export function GlobalMusicBar() {
           }
         }}
         onError={() => {
+          setAudioBuffering(false);
           const qLen = useMusicStore.getState().queue.length;
           if (!resolvedUrl) return;
           if (qLen > 1 && autoSkipCountRef.current < Math.min(5, qLen - 1)) {
@@ -349,6 +457,7 @@ export function GlobalMusicBar() {
           } else {
             autoSkipCountRef.current = 0;
             setPlaying(false);
+            toast(`《${currentTrack.name}》音频流加载失败，请切换其他曲目或音源`, 'warning');
           }
         }}
         onPlay={() => {
@@ -464,13 +573,15 @@ export function GlobalMusicBar() {
             >
               {loading
                 ? '♪ 正在加载音源与歌词...'
-                : isRadio
-                  ? '♪ 在线实时广播直播中...'
-                  : activeLyricText
-                    ? `♪ ${activeLyricText}`
-                    : lyrics.length > 0
-                      ? `♪ ${lyrics[0].text}`
-                      : '点击「歌词」查看歌词'}
+                : audioBuffering && playing
+                  ? '♪ 正在缓冲音频流，请稍候...'
+                  : isRadio
+                    ? '♪ 在线实时广播直播中...'
+                    : activeLyricText
+                      ? `♪ ${activeLyricText}`
+                      : lyrics.length > 0
+                        ? `♪ ${lyrics[0].text}`
+                        : '点击「歌词」查看歌词'}
             </button>
           </div>
 
@@ -489,10 +600,16 @@ export function GlobalMusicBar() {
               type="button"
               onClick={() => setPlaying(!playing)}
               className="w-8 h-8 rounded-full bg-accent text-on-accent flex items-center justify-center text-xs font-bold shadow-sm hover:opacity-90"
-              title={playing ? '暂停' : '播放'}
+              title={loading || audioBuffering ? '缓冲中（点击暂停）' : playing ? '暂停' : '播放'}
               aria-label={playing ? '暂停' : '播放'}
             >
-              {playing ? '❚❚' : '▶'}
+              {(loading || audioBuffering) && playing ? (
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-on-accent/40 border-t-on-accent animate-spin" />
+              ) : playing ? (
+                '❚❚'
+              ) : (
+                '▶'
+              )}
             </button>
             <button
               type="button"

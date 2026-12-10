@@ -382,7 +382,7 @@ export function SwitchSourceModal({
                   value={keyword}
                   onChange={(e) => setKeyword(e.target.value)}
                   placeholder="筛选来源名称..."
-                  className="w-full h-7 pl-2.5 pr-7 rounded-lg bg-chip border border-line/60 text-xs text-content placeholder:text-faint focus:outline-none focus:border-accent/60"
+                  className="w-full h-7 pl-2.5 pr-7 rounded-lg bg-chip border border-line/60 text-xs text-content placeholder:text-faint focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus:border-accent/60"
                 />
                 {keyword && (
                   <button
@@ -402,7 +402,7 @@ export function SwitchSourceModal({
         )}
 
         {/* 主体多列卡片网格：纯纵向滚动，彻底告别横向滚动条 */}
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-5 scrollbar-thin">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain overflow-x-hidden p-5 scrollbar-thin">
           {phase !== 'done' ? (
             <LoadingState label={phase === 'searching' ? '搜索各资源中...' : '并发测速中...'} />
           ) : candidates.length === 0 ? (
