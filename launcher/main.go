@@ -139,8 +139,16 @@ func probeLuminaTV(c *http.Client, port int) bool {
 	return strings.Contains(string(buf[:n]), "passwordRequired")
 }
 
-func findRunningLuminaTV(c *http.Client) int {
-	for p := scanPortFrom; p <= scanPortTo; p++ {
+func findRunningLuminaTV(c *http.Client, preferredPort int) int {
+	from, to := scanPortFrom, scanPortTo
+	if preferredPort >= 1024 && preferredPort <= 65535 {
+		from = preferredPort
+		to = preferredPort + 19
+		if to > 65535 {
+			to = 65535
+		}
+	}
+	for p := from; p <= to; p++ {
 		if probeLuminaTV(c, p) {
 			return p
 		}
@@ -290,7 +298,7 @@ func main() {
 	probe := directClient()
 
 	// 1) 已有服务在跑？headless 模式直接退出，普通模式优先唤醒已打开的原生窗口，否则开窗，不起第二个服务
-	if p := findRunningLuminaTV(probe); p > 0 {
+	if p := findRunningLuminaTV(probe, cfg.Port); p > 0 {
 		url := fmt.Sprintf("http://127.0.0.1:%d", p)
 		if headless {
 			logf("发现已在运行的服务（端口 %d），headless 模式无需重复启动", p)

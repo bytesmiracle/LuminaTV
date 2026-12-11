@@ -109,12 +109,102 @@ func saveWindowState(ws windowState) {
 	_ = os.WriteFile(windowStatePath(), b, 0644)
 }
 
-// localLANIP 返回首个非回环 IPv4 局域网地址，供托盘菜单展示
+type lanCandidate struct {
+	name string
+	ip   net.IP
+}
+
+func isVirtualOrTunnelIface(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	virtualKeywords := []string{
+		"vmware", "vmnet", "virtualbox", "vbox", "hyper-v", "vethernet",
+		"wsl", "docker", "br-", "veth", "virbr",
+		"tailscale", "zerotier", "wireguard", "wintun", "openvpn", "utun",
+		"clash", "mihomo", "sing-box", "nekoray", "npcap", "hamachi", "radmin",
+		"bluetooth", "蓝牙", "isatap", "teredo", "6to4", "awdl", "llw", "loopback",
+	}
+	for _, kw := range virtualKeywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	if strings.HasPrefix(low, "tun") || strings.HasPrefix(low, "tap") || strings.HasPrefix(low, "wg") {
+		return true
+	}
+	return false
+}
+
+func scoreLANInterface(name string, ip4 net.IP) (int, bool) {
+	if ip4 == nil || len(ip4) != net.IPv4len {
+		return 0, false
+	}
+	if ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsMulticast() || ip4.IsUnspecified() {
+		return 0, false
+	}
+	// 排除 100.64.0.0/10（CGNAT / Tailscale 虚拟网段）与虚拟/VPN 网卡
+	if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return -1, false
+	}
+	if isVirtualOrTunnelIface(name) {
+		return -1, false
+	}
+
+	score := 0
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.Contains(low, "以太网") || strings.Contains(low, "ethernet") ||
+		strings.HasPrefix(low, "eth") || strings.HasPrefix(low, "enp") ||
+		strings.HasPrefix(low, "eno") || strings.HasPrefix(low, "ens"):
+		score += 1200
+	case strings.Contains(low, "wlan") || strings.Contains(low, "wi-fi") ||
+		strings.Contains(low, "wifi") || strings.Contains(low, "wireless") ||
+		strings.Contains(low, "无线") || strings.HasPrefix(low, "wlp"):
+		score += 1100
+	case low == "en0" || low == "en1" || strings.HasPrefix(low, "en"):
+		score += 1150
+	}
+
+	switch {
+	case ip4[0] == 192 && ip4[1] == 168:
+		score += 300
+	case ip4[0] == 10:
+		score += 200
+	case ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31:
+		score += 150
+	default:
+		// 过滤非 RFC1918 的代理假 IP（如 2.0.0.1 / 198.18.0.1 等）
+		return -1, false
+	}
+	return score, true
+}
+
+func selectBestLANIP(cands []lanCandidate) string {
+	bestIP := "127.0.0.1"
+	bestScore := -1
+	for _, c := range cands {
+		ip4 := c.ip.To4()
+		score, ok := scoreLANInterface(c.name, ip4)
+		if !ok {
+			continue
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIP = ip4.String()
+		}
+	}
+	return bestIP
+}
+
+// localLANIP 优先选择物理有线/Wi-Fi 网卡上的 RFC1918 私网 IPv4，自动过滤 VMware / Tailscale / TUN / 蓝牙等虚拟地址
 func localLANIP() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return "127.0.0.1"
 	}
+	var cands []lanCandidate
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
@@ -131,16 +221,15 @@ func localLANIP() string {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip == nil || ip.IsLoopback() {
+			if ip == nil {
 				continue
 			}
-			ip4 := ip.To4()
-			if ip4 != nil {
-				return ip4.String()
+			if ip4 := ip.To4(); ip4 != nil {
+				cands = append(cands, lanCandidate{name: iface.Name, ip: ip4})
 			}
 		}
 	}
-	return "127.0.0.1"
+	return selectBestLANIP(cands)
 }
 
 // persistCloseAction 将用户选择的默认关窗行为写回 LuminaTV.ini

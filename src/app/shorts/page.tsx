@@ -159,6 +159,7 @@ export default function ShortsPage() {
 
   const sources = useMemo(() => {
     const seen = new Set<string>();
+    const health = useAppStore.getState().sourceHealth;
     const list = store.selectedKeys
       .map((k) => resolveSource(store, k))
       .filter((s): s is SourceConfig => {
@@ -166,15 +167,16 @@ export default function ShortsPage() {
         seen.add(s.key);
         return true;
       });
-    // 按健康度与响应速度优先排序，确保拉到最稳最快的内容源
+    // 按当前健康度与响应速度排序（仅在源集合变化时重排，避免测速写入 store 导致列表复位）
     return list.sort((a, b) => {
-      const ha = store.sourceHealth[a.key];
-      const hb = store.sourceHealth[b.key];
+      const ha = health[a.key];
+      const hb = health[b.key];
       const sa = ha?.ok ? ha.ms || 1000 : ha ? 90_000 : 10_000;
       const sb = hb?.ok ? hb.ms || 1000 : hb ? 90_000 : 10_000;
       return sa - sb;
     });
-  }, [store]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.selectedKeys, store.customAPIs, store.envSources]);
 
   const adultEnabled = !store.yellowFilter;
   const visibleCategories = useMemo(
@@ -218,14 +220,18 @@ export default function ShortsPage() {
     return sources.filter((s) => !isAdultSourceConfig(s)).slice(0, 32);
   }, [sources, category, store.customAPIs, store.envSources]);
 
+  const targetSourcesRef = useRef(targetSources);
+  targetSourcesRef.current = targetSources;
+  const targetSignature = useMemo(() => buildShortsSourceSignature(targetSources), [targetSources]);
+
   const loadFeed = useCallback(
     async (targetPage = 1, append = false, opts?: { forceNetwork?: boolean }) => {
       feedAbortRef.current?.abort();
       const ctrl = new AbortController();
       feedAbortRef.current = ctrl;
 
-      const sourceSig = buildShortsSourceSignature(targetSources);
-      const cacheKey = buildShortsFeedCacheKey(category, targetPage, sourceSig, customFeedUrl);
+      const currentSources = targetSourcesRef.current;
+      const cacheKey = buildShortsFeedCacheKey(category, targetPage, targetSignature, customFeedUrl);
       let showedCache = false;
 
       if (!append && !opts?.forceNetwork) {
@@ -256,7 +262,7 @@ export default function ShortsPage() {
           headers: { 'Content-Type': 'application/json' },
           signal: ctrl.signal,
           body: JSON.stringify({
-            sources: targetSources,
+            sources: currentSources,
             category,
             page: targetPage,
             allowAdult: adultEnabled,
@@ -303,11 +309,11 @@ export default function ShortsPage() {
         }
       }
     },
-    [targetSources, category, adultEnabled, customFeedUrl, toast]
+    [targetSignature, category, adultEnabled, customFeedUrl, toast]
   );
 
   useEffect(() => {
-    if (targetSources.length > 0 || customFeedUrl) {
+    if (targetSignature || customFeedUrl) {
       void loadFeed(1, false);
     } else {
       feedAbortRef.current?.abort();
@@ -318,7 +324,7 @@ export default function ShortsPage() {
     return () => {
       feedAbortRef.current?.abort();
     };
-  }, [loadFeed, targetSources.length, customFeedUrl]);
+  }, [loadFeed, targetSignature, customFeedUrl]);
 
   // 短剧卡片自动后台测速（6 小时内已有结果跳过）
   useEffect(() => {
@@ -1845,19 +1851,41 @@ export default function ShortsPage() {
                 {muted ? '静音' : '有声'}
               </button>
               {currentEpisodes && (
-                <button
-                  type="button"
-                  onClick={() => setEpisodeDrawerOpen((v) => !v)}
-                  className={cn(
-                    'w-11 h-11 rounded-full border text-xs font-semibold transition-colors flex items-center justify-center',
-                    episodeDrawerOpen
-                      ? 'bg-accent border-accent text-on-accent'
-                      : 'bg-surface-raised border-line text-content hover:border-accent hover:text-accent'
-                  )}
-                  title={`选集（共 ${currentEpisodes.length} 集）`}
-                >
-                  选集
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={episodeIndex <= 0}
+                    onClick={() => setEpisodeIndex((ep) => Math.max(0, ep - 1))}
+                    className="w-11 h-11 rounded-full bg-surface-raised border border-line text-[11px] font-medium text-content hover:border-accent hover:text-accent transition-colors disabled:opacity-35 flex items-center justify-center"
+                    title="上一集 ( [ 或 Alt+← )"
+                    aria-label="上一集"
+                  >
+                    上集
+                  </button>
+                  <button
+                    type="button"
+                    disabled={episodeIndex >= currentEpisodes.length - 1}
+                    onClick={() => setEpisodeIndex((ep) => Math.min(currentEpisodes.length - 1, ep + 1))}
+                    className="w-11 h-11 rounded-full bg-accent/15 border border-accent/50 text-[11px] font-semibold text-accent hover:bg-accent hover:text-on-accent transition-colors disabled:opacity-35 flex items-center justify-center"
+                    title="下一集 ( ] 或 Alt+→ )"
+                    aria-label="下一集"
+                  >
+                    下集
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEpisodeDrawerOpen((v) => !v)}
+                    className={cn(
+                      'w-11 h-11 rounded-full border text-xs font-semibold transition-colors flex items-center justify-center',
+                      episodeDrawerOpen
+                        ? 'bg-accent border-accent text-on-accent'
+                        : 'bg-surface-raised border-line text-content hover:border-accent hover:text-accent'
+                    )}
+                    title={`选集（共 ${currentEpisodes.length} 集，快捷键 E）`}
+                  >
+                    选集
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -1904,16 +1932,34 @@ export default function ShortsPage() {
               ↓ 下一条
             </button>
             {currentEpisodes && (
-              <button
-                type="button"
-                onClick={() => setEpisodeDrawerOpen((v) => !v)}
-                className={cn(
-                  'px-3 py-1.5 rounded-full border text-xs font-medium',
-                  episodeDrawerOpen ? 'bg-accent border-accent text-on-accent' : 'bg-surface-raised border-line text-content'
-                )}
-              >
-                选集 ({currentEpisodes.length})
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={episodeIndex <= 0}
+                  onClick={() => setEpisodeIndex((ep) => Math.max(0, ep - 1))}
+                  className="px-3 py-1.5 rounded-full bg-surface-raised border border-line text-xs text-content disabled:opacity-35"
+                >
+                  上一集
+                </button>
+                <button
+                  type="button"
+                  disabled={episodeIndex >= currentEpisodes.length - 1}
+                  onClick={() => setEpisodeIndex((ep) => Math.min(currentEpisodes.length - 1, ep + 1))}
+                  className="px-3 py-1.5 rounded-full bg-accent/20 border border-accent/45 text-xs font-medium text-accent disabled:opacity-35"
+                >
+                  下一集
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEpisodeDrawerOpen((v) => !v)}
+                  className={cn(
+                    'px-3 py-1.5 rounded-full border text-xs font-medium',
+                    episodeDrawerOpen ? 'bg-accent border-accent text-on-accent' : 'bg-surface-raised border-line text-content'
+                  )}
+                >
+                  选集 ({currentEpisodes.length})
+                </button>
+              </>
             )}
             <button
               type="button"

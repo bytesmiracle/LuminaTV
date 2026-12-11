@@ -996,6 +996,10 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if activeTrayActions.onLAN != nil {
 				go activeTrayActions.onLAN()
 			}
+		case cmdTrayFirewall:
+			if activeTrayActions.onFirewall != nil {
+				go activeTrayActions.onFirewall()
+			}
 		case cmdTrayUpdate:
 			if activeTrayActions.onUpdate != nil {
 				go activeTrayActions.onUpdate()
@@ -1231,12 +1235,15 @@ func runNativeDesktopApp(cfg appConfig, port int, url, iniPath, currentVer, prox
 			if cfg.LAN {
 				ip := localLANIP()
 				messageBox(
-					fmt.Sprintf("本机访问：http://localhost:%d\n局域网访问：http://%s:%d\n\n同局域网的手机、平板、电视浏览器打开上方地址即可观看。", port, ip, port),
+					fmt.Sprintf("本机访问：http://localhost:%d\n局域网访问：http://%s:%d\n\n同局域网的手机、平板、电视浏览器打开上方地址即可观看。\n若其他设备无法打开，请右键托盘点击「放行 Windows 防火墙端口」。", port, ip, port),
 					"光影TV 访问地址",
 				)
 			} else {
 				messageBox(fmt.Sprintf("当前仅限本机访问：http://localhost:%d\n（如需局域网访问，请在 LuminaTV.ini 中设置 lan=true）", port), "光影TV 访问地址")
 			}
+		},
+		onFirewall: func() {
+			allowWindowsFirewallPort(port)
 		},
 		onUpdate: func() {
 			checkGitHubUpdate(cfg.UpdateRepo, currentVer, proxy, true)

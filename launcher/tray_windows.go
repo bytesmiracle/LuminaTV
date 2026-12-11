@@ -15,6 +15,7 @@ import (
 var (
 	shell32                 = syscall.NewLazyDLL("shell32.dll")
 	procShellNotifyIconW    = shell32.NewProc("Shell_NotifyIconW")
+	procShellExecuteW       = shell32.NewProc("ShellExecuteW")
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	procGetWindowRect       = user32.NewProc("GetWindowRect")
 	procRegisterClassExW    = user32.NewProc("RegisterClassExW")
@@ -68,6 +69,7 @@ const (
 	cmdTrayUpdate    = 1003
 	cmdTrayResetAsk  = 1004
 	cmdTrayExit      = 1005
+	cmdTrayFirewall  = 1006
 )
 
 type winRect struct {
@@ -181,11 +183,43 @@ func captureWindowRect() (windowState, bool) {
 }
 
 type trayActions struct {
-	onOpen    func()
-	onLAN     func()
-	onUpdate  func()
-	onReset   func()
-	onExit    func()
+	onOpen     func()
+	onLAN      func()
+	onFirewall func()
+	onUpdate   func()
+	onReset    func()
+	onExit     func()
+}
+
+// allowWindowsFirewallPort 通过系统 UAC 提权一键放行指定 TCP 端口的入站局域网连接
+func allowWindowsFirewallPort(port int) {
+	verb, _ := syscall.UTF16PtrFromString("runas")
+	file, _ := syscall.UTF16PtrFromString("cmd.exe")
+	cmdArg := fmt.Sprintf(
+		`/c netsh advfirewall firewall delete rule name="LuminaTV" >nul 2>&1 & netsh advfirewall firewall add rule name="LuminaTV" dir=in action=allow protocol=TCP localport=%d profile=private,domain,public`,
+		port,
+	)
+	params, _ := syscall.UTF16PtrFromString(cmdArg)
+	r, _, _ := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(file)),
+		uintptr(unsafe.Pointer(params)),
+		0,
+		0, // SW_HIDE
+	)
+	if r <= 32 {
+		messageBox(
+			fmt.Sprintf("未能自动放行防火墙（可能取消了管理员授权）。\n\n如需手动放行，请以管理员身份运行：\nnetsh advfirewall firewall add rule name=\"LuminaTV\" dir=in action=allow protocol=TCP localport=%d", port),
+			"光影TV 防火墙提示",
+		)
+		return
+	}
+	logf("已请求 UAC 放行 Windows 防火墙 TCP 端口 %d", port)
+	messageBox(
+		fmt.Sprintf("已触发 Windows 防火墙放行 TCP %d 端口（含专用/公用网络）。\n同局域网手机、平板、电视现在可直接访问。", port),
+		"光影TV 防火墙",
+	)
 }
 
 var activeTrayActions trayActions
@@ -203,6 +237,7 @@ func showTrayMenu(hwnd uintptr) {
 	}
 	addItem(cmdTrayOpen, "打开 光影TV")
 	addItem(cmdTrayLAN, "查看局域网访问地址")
+	addItem(cmdTrayFirewall, "放行 Windows 防火墙端口")
 	addItem(cmdTrayUpdate, "检查 GitHub 新版本")
 	addItem(cmdTrayResetAsk, "重置关窗询问提示")
 	procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
@@ -235,6 +270,10 @@ func trayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		case cmdTrayLAN:
 			if activeTrayActions.onLAN != nil {
 				go activeTrayActions.onLAN()
+			}
+		case cmdTrayFirewall:
+			if activeTrayActions.onFirewall != nil {
+				go activeTrayActions.onFirewall()
 			}
 		case cmdTrayUpdate:
 			if activeTrayActions.onUpdate != nil {
@@ -312,12 +351,15 @@ func runTrayLoop(port int, lan bool, url, iniPath, updateRepo, currentVer, proxy
 			if lan {
 				ip := localLANIP()
 				messageBox(
-					fmt.Sprintf("本机访问：http://localhost:%d\n局域网访问：http://%s:%d\n\n同局域网的手机、平板、电视浏览器打开上方地址即可观看。", port, ip, port),
+					fmt.Sprintf("本机访问：http://localhost:%d\n局域网访问：http://%s:%d\n\n同局域网的手机、平板、电视浏览器打开上方地址即可观看。\n若其他设备无法打开，请右键托盘点击「放行 Windows 防火墙端口」。", port, ip, port),
 					"光影TV 访问地址",
 				)
 			} else {
 				messageBox(fmt.Sprintf("当前仅限本机访问：http://localhost:%d\n（如需局域网访问，请在 LuminaTV.ini 中设置 lan=true）", port), "光影TV 访问地址")
 			}
+		},
+		onFirewall: func() {
+			allowWindowsFirewallPort(port)
 		},
 		onUpdate: func() {
 			checkGitHubUpdate(updateRepo, currentVer, proxy, true)

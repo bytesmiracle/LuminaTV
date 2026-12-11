@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -81,5 +82,31 @@ func TestBuildEnvLoadsDotEnv(t *testing.T) {
 	}
 	if !strings.Contains(kv["DEFAULT_SUBSCRIPTIONS"], "https://c.test/sub.json") {
 		t.Fatalf("DEFAULT_SUBSCRIPTIONS missing: %q", kv["DEFAULT_SUBSCRIPTIONS"])
+	}
+}
+
+func TestSelectBestLANIPSkipsVirtualAndVPN(t *testing.T) {
+	cands := []lanCandidate{
+		{name: "VMware Network Adapter VMnet8", ip: net.ParseIP("192.168.139.1")},
+		{name: "VMware Network Adapter VMnet1", ip: net.ParseIP("192.168.66.1")},
+		{name: "蓝牙网络连接", ip: net.ParseIP("169.254.151.50")},
+		{name: "以太网", ip: net.ParseIP("169.254.159.244")},
+		{name: "Tailscale", ip: net.ParseIP("100.94.113.98")},
+		{name: "vEthernet (WSL)", ip: net.ParseIP("172.25.16.1")},
+		{name: "本地连接", ip: net.ParseIP("2.0.0.1")},
+		{name: "WLAN", ip: net.ParseIP("192.168.31.121")},
+	}
+	if got := selectBestLANIP(cands); got != "192.168.31.121" {
+		t.Fatalf("selectBestLANIP = %q, want 192.168.31.121", got)
+	}
+	wiredAndWifi := []lanCandidate{
+		{name: "WLAN", ip: net.ParseIP("192.168.31.121")},
+		{name: "以太网", ip: net.ParseIP("192.168.31.88")},
+	}
+	if got := selectBestLANIP(wiredAndWifi); got != "192.168.31.88" {
+		t.Fatalf("wired over wifi = %q, want 192.168.31.88", got)
+	}
+	if realIP := localLANIP(); realIP == "" {
+		t.Fatalf("localLANIP() returned empty string")
 	}
 }

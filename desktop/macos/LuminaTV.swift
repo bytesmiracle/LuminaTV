@@ -881,7 +881,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
-        var fallback: String?
+        var bestIP: String?
+        var bestScore = -1
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let cur = ptr {
             let flags = Int32(cur.pointee.ifa_flags)
@@ -891,14 +892,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 if getnameinfo(cur.pointee.ifa_addr, socklen_t(cur.pointee.ifa_addr.pointee.sa_len),
                                &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
                     let ip = String(cString: hostname)
-                    let name = String(cString: cur.pointee.ifa_name)
-                    if name == "en0" || name == "en1" { return ip }
-                    if fallback == nil && !ip.hasPrefix("169.254.") { fallback = ip }
+                    let name = String(cString: cur.pointee.ifa_name).lowercased()
+                    let octets = ip.split(separator: ".").compactMap { Int($0) }
+                    if octets.count == 4 {
+                        let a = octets[0], b = octets[1]
+                        let isApipa = (a == 169 && b == 254)
+                        let isCgnat = (a == 100 && b >= 64 && b <= 127)
+                        let isVirtual = name.hasPrefix("utun") || name.hasPrefix("tun") || name.hasPrefix("tap")
+                            || name.hasPrefix("awdl") || name.hasPrefix("llw") || name.hasPrefix("bridge")
+                            || name.hasPrefix("vmnet") || name.hasPrefix("wg") || name.contains("tailscale")
+                            || name.contains("anpi")
+                        if !isApipa && !isCgnat && !isVirtual {
+                            var subnetScore = -1
+                            if a == 192 && b == 168 { subnetScore = 300 }
+                            else if a == 10 { subnetScore = 200 }
+                            else if a == 172 && b >= 16 && b <= 31 { subnetScore = 150 }
+                            if subnetScore >= 0 {
+                                let ifaceScore = (name == "en0" || name == "en1") ? 1200 : (name.hasPrefix("en") ? 1100 : 0)
+                                let total = ifaceScore + subnetScore
+                                if total > bestScore {
+                                    bestScore = total
+                                    bestIP = ip
+                                }
+                            }
+                        }
+                    }
                 }
             }
             ptr = cur.pointee.ifa_next
         }
-        return fallback
+        return bestIP
     }
 }
 
