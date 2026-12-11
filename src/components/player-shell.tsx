@@ -18,6 +18,12 @@ import {
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
 import { CONTROL_SHOW_CLASS, syncMiniProgressBar } from '@/lib/mini-progress-bar';
 import { loadCacheSettings } from '@/lib/video-cache';
+import {
+  DEFAULT_ACCEL_STATE,
+  PlaybackAccelBadge,
+  measureBufferedAhead,
+  type PlaybackAccelState,
+} from './playback-accel-badge';
 import { formatTime } from '@/lib/utils';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import {
@@ -155,7 +161,15 @@ export function PlayerShell({
   const [hint, setHint] = useState('');
   // 起播前的品牌占位图（沿用旧版 nomedia 素材），实际开始播放后隐藏
   const [showPoster, setShowPoster] = useState(true);
+  const [accelState, setAccelState] = useState<PlaybackAccelState>(DEFAULT_ACCEL_STATE);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [videoPaused, setVideoPaused] = useState(false);
+  const [accelOpen, setAccelOpen] = useState(false);
+  const accelOpenRef = useRef(false);
+  accelOpenRef.current = accelOpen;
+  const badgeHoveredRef = useRef(false);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHudSampleRef = useRef(0);
 
   // 始终持有最新 props/回调，避免重建播放器
   const propsRef = useRef({
@@ -324,7 +338,15 @@ export function PlayerShell({
       abrEwmaDefaultEstimate: 500_000,
       appendErrorMaxRetry: 5,
       // 组合 loader：广告过滤（blockAd 随设置）+ 片段缓存命中（cacheEnabled）
-      loader: createHlsLoader(Hls, { blockAd: p.adFilter }) as unknown as HlsConfig['loader'],
+      loader: createHlsLoader(Hls, {
+        blockAd: p.adFilter,
+        onProbe: (hit) =>
+          setAccelState((prev) => ({
+            ...prev,
+            cacheHits: prev.cacheHits + (hit ? 1 : 0),
+            cacheMisses: prev.cacheMisses + (hit ? 0 : 1),
+          })),
+      }) as unknown as HlsConfig['loader'],
     };
   };
 
@@ -359,6 +381,7 @@ export function PlayerShell({
           nextPrefetchNotifiedRef.current !== targetKey
         ) {
           nextPrefetchNotifiedRef.current = targetKey;
+          setAccelState((prev) => (prev.nextEpisodeReady ? prev : { ...prev, nextEpisodeReady: true }));
           showHint('已提前缓冲下一集，切集秒播');
         }
       },
@@ -375,6 +398,11 @@ export function PlayerShell({
       episodeKey: p.episodeKey,
       horizonSeconds,
       onProgress: (stats) => {
+        setAccelState((prev) => ({
+          ...prev,
+          prefetch: stats,
+          bufferedAheadSec: measureBufferedAhead(artRef.current?.video ?? null),
+        }));
         // 当前集预取完成且存在下一集：用独立预取器预热下一集前 7 分钟
         if (stats.state === 'done' && p.nextUrl && p.nextEpisodeKey) {
           ensureNextEpisodePrefetch();
@@ -552,12 +580,26 @@ export function PlayerShell({
     const triggerRestore = attachRestoreListeners(video, mediaUrl);
 
     if (isNativeMediaUrl(mediaUrl)) {
+      const rangeProxied = mediaUrl.startsWith('/api/proxy');
+      setAccelState({
+        ...DEFAULT_ACCEL_STATE,
+        engine: rangeProxied ? 'range-proxy' : 'native-direct',
+        threads: rangeProxied ? 4 : 1,
+        workerEnabled: false,
+      });
       video.src = mediaUrl;
       video.load();
       video.play().catch(() => {});
       return;
     }
 
+    const cacheOn = loadCacheSettings().enabled && !!propsRef.current.episodeKey;
+    setAccelState({
+      ...DEFAULT_ACCEL_STATE,
+      engine: cacheOn ? 'hls-prefetch' : 'hls-direct',
+      threads: cacheOn ? 3 : 1,
+      workerEnabled: true,
+    });
     const hls = new Hls(buildHlsConfig());
     hlsRef.current = hls;
     hls.loadSource(mediaUrl);
@@ -871,6 +913,15 @@ export function PlayerShell({
     });
     art.on('video:timeupdate', () => {
       const now = Date.now();
+      if (now - lastHudSampleRef.current >= 900) {
+        lastHudSampleRef.current = now;
+        const ahead = measureBufferedAhead(art.video);
+        setAccelState((prev) =>
+          Math.round(prev.bufferedAheadSec) === Math.round(ahead)
+            ? prev
+            : { ...prev, bufferedAheadSec: ahead }
+        );
+      }
       if (now - lastSave > 5000) {
         lastSave = now;
         propsRef.current.onTimeUpdate?.(art.currentTime, art.duration);
@@ -953,6 +1004,8 @@ export function PlayerShell({
       updateSkipPrompt(prompt);
     });
     art.on('video:pause', () => {
+      setVideoPaused(true);
+      setHudVisible(true);
       // 跳过片尾会主动 pause：此时已按「看完」处理，不能再把片尾位置写回进度
       if (!endedRef.current) propsRef.current.onPause?.(art.currentTime, art.duration);
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
@@ -970,6 +1023,7 @@ export function PlayerShell({
       getNextEpisodePrefetcher().setThrottled(true);
     });
     art.on('video:playing', () => {
+      setVideoPaused(false);
       getVideoPrefetcher().setThrottled(false);
       getNextEpisodePrefetcher().setThrottled(false);
     });
@@ -1058,20 +1112,31 @@ export function PlayerShell({
     let originalRate = 1.0;
     const el = containerRef.current;
 
+    art.on('control', (state: boolean) => {
+      setHudVisible(state);
+    });
+
     // 全屏时播放器覆盖整个视口，无法依赖 mouseleave 判断“移出播放器”。
     // 改为按鼠标活动计时：停止移动后快速收起控制栏，移动时立即显示。
     let controlHideTimer: ReturnType<typeof setTimeout> | null = null;
     const showControlsOnPointerMove = () => {
       art.controls.show = true;
+      setHudVisible(true);
       if (controlHideTimer) clearTimeout(controlHideTimer);
       controlHideTimer = setTimeout(() => {
-        if (!art.setting.show) art.controls.show = false;
-      }, 800);
+        if (!art.setting.show && !accelOpenRef.current && !badgeHoveredRef.current) {
+          art.controls.show = false;
+          setHudVisible(false);
+        }
+      }, 1500);
     };
     const hideControlsOnMouseLeave = () => {
       if (controlHideTimer) clearTimeout(controlHideTimer);
       controlHideTimer = null;
-      art.controls.show = false;
+      if (!accelOpenRef.current && !badgeHoveredRef.current) {
+        art.controls.show = false;
+        setHudVisible(false);
+      }
     };
     // 触屏不监听 mousemove/mouseleave，也跳过初始显示：iOS 点按视频的合成事件
     // 序列是 mousemove → click，若 mousemove 先把 show 置 true，紧跟的 ArtPlayer
@@ -1293,6 +1358,22 @@ export function PlayerShell({
           <button className="btn-ghost text-xs" onClick={() => location.reload()}>
             重新加载
           </button>
+        </div>
+      )}
+      {!error && (
+        <div
+          onMouseEnter={() => {
+            badgeHoveredRef.current = true;
+            setHudVisible(true);
+          }}
+          onMouseLeave={() => {
+            badgeHoveredRef.current = false;
+          }}
+          className={`absolute top-3 right-3 z-[35] transition-opacity duration-200 ${
+            hudVisible || videoPaused || showPoster || accelOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <PlaybackAccelBadge state={accelState} onOpenChange={setAccelOpen} />
         </div>
       )}
       {(hint || undoSkip) && (

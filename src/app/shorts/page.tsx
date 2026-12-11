@@ -21,6 +21,12 @@ import {
 } from '@/lib/hls-loader';
 import { getNextEpisodePrefetcher, getVideoPrefetcher } from '@/lib/video-prefetcher';
 import { loadCacheSettings } from '@/lib/video-cache';
+import {
+  DEFAULT_ACCEL_STATE,
+  PlaybackAccelBadge,
+  measureBufferedAhead,
+  type PlaybackAccelState,
+} from '@/components/playback-accel-badge';
 import { isSlowSource } from '@/lib/live-channel-filter';
 import {
   buildShortsFeedCacheKey,
@@ -101,6 +107,24 @@ export default function ShortsPage() {
   const [customDraft, setCustomDraft] = useState('');
   const [feedBoxOpen, setFeedBoxOpen] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<'cached' | 'refreshing' | null>(null);
+  const [accelState, setAccelState] = useState<PlaybackAccelState>(DEFAULT_ACCEL_STATE);
+  const [accelOpen, setAccelOpen] = useState(false);
+  const [chromeHover, setChromeHover] = useState(true);
+  const chromeHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const pokeShortChrome = useCallback(() => {
+    setChromeHover(true);
+    if (chromeHideTimerRef.current) clearTimeout(chromeHideTimerRef.current);
+    chromeHideTimerRef.current = setTimeout(() => {
+      setChromeHover(false);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (chromeHideTimerRef.current) clearTimeout(chromeHideTimerRef.current);
+    };
+  }, []);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -822,6 +846,11 @@ export default function ShortsPage() {
         episodeKey: nextPrefetchEpisodeKey,
         horizonSeconds: 90,
         concurrency: 2,
+        onProgress: (ns) => {
+          if (ns.cached >= 1 || ns.state === 'done') {
+            setAccelState((prev) => (prev.nextEpisodeReady ? prev : { ...prev, nextEpisodeReady: true }));
+          }
+        },
       });
     };
 
@@ -834,6 +863,11 @@ export default function ShortsPage() {
         horizonSeconds: horizonOverride,
         concurrency: 4,
         onProgress: (stats) => {
+          setAccelState((prev) => ({
+            ...prev,
+            prefetch: stats,
+            bufferedAheadSec: measureBufferedAhead(video),
+          }));
           if (stats.state === 'done') {
             ensureNextPrefetch(streamUrl);
           }
@@ -857,18 +891,35 @@ export default function ShortsPage() {
       clearStartupTimer();
     };
 
+    let lastHudSampleAt = 0;
+    const syncBufferHud = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastHudSampleAt < 900) return;
+      lastHudSampleAt = now;
+      const ahead = measureBufferedAhead(video);
+      setAccelState((prev) =>
+        Math.round(prev.bufferedAheadSec) === Math.round(ahead)
+          ? prev
+          : { ...prev, bufferedAheadSec: ahead }
+      );
+    };
+
     const onPlay = () => setPaused(false);
     const onPlaying = () => {
       setPaused(false);
       markReady();
       getVideoPrefetcher().setThrottled(false);
       getNextEpisodePrefetcher().setThrottled(false);
+      syncBufferHud(true);
     };
     const onWaiting = () => {
       getVideoPrefetcher().setThrottled(true);
       getNextEpisodePrefetcher().setThrottled(true);
     };
-    const onCanPlay = () => markReady();
+    const onCanPlay = () => {
+      markReady();
+      syncBufferHud(true);
+    };
     const onPause = () => {
       setPaused(true);
       getVideoPrefetcher().setThrottled(false);
@@ -879,11 +930,14 @@ export default function ShortsPage() {
     };
     const onSeeked = () => {
       ensureShortPrefetch(activeMountUrl, video.currentTime || 0);
+      syncBufferHud(true);
     };
+    const onProgress = () => syncBufferHud(false);
     const onTimeUpdate = () => {
       const cur = video.currentTime || 0;
       currentTimeRef.current = cur;
       if (cur > 0.1) markReady();
+      syncBufferHud(false);
       const now = Date.now();
       if (now - lastPrefetchEnsureAt > 18_000) {
         lastPrefetchEnsureAt = now;
@@ -903,6 +957,7 @@ export default function ShortsPage() {
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('seeked', onSeeked);
+    video.addEventListener('progress', onProgress);
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
 
@@ -922,6 +977,13 @@ export default function ShortsPage() {
       }
 
       if (isNativeDirectMediaUrl(srcUrl)) {
+        const rangeProxied = srcUrl.startsWith('/api/proxy');
+        setAccelState({
+          ...DEFAULT_ACCEL_STATE,
+          engine: rangeProxied ? 'range-proxy' : 'native-direct',
+          threads: rangeProxied ? 4 : 1,
+          workerEnabled: false,
+        });
         video.src = srcUrl;
         video.load();
         video.play().catch(() => {});
@@ -931,6 +993,12 @@ export default function ShortsPage() {
       if (Hls.isSupported()) {
         const fastFail = altSources.length > 1;
         const cacheEnabled = loadCacheSettings().enabled;
+        setAccelState({
+          ...DEFAULT_ACCEL_STATE,
+          engine: cacheEnabled ? 'hls-prefetch' : 'hls-direct',
+          threads: cacheEnabled ? 4 : 1,
+          workerEnabled: true,
+        });
         const hls = new Hls({
           enableWorker: true,
           backBufferLength: 45,
@@ -959,7 +1027,15 @@ export default function ShortsPage() {
                 },
               }
             : null),
-          loader: createHlsLoader(Hls, { blockAd: store.adFilter }),
+          loader: createHlsLoader(Hls, {
+            blockAd: store.adFilter,
+            onProbe: (hit) =>
+              setAccelState((prev) => ({
+                ...prev,
+                cacheHits: prev.cacheHits + (hit ? 1 : 0),
+                cacheMisses: prev.cacheMisses + (hit ? 0 : 1),
+              })),
+          }),
         });
         hlsRef.current = hls;
         hls.loadSource(srcUrl);
@@ -982,6 +1058,12 @@ export default function ShortsPage() {
           }
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        setAccelState({
+          ...DEFAULT_ACCEL_STATE,
+          engine: 'native-direct',
+          threads: 1,
+          workerEnabled: false,
+        });
         video.src = srcUrl;
         video.load();
         video.play().catch(() => {});
@@ -1003,6 +1085,7 @@ export default function ShortsPage() {
     video.addEventListener('error', onVideoError);
 
     mount(startUrl);
+    pokeShortChrome();
 
     return () => {
       clearStartupTimer();
@@ -1014,6 +1097,7 @@ export default function ShortsPage() {
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('progress', onProgress);
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
       video.removeEventListener('error', onVideoError);
@@ -1025,7 +1109,7 @@ export default function ShortsPage() {
         video.load();
       } catch { /* 忽略 */ }
     };
-  }, [activeDramaId, activeVideoUrl, episodeIndex, nextEpisodeRawUrl, nextPrefetchEpisodeKey, store.proxyPlayback, store.adFilter, altSources.length, selectedSourceIdx]);
+  }, [activeDramaId, activeVideoUrl, episodeIndex, nextEpisodeRawUrl, nextPrefetchEpisodeKey, store.proxyPlayback, store.adFilter, altSources.length, selectedSourceIdx, pokeShortChrome]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.muted = muted;
@@ -1377,7 +1461,9 @@ export default function ShortsPage() {
       <SiteFooter />
 
       {/* ==================== 弹出式沉浸刷流弹窗（滚轮 / ↑↓ / 触摸上下滑连刷，点别处缩为悬浮小窗） ==================== */}
-      {current && (
+      {current && (() => {
+        const showShortChrome = chromeHover || paused || episodeDrawerOpen || sourceDrawerOpen || accelOpen;
+        return (
         <div
           ref={dialogRef}
           tabIndex={-1}
@@ -1387,6 +1473,7 @@ export default function ShortsPage() {
           className="fixed inset-0 z-50 flex flex-col items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md animate-fade-in select-none outline-none"
           onWheel={handleWheel}
           onTouchStart={(e) => {
+            pokeShortChrome();
             touchStartYRef.current = e.touches[0]?.clientY ?? null;
           }}
           onTouchEnd={(e) => {
@@ -1403,9 +1490,24 @@ export default function ShortsPage() {
         >
           <div className="relative h-[84vh] max-h-[800px] w-full max-w-[520px] flex items-center justify-center gap-3">
             {/* 视频主卡 */}
-            <div className="relative w-full h-full rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl">
-              {/* 顶部悬浮信息与缩小/关闭按钮 */}
-              <div className="absolute top-0 inset-x-0 z-10 flex items-center justify-between gap-2 px-3.5 py-2.5 bg-gradient-to-b from-black/75 to-transparent">
+            <div
+              onMouseMove={pokeShortChrome}
+              onMouseEnter={pokeShortChrome}
+              onMouseLeave={() => {
+                if (chromeHideTimerRef.current) clearTimeout(chromeHideTimerRef.current);
+                if (!paused && !accelOpen && !episodeDrawerOpen && !sourceDrawerOpen) {
+                  setChromeHover(false);
+                }
+              }}
+              className="relative w-full h-full rounded-2xl overflow-hidden bg-black border border-white/15 shadow-2xl"
+            >
+              {/* 顶部悬浮信息与缩小/关闭按钮（播放中无鼠标操作自动隐身，鼠标划过即现） */}
+              <div
+                className={cn(
+                  'absolute top-0 inset-x-0 z-10 flex items-center justify-between gap-2 px-3.5 py-2.5 bg-gradient-to-b from-black/75 to-transparent transition-opacity duration-300',
+                  showShortChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                )}
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   {activeIndex !== null && (
                     <span className="text-xs text-white/85 tabular-nums shrink-0">
@@ -1442,6 +1544,7 @@ export default function ShortsPage() {
                   </button>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <PlaybackAccelBadge state={accelState} compact onOpenChange={setAccelOpen} />
                   <button
                     type="button"
                     onClick={minimizeToMiniPlayer}
@@ -1667,8 +1770,13 @@ export default function ShortsPage() {
                 </div>
               )}
 
-              {/* 底部标题浮层 */}
-              <div className="pointer-events-none absolute inset-x-0 bottom-11 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-4 pt-10 pb-3">
+              {/* 底部标题浮层：贴合底边避免悬空截断，并在播放无鼠标操作时自动隐身 */}
+              <div
+                className={cn(
+                  'pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-4 pt-8 pb-12 transition-opacity duration-300',
+                  showShortChrome ? 'opacity-100' : 'opacity-0'
+                )}
+              >
                 <div className="flex items-center gap-1.5 mb-1">
                   {current.typeName && (
                     <span className="px-2 py-0.5 rounded-full bg-accent/25 text-amber-300 text-[10px] font-medium">
@@ -1846,7 +1954,8 @@ export default function ShortsPage() {
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">Esc</kbd> 悬浮小窗</span>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

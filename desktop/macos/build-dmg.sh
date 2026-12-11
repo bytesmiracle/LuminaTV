@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="/tmp/lumina-mac-native"
 SRC_APP_DIR="${1:-/Users/nexa/Downloads/LuminaTV-macOS-arm64 (2)}"
 OUT_DMG="${2:-/Users/nexa/Desktop/LuminaTV-macOS-arm64.dmg}"
-VERSION="${3:-1.2.3}"
+VERSION="${3:-1.2.4}"
 
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/stage"

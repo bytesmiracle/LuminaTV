@@ -14,6 +14,12 @@ import { getVideoPrefetcher } from '@/lib/video-prefetcher';
 import { loadCacheSettings } from '@/lib/video-cache';
 import { useAppStore } from '@/lib/store';
 import { Icon } from './icon';
+import {
+  DEFAULT_ACCEL_STATE,
+  PlaybackAccelBadge,
+  measureBufferedAhead,
+  type PlaybackAccelState,
+} from './playback-accel-badge';
 
 const MIN_WIDTH = 260;
 const MAX_WIDTH = 760;
@@ -64,6 +70,24 @@ function MiniPlayerCard({
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [width, setWidth] = useState<number>(DEFAULT_WIDTH);
   const [paused, setPaused] = useState(false);
+  const [accelState, setAccelState] = useState<PlaybackAccelState>(DEFAULT_ACCEL_STATE);
+  const [miniHovered, setMiniHovered] = useState(false);
+  const [accelOpen, setAccelOpen] = useState(false);
+  const miniHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const pokeMiniHover = () => {
+    setMiniHovered(true);
+    if (miniHoverTimerRef.current) clearTimeout(miniHoverTimerRef.current);
+    miniHoverTimerRef.current = setTimeout(() => {
+      setMiniHovered(false);
+    }, 1800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (miniHoverTimerRef.current) clearTimeout(miniHoverTimerRef.current);
+    };
+  }, []);
 
   // 读取各自上次记忆的小窗宽度
   useEffect(() => {
@@ -135,6 +159,20 @@ function MiniPlayerCard({
     let nativeTimer: ReturnType<typeof setTimeout> | null = null;
     let activeMountUrl = startUrl;
     let lastPrefetchAt = 0;
+    let lastHudAt = 0;
+
+    const syncMiniHud = (force = false) => {
+      if (isLive) return;
+      const now = Date.now();
+      if (!force && now - lastHudAt < 900) return;
+      lastHudAt = now;
+      const ahead = measureBufferedAhead(video);
+      setAccelState((prev) =>
+        Math.round(prev.bufferedAheadSec) === Math.round(ahead)
+          ? prev
+          : { ...prev, bufferedAheadSec: ahead }
+      );
+    };
 
     const ensureMiniPrefetch = (streamUrl: string, curSec: number, horizonOverride?: number) => {
       if (isLive || !streamUrl || isNativeDirectMediaUrl(streamUrl)) return;
@@ -144,6 +182,13 @@ function MiniPlayerCard({
         episodeKey: miniEpisodeKey,
         horizonSeconds: horizonOverride,
         concurrency: 3,
+        onProgress: (stats) => {
+          setAccelState((prev) => ({
+            ...prev,
+            prefetch: stats,
+            bufferedAheadSec: measureBufferedAhead(video),
+          }));
+        },
       });
     };
 
@@ -187,6 +232,7 @@ function MiniPlayerCard({
     const onTimeUpdate = () => {
       if (session.mode === 'vod' && Number.isFinite(video.currentTime)) {
         updateMiniTime('vod', video.currentTime);
+        syncMiniHud(false);
         const now = Date.now();
         if (now - lastPrefetchAt > 25_000) {
           lastPrefetchAt = now;
@@ -214,6 +260,15 @@ function MiniPlayerCard({
       hlsRef.current?.destroy();
       hlsRef.current = null;
       activeMountUrl = srcUrl;
+      if (!isLive) {
+        const rangeProxied = srcUrl.startsWith('/api/proxy');
+        setAccelState({
+          ...DEFAULT_ACCEL_STATE,
+          engine: rangeProxied ? 'range-proxy' : 'native-direct',
+          threads: rangeProxied ? 4 : 1,
+          workerEnabled: false,
+        });
+      }
       if (nativeTimer) {
         clearTimeout(nativeTimer);
         nativeTimer = null;
@@ -259,6 +314,14 @@ function MiniPlayerCard({
 
       if (Hls.isSupported()) {
         const cacheEnabled = !isLive && loadCacheSettings().enabled;
+        if (!isLive) {
+          setAccelState({
+            ...DEFAULT_ACCEL_STATE,
+            engine: cacheEnabled ? 'hls-prefetch' : 'hls-direct',
+            threads: cacheEnabled ? 3 : 1,
+            workerEnabled: true,
+          });
+        }
         const hls = new Hls({
           enableWorker: true,
           backBufferLength: isLive ? 20 : 45,
@@ -267,7 +330,19 @@ function MiniPlayerCard({
           maxBufferSize: (isLive ? 20 : cacheEnabled ? 50 : 25) * 1000 * 1000,
           fragLoadingMaxRetry: 4,
           startPosition: seekTarget > 1 ? seekTarget : -1,
-          ...(!isLive ? { loader: createHlsLoader(Hls, { blockAd: adFilter }) } : null),
+          ...(!isLive
+            ? {
+                loader: createHlsLoader(Hls, {
+                  blockAd: adFilter,
+                  onProbe: (hit) =>
+                    setAccelState((prev) => ({
+                      ...prev,
+                      cacheHits: prev.cacheHits + (hit ? 1 : 0),
+                      cacheMisses: prev.cacheMisses + (hit ? 0 : 1),
+                    })),
+                }),
+              }
+            : null),
         });
         hlsRef.current = hls;
         hls.loadSource(srcUrl);
@@ -463,7 +538,7 @@ function MiniPlayerCard({
         width: `${width}px`,
         maxWidth: 'min(calc(100vw - 16px), max(240px, calc((100vh - 64px) * 1.45)))',
       }}
-      className={`fixed rounded-2xl border-2 bg-surface overflow-hidden transition-shadow ${
+      className={`fixed rounded-2xl border-2 bg-surface transition-shadow ${
         isFront
           ? 'z-[62] border-accent/80 shadow-[0_22px_55px_-10px_rgba(0,0,0,0.82)]'
           : 'z-[60] border-line/80 shadow-[0_14px_38px_-12px_rgba(0,0,0,0.65)]'
@@ -473,7 +548,7 @@ function MiniPlayerCard({
       <div
         onPointerDown={startDrag}
         title="按住拖动悬浮小窗位置（拖拉边角可缩放大小）"
-        className="flex items-center justify-between gap-2 px-3 py-2 border-b border-line bg-surface-raised cursor-grab active:cursor-grabbing select-none touch-none"
+        className="flex items-center justify-between gap-2 px-3 py-2 rounded-t-[14px] border-b border-line bg-surface-raised cursor-grab active:cursor-grabbing select-none touch-none"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <span
@@ -512,25 +587,44 @@ function MiniPlayerCard({
         </div>
       </div>
 
-      {/* 16:9 悬浮视频区 */}
-      <div className="relative aspect-video w-full bg-black">
-        <video
-          ref={videoRef}
-          controls
-          playsInline
-          className="w-full h-full object-contain"
-        />
-        {paused && !isLive && (
-          <button
-            type="button"
-            onClick={() => videoRef.current?.play().catch(() => {})}
-            className="absolute inset-0 flex items-center justify-center bg-black/35 hover:bg-black/25 transition-colors"
-            aria-label="继续播放"
+      {/* 16:9 悬浮视频区（仅内层裁剪圆角，允许加速详情浮层不被小窗底边裁切） */}
+      <div
+        onMouseMove={pokeMiniHover}
+        onMouseEnter={pokeMiniHover}
+        onMouseLeave={() => {
+          if (miniHoverTimerRef.current) clearTimeout(miniHoverTimerRef.current);
+          if (!accelOpen) setMiniHovered(false);
+        }}
+        className="relative aspect-video w-full rounded-b-[14px] bg-black"
+      >
+        <div className="w-full h-full rounded-b-[14px] overflow-hidden">
+          <video
+            ref={videoRef}
+            controls
+            playsInline
+            className="w-full h-full object-contain"
+          />
+          {paused && !isLive && (
+            <button
+              type="button"
+              onClick={() => videoRef.current?.play().catch(() => {})}
+              className="absolute inset-0 flex items-center justify-center bg-black/35 hover:bg-black/25 transition-colors"
+              aria-label="继续播放"
+            >
+              <span className="px-3 py-1.5 rounded-full bg-black/75 border border-white/20 text-xs text-white font-medium shadow-lg">
+                已暂停 · 点击继续播放
+              </span>
+            </button>
+          )}
+        </div>
+        {!isLive && (
+          <div
+            className={`absolute top-2 right-2 z-30 transition-opacity duration-200 ${
+              miniHovered || paused || accelOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
           >
-            <span className="px-3 py-1.5 rounded-full bg-black/75 border border-white/20 text-xs text-white font-medium shadow-lg">
-              已暂停 · 点击继续播放
-            </span>
-          </button>
+            <PlaybackAccelBadge state={accelState} compact onOpenChange={setAccelOpen} />
+          </div>
         )}
       </div>
 
