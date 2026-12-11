@@ -858,8 +858,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                     a.addButton(withTitle: "稍后")
                     let resp = a.runModal()
                     if resp == .alertFirstButtonReturn {
-                        self?.showMainWindow()
-                        self?.webView?.evaluateJavaScript("window.location.href='/'", completionHandler: nil)
+                        self.showMainWindow()
+                        self.webView?.evaluateJavaScript("window.location.href='/'", completionHandler: nil)
                     } else if resp == .alertSecondButtonReturn, let u = URL(string: htmlUrl) {
                         NSWorkspace.shared.open(u)
                     }
