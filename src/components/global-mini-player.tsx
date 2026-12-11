@@ -4,6 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Hls from 'hls.js';
 import { useMiniPlayerStore, type MiniPlayerSession } from '@/lib/mini-player';
+import {
+  buildAccelProxyUrl,
+  createHlsLoader,
+  isNativeDirectMediaUrl,
+  resolvePlayableMediaUrl,
+} from '@/lib/hls-loader';
+import { getVideoPrefetcher } from '@/lib/video-prefetcher';
+import { loadCacheSettings } from '@/lib/video-cache';
 import { useAppStore } from '@/lib/store';
 import { Icon } from './icon';
 
@@ -39,6 +47,7 @@ function MiniPlayerCard({
   const router = useRouter();
   const updateMiniTime = useMiniPlayerStore((s) => s.updateMiniTime);
   const miniPlayerAutoPlay = useAppStore((s) => s.miniPlayerAutoPlay);
+  const adFilter = useAppStore((s) => s.adFilter);
 
   const cardRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -106,14 +115,37 @@ function MiniPlayerCard({
 
     const rawUrl = session.url;
     const proxyPrefix = session.mode === 'live' ? '/api/live/stream?url=' : '/api/proxy?url=';
-    const buildProxy = (u: string) => `${proxyPrefix}${encodeURIComponent(u)}`;
-    const startUrl =
-      session.proxyPlayback && !rawUrl.startsWith('/api/')
-        ? buildProxy(rawUrl)
-        : rawUrl;
+    const buildProxy = (u: string) =>
+      session.mode === 'live' ? `${proxyPrefix}${encodeURIComponent(u)}` : buildAccelProxyUrl(u);
+    const resolvedVod =
+      session.mode === 'live'
+        ? { url: session.proxyPlayback && !rawUrl.startsWith('/api/') ? buildProxy(rawUrl) : rawUrl, proxied: Boolean(session.proxyPlayback) }
+        : resolvePlayableMediaUrl(rawUrl, Boolean(session.proxyPlayback));
+    const startUrl = resolvedVod.url;
+    const miniFallbackUrl = session.proxyPlayback
+      ? null
+      : resolvedVod.proxied
+        ? rawUrl
+        : buildProxy(rawUrl);
+    const miniEpisodeKey = session.shortsId
+      ? `short:${session.shortsId}:${session.shortsEp ?? 0}:mini`
+      : `mini:${session.watchHref || rawUrl}`;
     const seekTarget = session.mode === 'vod' ? Math.max(0, session.currentTime || 0) : 0;
     let restored = false;
     let nativeTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeMountUrl = startUrl;
+    let lastPrefetchAt = 0;
+
+    const ensureMiniPrefetch = (streamUrl: string, curSec: number, horizonOverride?: number) => {
+      if (isLive || !streamUrl || isNativeDirectMediaUrl(streamUrl)) return;
+      getVideoPrefetcher().ensure({
+        m3u8Url: streamUrl,
+        currentTime: curSec,
+        episodeKey: miniEpisodeKey,
+        horizonSeconds: horizonOverride,
+        concurrency: 3,
+      });
+    };
 
     const onLoadedMeta = () => {
       if (session.mode === 'vod' && !restored && seekTarget > 1 && Number.isFinite(video.duration) && seekTarget < video.duration - 1) {
@@ -135,16 +167,40 @@ function MiniPlayerCard({
       }
       setPaused(false);
     };
-    const onPause = () => setPaused(true);
+    const onPlaying = () => {
+      setPaused(false);
+      if (!isLive) getVideoPrefetcher().setThrottled(false);
+    };
+    const onWaiting = () => {
+      if (!isLive) getVideoPrefetcher().setThrottled(true);
+    };
+    const onPause = () => {
+      setPaused(true);
+      if (!isLive) {
+        getVideoPrefetcher().setThrottled(false);
+        if (!video.ended) ensureMiniPrefetch(activeMountUrl, video.currentTime || 0, 0);
+      }
+    };
+    const onSeeked = () => {
+      if (!isLive) ensureMiniPrefetch(activeMountUrl, video.currentTime || 0);
+    };
     const onTimeUpdate = () => {
       if (session.mode === 'vod' && Number.isFinite(video.currentTime)) {
         updateMiniTime('vod', video.currentTime);
+        const now = Date.now();
+        if (now - lastPrefetchAt > 25_000) {
+          lastPrefetchAt = now;
+          ensureMiniPrefetch(activeMountUrl, video.currentTime);
+        }
       }
     };
 
     video.addEventListener('loadedmetadata', onLoadedMeta);
     video.addEventListener('play', onPlay);
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('waiting', onWaiting);
     video.addEventListener('pause', onPause);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('timeupdate', onTimeUpdate);
 
     const isAppleNativeHls =
@@ -152,9 +208,12 @@ function MiniPlayerCard({
       Boolean(video.canPlayType('application/vnd.apple.mpegurl')) &&
       !/Chrome|Chromium|Edg/i.test(navigator.userAgent);
 
-    const mountNative = (srcUrl: string, allowFallback: boolean) => {
+    let remainingFallback = miniFallbackUrl;
+
+    const mountNative = (srcUrl: string) => {
       hlsRef.current?.destroy();
       hlsRef.current = null;
+      activeMountUrl = srcUrl;
       if (nativeTimer) {
         clearTimeout(nativeTimer);
         nativeTimer = null;
@@ -167,15 +226,19 @@ function MiniPlayerCard({
 
       const onErr = () => {
         video.removeEventListener('error', onErr);
-        if (allowFallback && !srcUrl.startsWith('/api/')) {
-          mountNative(buildProxy(rawUrl), false);
+        if (remainingFallback) {
+          const next = remainingFallback;
+          remainingFallback = null;
+          mountNative(next);
         }
       };
       video.addEventListener('error', onErr, { once: true });
-      if (allowFallback && !srcUrl.startsWith('/api/')) {
+      if (remainingFallback && !srcUrl.startsWith('/api/')) {
         nativeTimer = setTimeout(() => {
-          if (video.paused && video.readyState < 2) {
-            mountNative(buildProxy(rawUrl), false);
+          if (video.paused && video.readyState < 2 && remainingFallback) {
+            const next = remainingFallback;
+            remainingFallback = null;
+            mountNative(next);
           }
         }, 5000);
       }
@@ -184,42 +247,58 @@ function MiniPlayerCard({
       if (shouldAutoPlay) video.play().catch(() => {});
     };
 
-    const mountHls = (srcUrl: string, allowProxyFallback: boolean) => {
+    const mountHls = (srcUrl: string) => {
       hlsRef.current?.destroy();
       hlsRef.current = null;
+      activeMountUrl = srcUrl;
 
-      if (/\.(mp4|webm|m4v|mov)(\?|$)/i.test(srcUrl) || srcUrl.startsWith('/api/music/mv') || isAppleNativeHls) {
-        mountNative(srcUrl, allowProxyFallback);
+      if (isNativeDirectMediaUrl(srcUrl) || isAppleNativeHls) {
+        mountNative(srcUrl);
         return;
       }
 
       if (Hls.isSupported()) {
+        const cacheEnabled = !isLive && loadCacheSettings().enabled;
         const hls = new Hls({
           enableWorker: true,
-          maxBufferLength: 20,
-          maxMaxBufferLength: 40,
+          backBufferLength: isLive ? 20 : 45,
+          maxBufferLength: isLive ? 20 : cacheEnabled ? 60 : 25,
+          maxMaxBufferLength: isLive ? 40 : cacheEnabled ? 180 : 45,
+          maxBufferSize: (isLive ? 20 : cacheEnabled ? 50 : 25) * 1000 * 1000,
+          fragLoadingMaxRetry: 4,
           startPosition: seekTarget > 1 ? seekTarget : -1,
+          ...(!isLive ? { loader: createHlsLoader(Hls, { blockAd: adFilter }) } : null),
         });
         hlsRef.current = hls;
         hls.loadSource(srcUrl);
         hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          lastPrefetchAt = Date.now();
+          ensureMiniPrefetch(srcUrl, seekTarget);
+        });
         hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (data.fatal && allowProxyFallback && !srcUrl.startsWith('/api/')) {
-            mountHls(buildProxy(rawUrl), false);
+          if (data.fatal && remainingFallback) {
+            const next = remainingFallback;
+            remainingFallback = null;
+            mountHls(next);
           }
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        mountNative(srcUrl, allowProxyFallback);
+        mountNative(srcUrl);
       }
     };
 
-    mountHls(startUrl, !startUrl.startsWith('/api/'));
+    mountHls(startUrl);
 
     return () => {
       if (nativeTimer) clearTimeout(nativeTimer);
+      if (!isLive) getVideoPrefetcher().stop();
       video.removeEventListener('loadedmetadata', onLoadedMeta);
       video.removeEventListener('play', onPlay);
+      video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('timeupdate', onTimeUpdate);
       hlsRef.current?.destroy();
       hlsRef.current = null;
@@ -230,7 +309,7 @@ function MiniPlayerCard({
       } catch { /* 忽略 */ }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.url, session.mode, session.proxyPlayback, miniPlayerAutoPlay, updateMiniTime]);
+  }, [session.url, session.mode, session.proxyPlayback, miniPlayerAutoPlay, adFilter, updateMiniTime]);
 
   // 拖拽移动 & 拖拽缩放大小
   useEffect(() => {

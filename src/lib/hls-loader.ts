@@ -1,6 +1,62 @@
 import type HlsType from 'hls.js';
 import { stripAdGroups } from './m3u8';
-import { buildSegmentCacheKey, readCachedSegment, touchMeta } from './video-cache';
+import { buildSegmentCacheKey, loadCacheSettings, readCachedSegment, touchMeta } from './video-cache';
+
+/** 从 `/api/proxy?url=...` 或 `/api/live/stream?url=...` 中还原真实上游 URL */
+export function unwrapProxyTargetUrl(url: string): string {
+  if (!url.startsWith('/api/proxy') && !url.startsWith('/api/live/stream')) return url;
+  try {
+    const parsed = new URL(url, 'http://localhost');
+    return parsed.searchParams.get('url') || url;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * 判断是否单文件直链音视频（mp4/webm/mov/mkv 等），含经 `/api/proxy?url=...` 封装后的地址；
+ * 这类文件交给原生 `<video>` 播放，不送入 hls.js。
+ */
+export function isNativeDirectMediaUrl(url: string): boolean {
+  if (url.startsWith('/api/music/mv')) return true;
+  const real = unwrapProxyTargetUrl(url);
+  const pathPart = real.split(/[?#]/, 1)[0];
+  return /\.(mp4|m4v|mov|webm|ogv|ogg|mkv)(?:$)/i.test(pathPart);
+}
+
+/**
+ * 为播放链路决定起播 URL：
+ * - 开启「经服务器中转」或当前在本地桌面/Node 服务端（非 Android 纯静态导出）播直链 mp4/mov/webm 时，
+ *   经 `/api/proxy?url=...&accel=1` 自动启用服务端 4 线程 HTTP Range 分块预拉取；
+ * - 远端局域网客户机在 proxyPlayback 关闭时仍优先直连，避免占用主机上传带宽。
+ */
+export function buildAccelProxyUrl(rawUrl: string): string {
+  if (!rawUrl || rawUrl.startsWith('/api/')) return rawUrl;
+  return `/api/proxy?url=${encodeURIComponent(rawUrl)}${isNativeDirectMediaUrl(rawUrl) ? '&accel=1' : ''}`;
+}
+
+export function resolvePlayableMediaUrl(rawUrl: string, proxyPlayback: boolean): {
+  url: string;
+  proxied: boolean;
+} {
+  if (!rawUrl || rawUrl.startsWith('/api/')) {
+    return { url: rawUrl, proxied: rawUrl.startsWith('/api/') };
+  }
+  if (proxyPlayback) {
+    return { url: buildAccelProxyUrl(rawUrl), proxied: true };
+  }
+  const isLocalNodeDesktop =
+    typeof window !== 'undefined' &&
+    process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname === '::1' ||
+      window.location.hostname === '[::1]');
+  if (isLocalNodeDesktop && isNativeDirectMediaUrl(rawUrl) && loadCacheSettings().enabled) {
+    return { url: buildAccelProxyUrl(rawUrl), proxied: true };
+  }
+  return { url: rawUrl, proxied: false };
+}
 
 /**
  * hls.js loader 工厂：在同一个 loader 里组合「广告过滤」与「片段缓存命中」。

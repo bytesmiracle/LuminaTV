@@ -299,6 +299,13 @@ func runTrayLoop(port int, lan bool, url, iniPath, updateRepo, currentVer, proxy
 
 	activeTrayActions = trayActions{
 		onOpen: func() {
+			if exe, err := os.Executable(); err == nil {
+				c := exec.Command(exe)
+				c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+				if c.Start() == nil {
+					return
+				}
+			}
 			_, _ = openWindow(url)
 		},
 		onLAN: func() {

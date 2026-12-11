@@ -289,15 +289,22 @@ func main() {
 
 	probe := directClient()
 
-	// 1) 已有服务在跑？headless 模式直接退出，普通模式直接开窗，不起第二个服务
+	// 1) 已有服务在跑？headless 模式直接退出，普通模式优先唤醒已打开的原生窗口，否则开窗，不起第二个服务
 	if p := findRunningLuminaTV(probe); p > 0 {
 		url := fmt.Sprintf("http://127.0.0.1:%d", p)
 		if headless {
 			logf("发现已在运行的服务（端口 %d），headless 模式无需重复启动", p)
 			return
 		}
-		logf("发现已在运行的服务（端口 %d），直接打开窗口", p)
-		openWindow(url)
+		if focusRunningNativeWindow() {
+			logf("发现已在运行的应用窗口（端口 %d），已唤醒置顶", p)
+			return
+		}
+		logf("发现已在运行的服务（端口 %d），打开原生应用窗口", p)
+		curVer := readAppVersion(filepath.Join(baseDir, "app"))
+		if !runNativeDesktopApp(cfg, p, url, iniPath, curVer, proxy, nil) {
+			openWindow(url)
+		}
 		return
 	}
 
@@ -422,6 +429,14 @@ func main() {
 	if headless {
 		logf("后台静默模式运行中：%s（局域网访问: %v）", url, cfg.LAN)
 		runTrayLoop(port, cfg.LAN, url, iniPath, cfg.UpdateRepo, currentVer, proxy, procDone)
+		stopServer(cmd, procDone)
+		logf("=== 退出 ===")
+		return
+	}
+
+	// 6) 开窗 + 守候（Windows 优先启动内嵌 WebView2 原生桌面窗；macOS / 兜底分支走原生或独立应用窗）
+	if runNativeDesktopApp(cfg, port, url, iniPath, currentVer, proxy, procDone) {
+		logf("正在停止服务")
 		stopServer(cmd, procDone)
 		logf("=== 退出 ===")
 		return

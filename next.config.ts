@@ -24,7 +24,10 @@ const nextConfig: NextConfig = {
         : undefined,
   trailingSlash: process.env.LUMINA_ANDROID_EXPORT === '1',
   reactStrictMode: true,
-  env: { APP_VERSION: readAppVersion() },
+  env: {
+    APP_VERSION: readAppVersion(),
+    NEXT_PUBLIC_ANDROID_EXPORT: process.env.LUMINA_ANDROID_EXPORT === '1' ? '1' : '0',
+  },
   // 采集站/豆瓣等上游地址在运行时由用户配置，构建期无法枚举，关闭图片优化改用 <img>
   images: { unoptimized: true },
 };

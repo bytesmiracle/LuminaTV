@@ -5,7 +5,12 @@ import Artplayer from 'artplayer';
 import Hls, { type HlsConfig } from 'hls.js';
 
 import { PlaybackRecovery, describeHlsError } from '@/lib/playback-recovery';
-import { createHlsLoader } from '@/lib/hls-loader';
+import {
+  createHlsLoader,
+  isNativeDirectMediaUrl,
+  resolvePlayableMediaUrl,
+  unwrapProxyTargetUrl,
+} from '@/lib/hls-loader';
 import {
   getVideoPrefetcher,
   getNextEpisodePrefetcher,
@@ -477,8 +482,7 @@ export function PlayerShell({
   };
 
   /** mp4/webm 等直链交给原生 video，不经过 hls.js（直播播放器已有同样分支） */
-  const isNativeMediaUrl = (url: string): boolean =>
-    /\.(mp4|m4v|mov|webm|ogv|ogg)(?:[?#]|$)/i.test(url.split(/[?#]/, 1)[0]);
+  const isNativeMediaUrl = (url: string): boolean => isNativeDirectMediaUrl(url);
 
   /** 进度恢复监听：HLS 与原生直链共用，重建链路时只挂一份 */
   const attachRestoreListeners = (video: HTMLVideoElement, mediaUrl: string): (() => void) => {
@@ -534,8 +538,11 @@ export function PlayerShell({
    * 注意：不销毁 ArtPlayer，只重建播放链路，从而保留网页全屏等播放器状态。
    */
   const setupHls = (video: HTMLVideoElement, rawMediaUrl: string, allowProxyFallback: boolean) => {
-    const forceProxy = Boolean(propsRef.current.proxyPlayback) && !rawMediaUrl.startsWith('/api/proxy');
-    const mediaUrl = forceProxy ? `/api/proxy?url=${encodeURIComponent(rawMediaUrl)}` : rawMediaUrl;
+    const forceProxy = Boolean(propsRef.current.proxyPlayback);
+    const resolved = forceProxy && rawMediaUrl.startsWith('/api/')
+      ? { url: rawMediaUrl, proxied: true }
+      : resolvePlayableMediaUrl(rawMediaUrl, forceProxy);
+    const mediaUrl = resolved.url;
     const canFallback = forceProxy ? false : allowProxyFallback;
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
@@ -852,7 +859,12 @@ export function PlayerShell({
       if (!playbackStartedRef.current && !videoErrorRetryUsedRef.current) {
         videoErrorRetryUsedRef.current = true;
         showHint('播放异常，正在重试...');
-        setupHls(art.video, currentMediaUrlRef.current, true);
+        const cur = currentMediaUrlRef.current;
+        const retryUrl =
+          cur.startsWith('/api/proxy') && !propsRef.current.proxyPlayback
+            ? unwrapProxyTargetUrl(cur)
+            : cur;
+        setupHls(art.video, retryUrl, !propsRef.current.proxyPlayback && !retryUrl.startsWith('/api/proxy'));
         return;
       }
       setError('视频播放失败，请尝试其他视频源');

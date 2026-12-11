@@ -165,6 +165,7 @@ function HomeContent() {
   const [adultFilter, setAdultFilter] = useState<SearchAdultFilter>('exclude');
   const [adultRegion, setAdultRegion] = useState<AdultRegionFilter>('all');
   const [sortMode, setSortMode] = useState<SearchSortMode>('relevance');
+  const [includeFuzzy, setIncludeFuzzy] = useState(false);
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
@@ -308,10 +309,29 @@ function HomeContent() {
   // 跨源同名聚合：同名影片合并为一张卡片，展开后可选择具体来源
   const groups = useMemo(() => aggregateResults(list), [list]);
 
+  // 分离「片名命中关键词」与「源站兜底/无关模糊返回」：默认只展示与查询相关影片，
+  // 避免采集站搜索降级返回最新入库列表时污染年份计数与筛选标签（如搜新片出现上百条无关 2026 条目）
+  const { relevantGroups, fuzzyGroups } = useMemo(() => {
+    const q = urlQuery.trim();
+    if (!q) return { relevantGroups: groups, fuzzyGroups: [] as typeof groups };
+    const rel: typeof groups = [];
+    const fuz: typeof groups = [];
+    for (const g of groups) {
+      if (isRelevant(g.name, q)) rel.push(g);
+      else fuz.push(g);
+    }
+    return { relevantGroups: rel, fuzzyGroups: fuz };
+  }, [groups, urlQuery]);
+
+  const scopedGroups = useMemo(
+    () => (includeFuzzy ? groups : relevantGroups),
+    [includeFuzzy, groups, relevantGroups]
+  );
+
   // 先按成人源筛选 + 成人五分区过滤出当前可见分组，再据此动态生成「类型 / 年代 / 地区」筛选标签
   const adultFilteredGroups = useMemo(() => {
-    const out: typeof groups = [];
-    for (const g of groups) {
+    const out: typeof scopedGroups = [];
+    for (const g of scopedGroups) {
       let items = g.items;
       if (adultFilter === 'exclude') {
         items = items.filter((i) => !isAdultItem(i));
@@ -325,7 +345,7 @@ function HomeContent() {
       out.push(items.length === g.items.length ? g : { ...g, items });
     }
     return out;
-  }, [groups, adultFilter, adultRegion]);
+  }, [scopedGroups, adultFilter, adultRegion]);
 
   // 动态提取当前可见结果中的类型、年份、地区选项
   const { availableTypes, availableYears, availableAreas } = useMemo(() => {
@@ -416,7 +436,7 @@ function HomeContent() {
     router.push('/?tab=discover', { scroll: false });
   };
 
-  // 搜索词变化时重置所有二次筛选
+  // 搜索词变化时重置所有二次筛选与模糊展示开关
   useEffect(() => {
     setTypeFilter('all');
     setYearFilter('all');
@@ -425,6 +445,7 @@ function HomeContent() {
     setAdultFilter('exclude');
     setAdultRegion('all');
     setSortMode('relevance');
+    setIncludeFuzzy(false);
   }, [urlQuery]);
 
   // 分批渲染：新一次搜索或筛选变化时重置回首批
@@ -560,19 +581,38 @@ function HomeContent() {
                 ) : (
                   searchQuery.data && (
                     <span className="text-faint">
-                      （{groups.length} 部影片 · {list.length} 条结果{failures.length > 0 && `，${failures.length} 个源失败`}）
+                      （{scopedGroups.length} 部{includeFuzzy ? '结果' : '精确匹配'}
+                      {!includeFuzzy && fuzzyGroups.length > 0 && ` · 已折叠 ${fuzzyGroups.length} 部模糊/兜底条目`}
+                      {failures.length > 0 && `，${failures.length} 个源失败`}）
                     </span>
                   )
                 )}
               </h2>
-              <button
-                type="button"
-                onClick={clearSearchToDiscover}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line bg-chip text-xs text-muted hover:text-accent hover:border-accent/50 transition-colors shrink-0"
-              >
-                <Icon name="close" className="w-3.5 h-3.5" />
-                清空搜索 · 返回分类
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {fuzzyGroups.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setIncludeFuzzy((v) => !v)}
+                    className={cn(
+                      'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs transition-colors',
+                      includeFuzzy
+                        ? 'bg-accent/15 border-accent/50 text-accent font-medium'
+                        : 'border-line bg-chip text-muted hover:text-content hover:border-accent/40'
+                    )}
+                    title="部分采集站在无精准结果时会返回站内最新列表；默认仅展示片名命中关键词的影片"
+                  >
+                    {includeFuzzy ? '仅看精确匹配' : `显示模糊结果 (+${fuzzyGroups.length})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearSearchToDiscover}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-line bg-chip text-xs text-muted hover:text-accent hover:border-accent/50 transition-colors"
+                >
+                  <Icon name="close" className="w-3.5 h-3.5" />
+                  清空搜索 · 返回分类
+                </button>
+              </div>
             </div>
 
             {failures.length > 0 && (
@@ -603,7 +643,7 @@ function HomeContent() {
 
             {querySources.length === 0 ? (
               <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
-            ) : list.length > 0 ? (
+            ) : scopedGroups.length > 0 ? (
               <>
                 {/* 二次多维过滤面板（与首页多维筛选同款风格） */}
                 <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-3 mb-4 space-y-2.5 text-xs">
@@ -718,8 +758,8 @@ function HomeContent() {
                       {SEARCH_QUALITY_OPTIONS.map((opt) => {
                         const count =
                           opt.value === 'all'
-                            ? groups.length
-                            : groups.filter((g) => groupMatchesQuality(g.items, qualityMap, opt.value)).length;
+                            ? scopedGroups.length
+                            : scopedGroups.filter((g) => groupMatchesQuality(g.items, qualityMap, opt.value)).length;
                         return (
                           <button
                             key={opt.value}
@@ -775,10 +815,10 @@ function HomeContent() {
                         {SEARCH_ADULT_OPTIONS.map((opt) => {
                           const count =
                             opt.value === 'include'
-                              ? groups.length
+                              ? scopedGroups.length
                               : opt.value === 'exclude'
-                                ? groups.filter((g) => !g.items.every(isAdultItem)).length
-                                : groups.filter((g) => g.items.some(isAdultItem)).length;
+                                ? scopedGroups.filter((g) => !g.items.every(isAdultItem)).length
+                                : scopedGroups.filter((g) => g.items.some(isAdultItem)).length;
                           return (
                             <button
                               key={opt.value}
@@ -797,14 +837,14 @@ function HomeContent() {
                         })}
                       </div>
 
-                      {adultFilter !== 'exclude' && groups.some((g) => g.items.some(isAdultItem)) && (
+                      {adultFilter !== 'exclude' && scopedGroups.some((g) => g.items.some(isAdultItem)) && (
                         <div className="flex flex-wrap items-center gap-1">
                           <span className="text-faint shrink-0 w-11">分区:</span>
                           {ADULT_REGION_OPTIONS.map((opt) => {
                             const count =
                               opt.value === 'all'
-                                ? groups.filter((g) => g.items.some(isAdultItem)).length
-                                : groups.filter((g) =>
+                                ? scopedGroups.filter((g) => g.items.some(isAdultItem)).length
+                                : scopedGroups.filter((g) =>
                                     g.items.some((i) => isAdultItem(i) && classifyAdultRegion(i) === opt.value)
                                   ).length;
                             return (
@@ -861,6 +901,22 @@ function HomeContent() {
               </>
             ) : isSearching ? (
               <ResultsSkeleton />
+            ) : fuzzyGroups.length > 0 ? (
+              <EmptyState
+                icon="search"
+                title={`暂未搜到片名包含「${urlQuery}」的片源`}
+                description={`采集站返回了 ${fuzzyGroups.length} 部非精确匹配的兜底/最新列表（如刚上映新片通常暂未入库）。`}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setIncludeFuzzy(true)}
+                    className="btn-ghost btn-sm border border-line"
+                  >
+                    仍要查看模糊结果 ({fuzzyGroups.length})
+                  </button>
+                }
+                className="!py-16"
+              />
             ) : (
               <EmptyState
                 icon="search"

@@ -13,7 +13,14 @@ import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
 import { useMiniPlayerStore } from '@/lib/mini-player';
 import { useLiveProbe, type ProbeResult } from '@/components/use-live-probe';
-import { createHlsLoader } from '@/lib/hls-loader';
+import {
+  buildAccelProxyUrl,
+  createHlsLoader,
+  isNativeDirectMediaUrl,
+  resolvePlayableMediaUrl,
+} from '@/lib/hls-loader';
+import { getNextEpisodePrefetcher, getVideoPrefetcher } from '@/lib/video-prefetcher';
+import { loadCacheSettings } from '@/lib/video-cache';
 import { isSlowSource } from '@/lib/live-channel-filter';
 import {
   buildShortsFeedCacheKey,
@@ -766,8 +773,21 @@ export default function ShortsPage() {
     };
   }, [current, currentEpisodes, goNext, goPrev, minimizeToMiniPlayer, togglePlayPause]);
 
-  // 挂载弹窗内当前视频流（支持多集短剧切换 + HLS & MP4 + 自动代理兜底 + 多源故障自动切换）
+  // 挂载弹窗内当前视频流（支持多集短剧切换 + HLS 多线程预取 / MP4 Range 并发加速 + 自动代理兜底 + 多源故障自动切换）
   const activeDramaId = current?.id ?? '';
+  const nextEpisodeRawUrl =
+    currentEpisodes && episodeIndex + 1 < currentEpisodes.length
+      ? currentEpisodes[episodeIndex + 1]
+      : activeIndex !== null && filteredItems[activeIndex + 1]
+        ? filteredItems[activeIndex + 1].episodes?.[0] || filteredItems[activeIndex + 1].videoUrl || ''
+        : '';
+  const nextPrefetchEpisodeKey =
+    currentEpisodes && episodeIndex + 1 < currentEpisodes.length
+      ? `short:${activeDramaId}:${episodeIndex + 1}:${selectedSourceIdx}`
+      : activeIndex !== null && filteredItems[activeIndex + 1]
+        ? `short:${filteredItems[activeIndex + 1].id}:0:0`
+        : '';
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !activeDramaId || !activeVideoUrl) return;
@@ -776,9 +796,50 @@ export default function ShortsPage() {
     streamReadyRef.current = false;
     setPaused(false);
     const rawUrl = activeVideoUrl;
-    const proxyOf = (u: string) => `/api/proxy?url=${encodeURIComponent(u)}`;
-    const startUrl = store.proxyPlayback && !rawUrl.startsWith('/api/') ? proxyOf(rawUrl) : rawUrl;
-    let directFallbackUsed = startUrl.startsWith('/api/');
+    const proxyOf = (u: string) => buildAccelProxyUrl(u);
+    const resolvedStart = resolvePlayableMediaUrl(rawUrl, store.proxyPlayback);
+    const startUrl = resolvedStart.url;
+    let fallbackTarget: string | null = store.proxyPlayback
+      ? null
+      : resolvedStart.proxied
+        ? rawUrl
+        : proxyOf(rawUrl);
+
+    const episodeKey = `short:${activeDramaId}:${episodeIndex}:${selectedSourceIdx}`;
+    let activeMountUrl = startUrl;
+    let lastPrefetchEnsureAt = 0;
+
+    const ensureNextPrefetch = (currentStreamUrl: string) => {
+      if (!nextEpisodeRawUrl || !nextPrefetchEpisodeKey) return;
+      if (isNativeDirectMediaUrl(nextEpisodeRawUrl)) return;
+      const alignedNext =
+        (store.proxyPlayback || currentStreamUrl.startsWith('/api/')) && !nextEpisodeRawUrl.startsWith('/api/')
+          ? proxyOf(nextEpisodeRawUrl)
+          : nextEpisodeRawUrl;
+      getNextEpisodePrefetcher().ensure({
+        m3u8Url: alignedNext,
+        currentTime: 0,
+        episodeKey: nextPrefetchEpisodeKey,
+        horizonSeconds: 90,
+        concurrency: 2,
+      });
+    };
+
+    const ensureShortPrefetch = (streamUrl: string, timeSec: number, horizonOverride?: number) => {
+      if (!streamUrl || isNativeDirectMediaUrl(streamUrl)) return;
+      getVideoPrefetcher().ensure({
+        m3u8Url: streamUrl,
+        currentTime: timeSec,
+        episodeKey,
+        horizonSeconds: horizonOverride,
+        concurrency: 4,
+        onProgress: (stats) => {
+          if (stats.state === 'done') {
+            ensureNextPrefetch(streamUrl);
+          }
+        },
+      });
+    };
 
     const seekSec = initialStartTimeRef.current;
     initialStartTimeRef.current = 0;
@@ -800,12 +861,34 @@ export default function ShortsPage() {
     const onPlaying = () => {
       setPaused(false);
       markReady();
+      getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
+    };
+    const onWaiting = () => {
+      getVideoPrefetcher().setThrottled(true);
+      getNextEpisodePrefetcher().setThrottled(true);
     };
     const onCanPlay = () => markReady();
-    const onPause = () => setPaused(true);
+    const onPause = () => {
+      setPaused(true);
+      getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
+      if (!video.ended) {
+        ensureShortPrefetch(activeMountUrl, video.currentTime || 0, 0);
+      }
+    };
+    const onSeeked = () => {
+      ensureShortPrefetch(activeMountUrl, video.currentTime || 0);
+    };
     const onTimeUpdate = () => {
-      currentTimeRef.current = video.currentTime || 0;
-      if ((video.currentTime || 0) > 0.1) markReady();
+      const cur = video.currentTime || 0;
+      currentTimeRef.current = cur;
+      if (cur > 0.1) markReady();
+      const now = Date.now();
+      if (now - lastPrefetchEnsureAt > 18_000) {
+        lastPrefetchEnsureAt = now;
+        ensureShortPrefetch(activeMountUrl, cur);
+      }
     };
     const onLoadedMeta = () => {
       if (seekSec > 1 && Number.isFinite(video.duration) && seekSec < video.duration - 1) {
@@ -816,15 +899,19 @@ export default function ShortsPage() {
     };
     video.addEventListener('play', onPlay);
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('waiting', onWaiting);
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
 
-    const mount = (srcUrl: string, allowFallback: boolean) => {
+    const mount = (srcUrl: string) => {
       hlsRef.current?.destroy();
       hlsRef.current = null;
+      getVideoPrefetcher().stop();
       clearStartupTimer();
+      activeMountUrl = srcUrl;
 
       if (altSources.length > 1) {
         startupTimer = window.setTimeout(() => {
@@ -834,7 +921,7 @@ export default function ShortsPage() {
         }, 7500);
       }
 
-      if (/\.(mp4|webm|m4v|mov)(\?|$)/i.test(srcUrl)) {
+      if (isNativeDirectMediaUrl(srcUrl)) {
         video.src = srcUrl;
         video.load();
         video.play().catch(() => {});
@@ -843,10 +930,14 @@ export default function ShortsPage() {
 
       if (Hls.isSupported()) {
         const fastFail = altSources.length > 1;
+        const cacheEnabled = loadCacheSettings().enabled;
         const hls = new Hls({
           enableWorker: true,
-          maxBufferLength: 15,
-          maxMaxBufferLength: 30,
+          backBufferLength: 45,
+          maxBufferLength: cacheEnabled ? 90 : 30,
+          maxMaxBufferLength: cacheEnabled ? 300 : 60,
+          maxBufferSize: (cacheEnabled ? 60 : 30) * 1000 * 1000,
+          fragLoadingMaxRetry: 4,
           startPosition: seekSec > 1 ? seekSec : -1,
           ...(fastFail
             ? {
@@ -875,11 +966,14 @@ export default function ShortsPage() {
         hls.attachMedia(video);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           video.play().catch(() => {});
+          lastPrefetchEnsureAt = Date.now();
+          ensureShortPrefetch(srcUrl, Math.max(0, seekSec));
         });
         hls.on(Hls.Events.ERROR, (_e, data) => {
-          if (data.fatal && allowFallback && !srcUrl.startsWith('/api/')) {
-            directFallbackUsed = true;
-            mount(proxyOf(rawUrl), false);
+          if (data.fatal && fallbackTarget) {
+            const nextUrl = fallbackTarget;
+            fallbackTarget = null;
+            mount(nextUrl);
           } else if (data.fatal) {
             clearStartupTimer();
             if (!switchNextRef.current('当前短剧线路失败，已自动切换下一来源')) {
@@ -895,9 +989,10 @@ export default function ShortsPage() {
     };
 
     const onVideoError = () => {
-      if (!directFallbackUsed && !rawUrl.startsWith('/api/')) {
-        directFallbackUsed = true;
-        mount(proxyOf(rawUrl), false);
+      if (fallbackTarget) {
+        const nextUrl = fallbackTarget;
+        fallbackTarget = null;
+        mount(nextUrl);
         return;
       }
       clearStartupTimer();
@@ -907,14 +1002,18 @@ export default function ShortsPage() {
     };
     video.addEventListener('error', onVideoError);
 
-    mount(startUrl, !startUrl.startsWith('/api/'));
+    mount(startUrl);
 
     return () => {
       clearStartupTimer();
+      getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
       video.removeEventListener('play', onPlay);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
       video.removeEventListener('error', onVideoError);
@@ -926,7 +1025,7 @@ export default function ShortsPage() {
         video.load();
       } catch { /* 忽略 */ }
     };
-  }, [activeDramaId, activeVideoUrl, store.proxyPlayback, store.adFilter, altSources.length, selectedSourceIdx]);
+  }, [activeDramaId, activeVideoUrl, episodeIndex, nextEpisodeRawUrl, nextPrefetchEpisodeKey, store.proxyPlayback, store.adFilter, altSources.length, selectedSourceIdx]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.muted = muted;

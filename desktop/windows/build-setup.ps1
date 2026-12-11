@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "1.2.2",
+  [string]$Version = "1.2.3",
   [string]$SrcDir = "f:\VibeCoding\12聚合影视\dist\LuminaTV-Windows-x64",
   [string]$OutFile = "f:\VibeCoding\12聚合影视\dist\LuminaTV-Setup-Windows-x64.exe",
   [string]$CertVaultDir = "J:\nexatunnel-秘密基地\LuminaTV"

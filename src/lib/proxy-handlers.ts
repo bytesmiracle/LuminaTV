@@ -3,6 +3,11 @@ import { guardRequest, jsonError } from '@/lib/api-guard';
 import { checkLiveUrlAllowed, isValidProxyUrl } from '@/lib/ssrf';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
+import {
+  createMultiRangeReadableStream,
+  parseContentRangeHeader,
+  planInitialRangeProbe,
+} from '@/lib/proxy-range-stream';
 
 /**
  * 代理目标地址的两种传入形式：
@@ -104,7 +109,18 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   } catch { /* 忽略非法 URL */ }
 
   const range = req.headers.get('range');
-  if (range) headers.Range = range;
+  const forceAccel = (() => {
+    try { return new URL(req.url).searchParams.get('accel') === '1'; } catch { return false; }
+  })();
+  const rangeProbe = planInitialRangeProbe(req, targetUrl, {
+    isM3u8Url: isM3u8TargetUrl(targetUrl),
+    forceAccel,
+  });
+  if (rangeProbe.enabled && rangeProbe.probeRange) {
+    headers.Range = rangeProbe.probeRange;
+  } else if (range) {
+    headers.Range = range;
+  }
 
   let response: Response | undefined;
   let finalUrl = targetUrl;
@@ -135,6 +151,21 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
       }
     }
   }
+  // 部分古早源对主动注入的试探 Range 返回 416：退回无 Range 直请求
+  if (response && response.status === 416 && rangeProbe.injected) {
+    try { await response.body?.cancel(); } catch { /* 忽略 */ }
+    const plainHeaders = { ...headers };
+    delete plainHeaders.Range;
+    try {
+      const retry = await fetchWithSafeRedirects(
+        targetUrl,
+        { headers: plainHeaders, signal: req.signal },
+        { headerTimeoutMs: TIMEOUT_MS }
+      );
+      response = retry.res;
+      finalUrl = retry.finalUrl;
+    } catch { /* 保留原响应 */ }
+  }
   if (!response) {
     return new NextResponse(
       `代理请求失败: ${lastError instanceof Error ? lastError.message : '未知错误'}`,
@@ -160,11 +191,86 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
     });
   }
 
-  // 其余（图片 / JSON / 分片 / key）流式透传
+  // 多线程 HTTP Range 分块预拉取加速（直链 mp4/mov/webm 等单文件音视频）
+  const contentRange = rangeProbe.enabled
+    ? parseContentRangeHeader(response.headers.get('content-range'))
+    : null;
+  const streamableMedia =
+    !contentType.startsWith('image/') &&
+    !contentType.startsWith('text/') &&
+    !contentType.includes('json');
+
+  if (
+    rangeProbe.enabled &&
+    streamableMedia &&
+    response.status === 206 &&
+    contentRange &&
+    contentRange.start === rangeProbe.start &&
+    contentRange.end < contentRange.total - 1 &&
+    response.body
+  ) {
+    const chunkBaseHeaders = { ...headers };
+    delete chunkBaseHeaders.Range;
+    const multiBody = createMultiRangeReadableStream({
+      initialBody: response.body,
+      initialEnd: contentRange.end,
+      total: contentRange.total,
+      upstreamSignal: req.signal,
+      fetchChunk: async (cStart, cEnd, sig) => {
+        const res = await fetchWithSafeRedirects(
+          finalUrl,
+          {
+            headers: {
+              ...chunkBaseHeaders,
+              Range: `bytes=${cStart}-${cEnd}`,
+            },
+            signal: sig,
+          },
+          { headerTimeoutMs: TIMEOUT_MS }
+        );
+        return res.res;
+      },
+    });
+
+    const outHeaders = new Headers();
+    for (const name of ['content-type', 'etag', 'last-modified']) {
+      const v = response.headers.get(name);
+      if (v) outHeaders.set(name, v);
+    }
+    outHeaders.set('Accept-Ranges', 'bytes');
+    if (!response.headers.get('content-encoding')) {
+      outHeaders.set('Content-Length', String(contentRange.total - rangeProbe.start));
+    }
+    outHeaders.set('Cache-Control', 'public, max-age=3600');
+    outHeaders.set('Access-Control-Allow-Origin', '*');
+
+    if (rangeProbe.injected) {
+      return new NextResponse(multiBody, { status: 200, headers: outHeaders });
+    }
+    outHeaders.set('Content-Range', `bytes ${rangeProbe.start}-${contentRange.total - 1}/${contentRange.total}`);
+    return new NextResponse(multiBody, { status: 206, headers: outHeaders });
+  }
+
+  // 其余（图片 / JSON / 小文件整包 / 不支持 Range 的直传源）流式透传
   const outHeaders = new Headers();
   for (const name of ['content-type', 'accept-ranges', 'content-range', 'etag', 'last-modified']) {
     const v = response.headers.get(name);
     if (v) outHeaders.set(name, v);
+  }
+  // 主动注入试探 Range 时若整文件已在首块内完整返回，按 200 完整文件响应输出
+  let outStatus = response.status;
+  if (
+    rangeProbe.injected &&
+    response.status === 206 &&
+    contentRange &&
+    contentRange.start === 0 &&
+    contentRange.end >= contentRange.total - 1
+  ) {
+    outStatus = 200;
+    outHeaders.delete('content-range');
+    if (!response.headers.get('content-encoding')) {
+      outHeaders.set('Content-Length', String(contentRange.total));
+    }
   }
   // fetch 会自动解压，转发时必须去掉长度相关头避免浏览器二次解压
   // 图片基本不变：长缓存交给浏览器与边缘 CDN（分片 / key 仍保守 1 小时）
@@ -175,7 +281,7 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   outHeaders.set('Access-Control-Allow-Origin', '*');
 
   return new NextResponse(response.body, {
-    status: response.status,
+    status: outStatus,
     headers: outHeaders,
   });
 }

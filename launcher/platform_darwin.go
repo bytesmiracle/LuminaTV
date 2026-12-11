@@ -257,3 +257,11 @@ func resolveBaseDir(exe string) string {
 	}
 	return d
 }
+
+func focusRunningNativeWindow() bool {
+	return false
+}
+
+func runNativeDesktopApp(_ appConfig, _ int, _, _, _, _ string, _ <-chan error) bool {
+	return false
+}
