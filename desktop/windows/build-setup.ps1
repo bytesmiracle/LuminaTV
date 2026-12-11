@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$Version = "1.2.1",
+  [string]$Version = "1.2.2",
   [string]$SrcDir = "f:\VibeCoding\12聚合影视\dist\LuminaTV-Windows-x64",
   [string]$OutFile = "f:\VibeCoding\12聚合影视\dist\LuminaTV-Setup-Windows-x64.exe",
   [string]$CertVaultDir = "J:\nexatunnel-秘密基地\LuminaTV"
@@ -33,6 +33,11 @@ function Sign-Binary([string]$FilePath, $Cert) {
     $res = Set-AuthenticodeSignature -FilePath $FilePath -Certificate $Cert -HashAlgorithm SHA256
   }
   Write-Host ("Signed {0}: Status={1} Thumbprint={2}" -f (Split-Path -Leaf $FilePath), $res.Status, $Cert.Thumbprint)
+}
+
+$appStageDir = Join-Path $SrcDir "app"
+if (Test-Path $appStageDir) {
+  Set-Content -Path (Join-Path $appStageDir "lumina-version.txt") -Value $Version -NoNewline -Encoding UTF8
 }
 
 $signCert = Load-CodeSignCert

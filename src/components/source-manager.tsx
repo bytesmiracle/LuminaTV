@@ -45,6 +45,7 @@ import { formatRelativeTime, hostnameOf, validateSourceUrl, cn } from '@/lib/uti
 import { exportConfig, importConfig } from '@/lib/db';
 import { PERSIST_KEY } from '@/lib/persist-storage';
 import { getCurrentAppVersion } from '@/lib/app-version';
+import type { UpdaterStatus } from '@/lib/auto-updater';
 import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from './auth';
 import { api } from '@/lib/client-api';
@@ -357,6 +358,134 @@ function SecurityPanel({ onLocked }: { onLocked: () => void }) {
           </button>
         </div>
       </form>
+
+      <UpdaterStatusCard />
+    </div>
+  );
+}
+
+/** 版本与在线自动更新卡片：随时手动查新版本、查看下载进度或一键安装重启 */
+function UpdaterStatusCard() {
+  const { toast } = useToast();
+  const [status, setStatus] = useState<UpdaterStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [applying, setApplying] = useState(false);
+
+  const loadStatus = useCallback(async (force = false) => {
+    setChecking(true);
+    try {
+      const res = await fetch(force ? '/api/updater?force=1' : '/api/updater', { cache: 'no-store' });
+      if (res.ok) {
+        setStatus((await res.json()) as UpdaterStatus);
+      }
+    } catch {
+      /* 忽略 */
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStatus(false);
+  }, [loadStatus]);
+
+  useEffect(() => {
+    if (status?.state !== 'downloading') return;
+    const t = window.setInterval(() => void loadStatus(false), 2000);
+    return () => window.clearInterval(t);
+  }, [status?.state, loadStatus]);
+
+  const handleApply = async () => {
+    setApplying(true);
+    try {
+      const res = await fetch('/api/updater', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'apply' }),
+      });
+      const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        toast(data.message || data.error || '启动更新失败', 'error');
+        setApplying(false);
+        return;
+      }
+      toast(data.message || '正在安装更新并重启...', 'success');
+      const waitReconnect = window.setInterval(async () => {
+        try {
+          const ping = await fetch('/api/status', { cache: 'no-store' });
+          if (ping.ok) {
+            window.clearInterval(waitReconnect);
+            window.location.reload();
+          }
+        } catch { /* 重启等待 */ }
+      }, 1500);
+      window.setTimeout(() => window.clearInterval(waitReconnect), 90_000);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '更新请求失败', 'error');
+      setApplying(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 rounded-xl border border-line bg-surface/40 p-4 sm:p-5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <SectionTitle title="版本与自动更新" />
+          <p className="text-[11px] text-muted mt-0.5">
+            当前版本：<span className="font-mono font-semibold text-content">v{status?.currentVersion || getCurrentAppVersion()}</span>
+            {status?.latestVersion && ` · 最新版本：v${status.latestVersion}`}
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={checking || applying}
+          onClick={() => void loadStatus(true)}
+          className="btn-ghost btn-sm shrink-0 text-xs"
+        >
+          {checking ? '检查中…' : '立即检查更新'}
+        </button>
+      </div>
+
+      {status?.state === 'up-to-date' && (
+        <p className="text-[11px] text-emerald-400">当前已是最新版本，检测到新版本后将自动在后台静默预下载。</p>
+      )}
+      {status?.state === 'downloading' && (
+        <div className="space-y-1.5">
+          <div className="flex justify-between text-[11px] text-muted tabular-nums">
+            <span>正在后台下载新版本 v{status.latestVersion}...</span>
+            <span>{status.progress}%</span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-chip overflow-hidden">
+            <div className="h-full bg-accent transition-all" style={{ width: `${Math.max(5, status.progress)}%` }} />
+          </div>
+        </div>
+      )}
+      {status?.error && (
+        <p className="text-[11px] text-danger">{status.error}</p>
+      )}
+      {!status?.canSelfUpdate && status?.selfUpdateHint && (
+        <p className="text-[11px] text-amber-400">{status.selfUpdateHint}</p>
+      )}
+      {status?.state === 'ready' && status.latestVersion && status.canSelfUpdate && (
+        <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-3 py-2">
+          <span className="text-emerald-300">新版本 v{status.latestVersion} 安装包已就绪</span>
+          <button
+            type="button"
+            disabled={applying}
+            onClick={() => void handleApply()}
+            className="btn-primary btn-sm shrink-0"
+          >
+            {applying ? '正在重启更新...' : '立即更新并重启'}
+          </button>
+        </div>
+      )}
+      {status?.latestVersion && !status.canSelfUpdate && status.releaseUrl && (
+        <div className="flex justify-end">
+          <a href={status.releaseUrl} target="_blank" rel="noreferrer" className="btn-primary btn-sm">
+            前往 GitHub 下载 v{status.latestVersion}
+          </a>
+        </div>
+      )}
     </div>
   );
 }

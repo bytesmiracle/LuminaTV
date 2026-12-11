@@ -852,10 +852,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                 DispatchQueue.main.async {
                     let a = NSAlert()
                     a.messageText = "发现新版本 \(tag)"
-                    a.informativeText = "当前版本：v\(current)\n最新版本：\(tag)\n\n是否前往 GitHub 下载页面更新？"
-                    a.addButton(withTitle: "前往下载")
+                    a.informativeText = "当前版本：v\(current)\n最新版本：\(tag)\n\n推荐直接在页面顶部点击「新版本 \(tag) · 点击更新」进行一键应用内自动更新（无需重新触发安全验证）；也可前往 GitHub 下载页面。"
+                    a.addButton(withTitle: "在应用内查看更新")
+                    a.addButton(withTitle: "前往 GitHub 下载")
                     a.addButton(withTitle: "稍后")
-                    if a.runModal() == .alertFirstButtonReturn, let u = URL(string: htmlUrl) {
+                    let resp = a.runModal()
+                    if resp == .alertFirstButtonReturn {
+                        self?.showMainWindow()
+                        self?.webView?.evaluateJavaScript("window.location.href='/'", completionHandler: nil)
+                    } else if resp == .alertSecondButtonReturn, let u = URL(string: htmlUrl) {
                         NSWorkspace.shared.open(u)
                     }
                 }

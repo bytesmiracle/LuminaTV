@@ -1,8 +1,20 @@
 import { NextResponse } from 'next/server';
 import { guardAdminRequest, guardRequest } from '@/lib/api-guard';
-import { applyUpdateAndRestart, checkForUpdates, getUpdaterStatus } from '@/lib/auto-updater';
+import { isSettingsOnlyAuth } from '@/lib/auth';
+import { applyUpdateAndRestart, checkForUpdates, detectInstallTarget, getUpdaterStatus } from '@/lib/auto-updater';
 
 export const runtime = 'nodejs';
+
+function isLocalDesktopLoopback(req: Request): boolean {
+  try {
+    if (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip')) return false;
+    const hostHeader = (req.headers.get('host') || '').toLowerCase();
+    const hostName = hostHeader.split(':')[0];
+    return hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '[::1]';
+  } catch {
+    return false;
+  }
+}
 
 /**
  * GET /api/updater
@@ -25,11 +37,15 @@ export async function GET(req: Request) {
 /**
  * POST /api/updater
  * - { action: 'check' }：强制检查并启动后台下载
- * - { action: 'apply' }：使用已预下载好的安装包自我更新并重启应用（仅管理员）
+ * - { action: 'apply' }：使用已预下载好的安装包自我更新并重启应用（桌面端本机环回直通，局域网仍需管理员权限）
  */
 export async function POST(req: Request) {
-  const guarded = guardAdminRequest(req);
-  if (guarded) return guarded;
+  const allowLocalDesktop =
+    isSettingsOnlyAuth() && detectInstallTarget().canSelfUpdate && isLocalDesktopLoopback(req);
+  if (!allowLocalDesktop) {
+    const guarded = guardAdminRequest(req);
+    if (guarded) return guarded;
+  }
   let body: { action?: string } = {};
   try {
     body = (await req.json()) as { action?: string };

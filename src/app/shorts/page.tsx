@@ -23,7 +23,7 @@ import {
 } from '@/lib/smart-cache';
 import { LIVE_PROBE_TTL_MS, resolveSource, useAppStore } from '@/lib/store';
 import { isAdultSourceConfig } from '@/lib/adult-filter';
-import type { ShortFeedItem, SourceConfig } from '@/lib/types';
+import type { ShortFeedItem, ShortSourceVariant, SourceConfig } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
 
 type ShortCategory = 'all' | 'liveaction' | 'urban' | 'ancient' | 'anime2d3d' | 'adult' | 'adult_ai';
@@ -82,11 +82,14 @@ export default function ShortsPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [episodeIndex, setEpisodeIndex] = useState(0);
+  const [selectedSourceIdx, setSelectedSourceIdx] = useState(0);
   const [episodeDrawerOpen, setEpisodeDrawerOpen] = useState(false);
+  const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false);
   const [restoredShort, setRestoredShort] = useState<ShortFeedItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [streamStatusMsg, setStreamStatusMsg] = useState<string | null>(null);
   const [customFeedUrl, setCustomFeedUrl] = useState('');
   const [customDraft, setCustomDraft] = useState('');
   const [feedBoxOpen, setFeedBoxOpen] = useState(false);
@@ -102,6 +105,12 @@ export default function ShortsPage() {
   const initialStartTimeRef = useRef<number>(0);
   const currentTimeRef = useRef<number>(0);
   const preserveEpisodeOnOpenRef = useRef<boolean>(false);
+  const initDramaKeyRef = useRef<string>('');
+  const triedSourcesRef = useRef<Set<number>>(new Set());
+  const streamReadyRef = useRef<boolean>(false);
+  const probeResultsRef = useRef(probeResults);
+  probeResultsRef.current = probeResults;
+  const switchNextRef = useRef<(reasonToast?: string) => boolean>(() => false);
   const modalSnapshotRef = useRef<{
     item: ShortFeedItem | null;
     epIdx: number;
@@ -350,9 +359,28 @@ export default function ShortsPage() {
     activeIndex !== null
       ? filteredItems[activeIndex] ?? null
       : restoredShort;
-  const currentEpisodes = current?.episodes && current.episodes.length > 1 ? current.episodes : null;
-  const activeVideoUrl = current
-    ? currentEpisodes?.[Math.min(episodeIndex, currentEpisodes.length - 1)] || current.videoUrl
+  const altSources: ShortSourceVariant[] = useMemo(() => {
+    if (!current) return [];
+    if (current.altSources && current.altSources.length > 0) return current.altSources;
+    return [
+      {
+        id: current.id,
+        sourceKey: current.sourceKey,
+        sourceName: current.sourceName,
+        sourceUrl: current.sourceUrl,
+        vodId: current.vodId,
+        videoUrl: current.videoUrl,
+        episodeCount: current.episodeCount,
+        episodes: current.episodes,
+        remarks: current.remarks,
+      },
+    ];
+  }, [current]);
+  const activeVariant = altSources[Math.min(selectedSourceIdx, Math.max(0, altSources.length - 1))] ?? null;
+  const currentEpisodes =
+    activeVariant?.episodes && activeVariant.episodes.length > 1 ? activeVariant.episodes : null;
+  const activeVideoUrl = activeVariant
+    ? currentEpisodes?.[Math.min(episodeIndex, currentEpisodes.length - 1)] || activeVariant.videoUrl
     : '';
 
   useEffect(() => {
@@ -364,15 +392,129 @@ export default function ShortsPage() {
     };
   }, [current, episodeIndex, activeVideoUrl, store.proxyPlayback]);
 
-  // 切换到不同短剧时重置集数与选集抽屉（如果是从悬浮小窗还原，则保留对应集数）
+  const scoreVariantIdx = useCallback(
+    (v: ShortSourceVariant, probeMap: Map<string, ReturnType<typeof useLiveProbe>['results'] extends Map<string, infer V> ? V : never>, storeCache?: Record<string, { ok: boolean; ms?: number; level?: string; timestamp: number }>) => {
+      const u = v.episodes?.[0] || v.videoUrl;
+      const now = Date.now();
+      const fromHook = u ? probeMap.get(u) : undefined;
+      const r = fromHook ?? (u && storeCache?.[u] && now - storeCache[u].timestamp < LIVE_PROBE_TTL_MS ? storeCache[u] : undefined);
+      if (!r) return 50_000; // 未测速优先于已确认不可达
+      if (!r.ok) return 999_999;
+      const slow = (r.ms ?? 0) >= 600;
+      return (r.level === 'segment' && !slow ? 0 : 10_000) + (r.ms ?? 2000);
+    },
+    []
+  );
+
+  const switchToNextUntriedSource = useCallback(
+    (reasonToast?: string): boolean => {
+      if (altSources.length <= 1) return false;
+      const storeCached = useAppStore.getState().liveProbeResults;
+      let nextIdx = -1;
+      let nextScore = Number.POSITIVE_INFINITY;
+      altSources.forEach((v, idx) => {
+        if (triedSourcesRef.current.has(idx)) return;
+        const sc = scoreVariantIdx(v, probeResultsRef.current, storeCached);
+        if (sc < nextScore) {
+          nextScore = sc;
+          nextIdx = idx;
+        }
+      });
+      if (nextIdx >= 0) {
+        setStreamStatusMsg(`正自动切换备用片源 (${triedSourcesRef.current.size}/${altSources.length})：${altSources[nextIdx].sourceName}`);
+        setSelectedSourceIdx(nextIdx);
+        if (reasonToast) toast(reasonToast, 'info');
+        return true;
+      }
+      setStreamStatusMsg('当前剧集全部片源均暂时不可用，请换一部或打开「换源」重试');
+      return false;
+    },
+    [altSources, scoreVariantIdx, toast]
+  );
+  switchNextRef.current = switchToNextUntriedSource;
+
+  // 切换到不同短剧时重置集数与源抽屉（若存在多源则自动选已测速最快的可用源并后台补测备选源）
   useEffect(() => {
+    const dramaKey = current ? `${activeIndex ?? 'r'}:${current.id}` : '';
+    if (!current) {
+      initDramaKeyRef.current = '';
+      triedSourcesRef.current = new Set();
+      streamReadyRef.current = false;
+      setStreamStatusMsg(null);
+      setSelectedSourceIdx(0);
+      return;
+    }
+    if (initDramaKeyRef.current === dramaKey) return;
+    initDramaKeyRef.current = dramaKey;
+    triedSourcesRef.current = new Set();
+    streamReadyRef.current = false;
+    setStreamStatusMsg(null);
+
     if (preserveEpisodeOnOpenRef.current) {
       preserveEpisodeOnOpenRef.current = false;
+      setSourceDrawerOpen(false);
       return;
     }
     setEpisodeIndex(0);
     setEpisodeDrawerOpen(false);
-  }, [activeIndex, current?.id]);
+    setSourceDrawerOpen(false);
+
+    const variants = current.altSources && current.altSources.length > 1 ? current.altSources : [];
+    if (variants.length <= 1) {
+      setSelectedSourceIdx(0);
+      return;
+    }
+    const cached = useAppStore.getState().liveProbeResults;
+    let bestIdx = 0;
+    let bestScore = Number.POSITIVE_INFINITY;
+    const missingTargets: Array<{ url: string }> = [];
+    const now = Date.now();
+    variants.forEach((v, idx) => {
+      const u = v.episodes?.[0] || v.videoUrl;
+      const r = u ? cached[u] : undefined;
+      const sc = scoreVariantIdx(v, probeResultsRef.current, cached);
+      if (sc < bestScore) {
+        bestScore = sc;
+        bestIdx = idx;
+      }
+      if (u && (!r || now - r.timestamp >= LIVE_PROBE_TTL_MS)) {
+        missingTargets.push({ url: u });
+      }
+    });
+    setSelectedSourceIdx(bestIdx);
+    if (missingTargets.length > 0) {
+      void probeShorts(missingTargets, { silent: true });
+    }
+  }, [activeIndex, current, probeShorts, scoreVariantIdx]);
+
+  // 后台测速刚完成时：若当前选中线路尚未起播且测出已失败，立即直跳到实测可播的最快片源
+  useEffect(() => {
+    if (!current || streamReadyRef.current || altSources.length <= 1) return;
+    const curVariant = altSources[selectedSourceIdx];
+    const curUrl = curVariant ? curVariant.episodes?.[0] || curVariant.videoUrl : '';
+    const curProbe = curUrl ? probeResults.get(curUrl) : undefined;
+    if (!curProbe || curProbe.ok) return;
+
+    let fastIdx = -1;
+    let fastScore = Number.POSITIVE_INFINITY;
+    altSources.forEach((v, idx) => {
+      if (idx === selectedSourceIdx || triedSourcesRef.current.has(idx)) return;
+      const u = v.episodes?.[0] || v.videoUrl;
+      const r = u ? probeResults.get(u) : undefined;
+      if (r?.ok) {
+        const sc = scoreVariantIdx(v, probeResults);
+        if (sc < fastScore) {
+          fastScore = sc;
+          fastIdx = idx;
+        }
+      }
+    });
+    if (fastIdx >= 0) {
+      triedSourcesRef.current.add(selectedSourceIdx);
+      setStreamStatusMsg(`检测到当前线路不可达，已切换：${altSources[fastIdx].sourceName}`);
+      setSelectedSourceIdx(fastIdx);
+    }
+  }, [current, altSources, selectedSourceIdx, probeResults, scoreVariantIdx]);
 
   const togglePlayPause = useCallback(() => {
     const v = videoRef.current;
@@ -624,23 +766,46 @@ export default function ShortsPage() {
     };
   }, [current, currentEpisodes, goNext, goPrev, minimizeToMiniPlayer, togglePlayPause]);
 
-  // 挂载弹窗内当前视频流（支持多集短剧切换 + HLS & MP4 + 自动代理兜底）
+  // 挂载弹窗内当前视频流（支持多集短剧切换 + HLS & MP4 + 自动代理兜底 + 多源故障自动切换）
+  const activeDramaId = current?.id ?? '';
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !current || !activeVideoUrl) return;
+    if (!video || !activeDramaId || !activeVideoUrl) return;
 
+    triedSourcesRef.current.add(selectedSourceIdx);
+    streamReadyRef.current = false;
     setPaused(false);
     const rawUrl = activeVideoUrl;
     const proxyOf = (u: string) => `/api/proxy?url=${encodeURIComponent(u)}`;
     const startUrl = store.proxyPlayback && !rawUrl.startsWith('/api/') ? proxyOf(rawUrl) : rawUrl;
+    let directFallbackUsed = startUrl.startsWith('/api/');
 
     const seekSec = initialStartTimeRef.current;
     initialStartTimeRef.current = 0;
 
+    let startupTimer: number | null = null;
+    const clearStartupTimer = () => {
+      if (startupTimer !== null) {
+        window.clearTimeout(startupTimer);
+        startupTimer = null;
+      }
+    };
+    const markReady = () => {
+      streamReadyRef.current = true;
+      setStreamStatusMsg(null);
+      clearStartupTimer();
+    };
+
     const onPlay = () => setPaused(false);
+    const onPlaying = () => {
+      setPaused(false);
+      markReady();
+    };
+    const onCanPlay = () => markReady();
     const onPause = () => setPaused(true);
     const onTimeUpdate = () => {
       currentTimeRef.current = video.currentTime || 0;
+      if ((video.currentTime || 0) > 0.1) markReady();
     };
     const onLoadedMeta = () => {
       if (seekSec > 1 && Number.isFinite(video.duration) && seekSec < video.duration - 1) {
@@ -650,6 +815,8 @@ export default function ShortsPage() {
       }
     };
     video.addEventListener('play', onPlay);
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('canplay', onCanPlay);
     video.addEventListener('pause', onPause);
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
@@ -657,6 +824,15 @@ export default function ShortsPage() {
     const mount = (srcUrl: string, allowFallback: boolean) => {
       hlsRef.current?.destroy();
       hlsRef.current = null;
+      clearStartupTimer();
+
+      if (altSources.length > 1) {
+        startupTimer = window.setTimeout(() => {
+          if (!streamReadyRef.current) {
+            switchNextRef.current('当前短剧线路超时，已自动切换下一来源');
+          }
+        }, 7500);
+      }
 
       if (/\.(mp4|webm|m4v|mov)(\?|$)/i.test(srcUrl)) {
         video.src = srcUrl;
@@ -666,11 +842,32 @@ export default function ShortsPage() {
       }
 
       if (Hls.isSupported()) {
+        const fastFail = altSources.length > 1;
         const hls = new Hls({
           enableWorker: true,
           maxBufferLength: 15,
           maxMaxBufferLength: 30,
           startPosition: seekSec > 1 ? seekSec : -1,
+          ...(fastFail
+            ? {
+                manifestLoadPolicy: {
+                  default: {
+                    maxTimeToFirstByteMs: 5500,
+                    maxLoadTimeMs: 8000,
+                    timeoutRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 1000 },
+                    errorRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 1000 },
+                  },
+                },
+                keyLoadPolicy: {
+                  default: {
+                    maxTimeToFirstByteMs: 6000,
+                    maxLoadTimeMs: 9000,
+                    timeoutRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 1000 },
+                    errorRetry: { maxNumRetry: 1, retryDelayMs: 300, maxRetryDelayMs: 1000 },
+                  },
+                },
+              }
+            : null),
           loader: createHlsLoader(Hls, { blockAd: store.adFilter }),
         });
         hlsRef.current = hls;
@@ -681,7 +878,13 @@ export default function ShortsPage() {
         });
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (data.fatal && allowFallback && !srcUrl.startsWith('/api/')) {
+            directFallbackUsed = true;
             mount(proxyOf(rawUrl), false);
+          } else if (data.fatal) {
+            clearStartupTimer();
+            if (!switchNextRef.current('当前短剧线路失败，已自动切换下一来源')) {
+              setStreamStatusMsg('当前短剧线路失败，请点击上方「换源」或切换其他短剧');
+            }
           }
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -691,13 +894,30 @@ export default function ShortsPage() {
       }
     };
 
+    const onVideoError = () => {
+      if (!directFallbackUsed && !rawUrl.startsWith('/api/')) {
+        directFallbackUsed = true;
+        mount(proxyOf(rawUrl), false);
+        return;
+      }
+      clearStartupTimer();
+      if (!switchNextRef.current('当前短剧线路不可播，已自动切换备用源')) {
+        setStreamStatusMsg('当前短剧线路不可播，请点击上方「换源」或切换其他短剧');
+      }
+    };
+    video.addEventListener('error', onVideoError);
+
     mount(startUrl, !startUrl.startsWith('/api/'));
 
     return () => {
+      clearStartupTimer();
       video.removeEventListener('play', onPlay);
+      video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('loadedmetadata', onLoadedMeta);
+      video.removeEventListener('error', onVideoError);
       hlsRef.current?.destroy();
       hlsRef.current = null;
       try {
@@ -706,14 +926,14 @@ export default function ShortsPage() {
         video.load();
       } catch { /* 忽略 */ }
     };
-  }, [current, activeVideoUrl, store.proxyPlayback, store.adFilter]);
+  }, [activeDramaId, activeVideoUrl, store.proxyPlayback, store.adFilter, altSources.length, selectedSourceIdx]);
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.muted = muted;
   }, [muted]);
 
   const handleWheel = (e: React.WheelEvent) => {
-    if (episodeDrawerOpen) return;
+    if (episodeDrawerOpen || sourceDrawerOpen) return;
     const now = Date.now();
     if (now - wheelLockRef.current < 380) return;
     if (Math.abs(e.deltaY) < 25) return;
@@ -723,13 +943,13 @@ export default function ShortsPage() {
   };
 
   const fullWatchHref =
-    current && current.vodId && current.sourceKey !== 'custom_short'
+    current && activeVariant?.vodId && activeVariant.sourceKey !== 'custom_short'
       ? buildWatchUrl({
-          sourceKey: current.sourceKey,
-          vodId: current.vodId,
-          index: 0,
+          sourceKey: activeVariant.sourceKey,
+          vodId: activeVariant.vodId,
+          index: episodeIndex,
           title: current.title,
-          sourceUrl: current.sourceUrl,
+          sourceUrl: activeVariant.sourceUrl,
         })
       : null;
 
@@ -983,6 +1203,11 @@ export default function ShortsPage() {
                         {item.episodeCount}集
                       </span>
                     )}
+                    {item.altSources && item.altSources.length > 1 && (
+                      <span className="absolute bottom-7 right-2 px-1.5 py-0.5 rounded-md bg-black/70 border border-white/15 text-amber-300 text-[10px] font-medium">
+                        {item.altSources.length}源
+                      </span>
+                    )}
 
                     {/* 悬停播放按钮 */}
                     <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
@@ -1091,12 +1316,31 @@ export default function ShortsPage() {
                   {currentEpisodes && (
                     <button
                       type="button"
-                      onClick={() => setEpisodeDrawerOpen((v) => !v)}
+                      onClick={() => {
+                        setSourceDrawerOpen(false);
+                        setEpisodeDrawerOpen((v) => !v);
+                      }}
                       className="px-2 py-0.5 rounded-full bg-accent/90 text-on-accent text-[11px] font-semibold tabular-nums hover:opacity-90 transition-opacity"
                     >
                       第 {episodeIndex + 1}/{currentEpisodes.length} 集 ▾
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEpisodeDrawerOpen(false);
+                      setSourceDrawerOpen((v) => !v);
+                    }}
+                    className={cn(
+                      'px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors truncate max-w-[130px]',
+                      altSources.length > 1
+                        ? 'bg-black/55 border-amber-400/50 text-amber-300 hover:bg-amber-500/20'
+                        : 'bg-black/45 border-white/15 text-white/80 hover:text-white'
+                    )}
+                    title={altSources.length > 1 ? `切换来源（共 ${altSources.length} 个可用源）` : '当前短剧来源信息'}
+                  >
+                    {altSources.length > 1 ? `换源 (${altSources.length}) · ${activeVariant?.sourceName}` : activeVariant?.sourceName}
+                  </button>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
@@ -1126,6 +1370,14 @@ export default function ShortsPage() {
                 onEnded={handleVideoEnded}
                 className="w-full h-full object-contain"
               />
+
+              {streamStatusMsg && (
+                <div className="pointer-events-none absolute top-14 inset-x-4 z-10 flex justify-center">
+                  <span className="px-3 py-1 rounded-full bg-black/75 border border-amber-400/40 text-amber-200 text-xs backdrop-blur-sm shadow-lg">
+                    {streamStatusMsg}
+                  </span>
+                </div>
+              )}
 
               {/* 独立中间点击热区：彻底避免 <video controls> 点击画面产生“暂停→立刻恢复播放”双翻转 */}
               <div
@@ -1219,6 +1471,103 @@ export default function ShortsPage() {
                 </div>
               )}
 
+              {/* 多源短剧换源浮层 */}
+              {sourceDrawerOpen && (
+                <div
+                  className="absolute inset-x-0 bottom-0 z-20 max-h-[62%] bg-surface/95 backdrop-blur-md border-t border-line rounded-t-2xl p-4 flex flex-col animate-slide-up"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-content">切换片源</span>
+                      <span className="text-xs text-faint">共 {altSources.length} 个来源</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {altSources.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targets = altSources
+                              .map((v) => ({ url: v.episodes?.[0] || v.videoUrl }))
+                              .filter((t) => Boolean(t.url));
+                            void probeShorts(targets);
+                          }}
+                          className="btn-ghost btn-sm text-xs text-accent"
+                        >
+                          ⚡ 全部测速
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSourceDrawerOpen(false)}
+                        className="p-1 rounded-lg text-muted hover:text-content hover:bg-hover"
+                        aria-label="收起换源"
+                      >
+                        <Icon name="close" className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-thin space-y-1.5 pr-1">
+                    {altSources.map((v, sIdx) => {
+                      const probeUrl = v.episodes?.[0] || v.videoUrl;
+                      const badge = formatShortProbeBadge(probeResults.get(probeUrl));
+                      const isActive = sIdx === selectedSourceIdx;
+                      return (
+                        <button
+                          key={`${v.sourceKey}_${v.id}`}
+                          type="button"
+                          onClick={() => {
+                            triedSourcesRef.current.clear();
+                            streamReadyRef.current = false;
+                            setStreamStatusMsg(null);
+                            setSelectedSourceIdx(sIdx);
+                            const maxEp = v.episodes && v.episodes.length > 0 ? v.episodes.length - 1 : 0;
+                            if (episodeIndex > maxEp) setEpisodeIndex(maxEp);
+                            initialStartTimeRef.current = currentTimeRef.current || 0;
+                            setSourceDrawerOpen(false);
+                            toast(`已切换片源：${v.sourceName}`, 'success');
+                          }}
+                          className={cn(
+                            'w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition-colors',
+                            isActive
+                              ? 'bg-accent/15 border-accent/60 text-content'
+                              : 'bg-chip/70 border-line/60 text-muted hover:text-content hover:border-accent/40'
+                          )}
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span className="text-xs font-semibold truncate">{v.sourceName}</span>
+                            {v.episodeCount && v.episodeCount > 1 && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface/60 text-faint tabular-nums">
+                                {v.episodeCount}集
+                              </span>
+                            )}
+                            {isActive && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent text-on-accent font-medium">
+                                当前
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={cn(
+                              'shrink-0 text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full border',
+                              badge.tone === 'fast'
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                : badge.tone === 'slow'
+                                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                                  : badge.tone === 'bad'
+                                    ? 'bg-danger/15 text-danger border-danger/30'
+                                    : 'bg-surface/60 text-faint border-line/60'
+                            )}
+                          >
+                            {badge.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* 底部标题浮层 */}
               <div className="pointer-events-none absolute inset-x-0 bottom-11 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-4 pt-10 pb-3">
                 <div className="flex items-center gap-1.5 mb-1">
@@ -1228,11 +1577,11 @@ export default function ShortsPage() {
                     </span>
                   )}
                   <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[10px]">
-                    {current.sourceName}
+                    {activeVariant?.sourceName || current.sourceName}
                   </span>
-                  {current.episodeCount && current.episodeCount > 1 && (
+                  {(activeVariant?.episodeCount || current.episodeCount || 0) > 1 && (
                     <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[10px]">
-                      共 {current.episodeCount} 集
+                      共 {activeVariant?.episodeCount || current.episodeCount} 集
                     </span>
                   )}
                 </div>

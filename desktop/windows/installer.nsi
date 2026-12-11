@@ -70,11 +70,11 @@ VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "AGPL-3.0"
 Section "主程序（必选）" SecCore
   SectionIn RO
 
-  ; 1) 优雅关闭旧版进程，防止文件占用
-  nsExec::ExecToStack 'taskkill /F /IM ${APP_EXE} /T'
+  ; 1) 优雅关闭旧版进程，防止文件占用（不加 /T，避免静默自更新时误杀外部安装进程树）
+  nsExec::ExecToStack 'taskkill /F /IM ${APP_EXE}'
   Pop $0
   Pop $1
-  Sleep 600
+  Sleep 700
 
   ; 2) 覆盖升级前备份用户配置（.env 密码/订阅 与 LuminaTV.ini 端口/局域网设置）
   Delete "$TEMP\lumina-upgrade-env.bak"

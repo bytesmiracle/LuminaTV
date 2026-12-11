@@ -181,7 +181,7 @@ public final class LuminaLocalServer {
                 st.put("settingsOnlyAuth", true);
                 st.put("proxyActive", true);
                 st.put("standaloneAndroid", true);
-                st.put("version", "1.2.1");
+                st.put("version", "1.2.2");
                 st.put("defaultSources", bundledSources.sources);
                 st.put("defaultLiveSources", bundledSources.liveSources);
                 JSONArray subs = new JSONArray();

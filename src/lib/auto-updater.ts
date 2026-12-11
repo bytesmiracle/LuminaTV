@@ -28,6 +28,7 @@ export interface UpdaterStatus {
   downloadedBytes: number;
   totalBytes: number;
   canSelfUpdate: boolean;
+  selfUpdateHint?: string;
   platform: NodeJS.Platform;
   error?: string;
   checkedAt?: number;
@@ -37,6 +38,7 @@ interface InstallTarget {
   kind: 'macos-app' | 'windows-portable' | 'linux-deploy' | 'dev';
   rootPath: string;
   canSelfUpdate: boolean;
+  hint?: string;
 }
 
 interface InternalUpdater {
@@ -83,7 +85,25 @@ export function detectInstallTarget(cwd: string = process.cwd(), platform: NodeJ
     if (idx > 0) {
       const appPath = normalized.slice(0, idx);
       if (appPath.endsWith('.app') && fs.existsSync(appPath)) {
-        return { kind: 'macos-app', rootPath: appPath, canSelfUpdate: true };
+        if (appPath.startsWith('/Volumes/') || appPath.includes('/AppTranslocation/')) {
+          return {
+            kind: 'macos-app',
+            rootPath: appPath,
+            canSelfUpdate: false,
+            hint: '请先将 LuminaTV.app 拖入「应用程序」文件夹后再运行，才能使用一键自动更新（并避免每次重开）。',
+          };
+        }
+        try {
+          fs.accessSync(path.dirname(appPath), fs.constants.W_OK);
+          return { kind: 'macos-app', rootPath: appPath, canSelfUpdate: true };
+        } catch {
+          return {
+            kind: 'macos-app',
+            rootPath: appPath,
+            canSelfUpdate: false,
+            hint: '当前安装目录无写入权限，请手动下载 DMG 覆盖安装或移至当前用户的应用程序目录。',
+          };
+        }
       }
     }
   } else if (platform === 'win32') {
@@ -117,6 +137,7 @@ function getSingleton(): InternalUpdater {
         downloadedBytes: 0,
         totalBytes: 0,
         canSelfUpdate: target.canSelfUpdate,
+        selfUpdateHint: target.hint,
         platform: process.platform,
       },
       downloadedFilePath: null,
@@ -182,54 +203,79 @@ async function startBackgroundDownload(
     };
 
     try {
-      const res = await fetch(downloadUrl, {
-        headers: {
-          'User-Agent': `LuminaTV/${getCurrentAppVersion()}`,
-          Accept: 'application/octet-stream',
-        },
-        redirect: 'follow',
-      });
-      if (!res.ok || !res.body) {
-        throw new Error(`下载更新包失败（HTTP ${res.status}）`);
-      }
-      const total = Number(res.headers.get('content-length') || expectedSize || 0);
-      inst.status.totalBytes = total;
-
-      let downloaded = 0;
-      const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
-      nodeStream.on('data', (chunk: Buffer) => {
-        downloaded += chunk.length;
-        inst.status.downloadedBytes = downloaded;
-        if (total > 0) {
-          inst.status.progress = Math.min(99, Math.round((downloaded / total) * 100));
-        }
-      });
-
-      const ws = fs.createWriteStream(partPath);
-      await pipeline(nodeStream, ws);
-
-      const st = await fsp.stat(partPath);
-      if (total > 0 && st.size < total * 0.95) {
-        await fsp.unlink(partPath).catch(() => {});
-        throw new Error('更新包下载不完整，请稍后重试');
-      }
-
-      await fsp.rename(partPath, finalPath);
-      inst.downloadedFilePath = finalPath;
-      inst.status = {
-        ...inst.status,
-        state: 'ready',
-        progress: 100,
-        downloadedBytes: st.size,
-        totalBytes: st.size,
-        error: undefined,
+      const dlAbort = new AbortController();
+      let stallTimer: ReturnType<typeof setTimeout> | null = null;
+      const bumpStall = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          dlAbort.abort(new Error('下载安装包超时，请检查网络或代理设置'));
+        }, 30_000);
       };
+      const overallTimer = setTimeout(() => {
+        dlAbort.abort(new Error('下载安装包总耗时过长，请稍后重试'));
+      }, 240_000);
+      bumpStall();
+
+      try {
+        const res = await fetch(downloadUrl, {
+          headers: {
+            'User-Agent': `LuminaTV/${getCurrentAppVersion()}`,
+            Accept: 'application/octet-stream',
+          },
+          redirect: 'follow',
+          signal: dlAbort.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`下载更新包失败（HTTP ${res.status}）`);
+        }
+        const total = Number(res.headers.get('content-length') || expectedSize || 0);
+        inst.status.totalBytes = total;
+
+        let downloaded = 0;
+        const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
+        nodeStream.on('data', (chunk: Buffer) => {
+          bumpStall();
+          downloaded += chunk.length;
+          inst.status.downloadedBytes = downloaded;
+          if (total > 0) {
+            inst.status.progress = Math.min(99, Math.round((downloaded / total) * 100));
+          }
+        });
+
+        const ws = fs.createWriteStream(partPath);
+        await pipeline(nodeStream, ws);
+
+        const st = await fsp.stat(partPath);
+        if (total > 0 && st.size < total * 0.95) {
+          await fsp.unlink(partPath).catch(() => {});
+          throw new Error('更新包下载不完整，请稍后重试');
+        }
+
+        await fsp.rename(partPath, finalPath);
+        inst.downloadedFilePath = finalPath;
+        inst.status = {
+          ...inst.status,
+          state: 'ready',
+          progress: 100,
+          downloadedBytes: st.size,
+          totalBytes: st.size,
+          error: undefined,
+        };
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
+        clearTimeout(overallTimer);
+      }
     } catch (err) {
       await fsp.unlink(partPath).catch(() => {});
+      const rawMsg = err instanceof Error ? err.message : '后台下载更新失败';
+      const friendly =
+        /timeout|aborted|ECONNREFUSED|ENOTFOUND|fetch failed/i.test(rawMsg)
+          ? '无法连接 GitHub 下载更新包，请检查网络或开启代理后重试'
+          : rawMsg;
       inst.status = {
         ...inst.status,
         state: 'error',
-        error: err instanceof Error ? err.message : '后台下载更新失败',
+        error: friendly,
       };
     }
   })().finally(() => {
@@ -245,6 +291,7 @@ export async function checkForUpdates(force = false): Promise<UpdaterStatus> {
   const now = Date.now();
   const target = detectInstallTarget();
   inst.status.canSelfUpdate = target.canSelfUpdate;
+  inst.status.selfUpdateHint = target.hint;
 
   // 已在下载、已就绪、正在应用或缓存未过期时直接返回当前状态
   if (
@@ -340,7 +387,7 @@ export async function applyUpdateAndRestart(): Promise<{ ok: boolean; message: s
   if (!target.canSelfUpdate) {
     return {
       ok: false,
-      message: '当前为源码/开发运行环境，请点击前往 GitHub Release 页面下载新版。',
+      message: target.hint || '当前为源码/开发运行环境，请点击前往 GitHub Release 页面下载新版。',
     };
   }
   if (inst.status.state !== 'ready' || !inst.downloadedFilePath || !fs.existsSync(inst.downloadedFilePath)) {
@@ -356,6 +403,7 @@ export async function applyUpdateAndRestart(): Promise<{ ok: boolean; message: s
 
   if (target.kind === 'macos-app') {
     const scriptPath = path.join(UPDATES_BASE_DIR, `apply-mac-${stamp}.sh`);
+    const logPath = path.join(UPDATES_BASE_DIR, 'apply-mac.log');
     const appPath = target.rootPath;
     const mntPath = path.join(UPDATES_BASE_DIR, `mnt-${stamp}`);
     const script = `#!/bin/bash
@@ -365,13 +413,17 @@ PKG_PATH="$2"
 APP_PATH="$3"
 SCRIPT_PATH="$4"
 PID_TARGET="$5"
+LOG_PATH="$6"
+exec >"$LOG_PATH" 2>&1
+echo "[LuminaTV Updater] Starting macOS update at $(date)"
 sleep 1.2
 osascript -e 'quit app "LuminaTV"' >/dev/null 2>&1 || true
 sleep 1
 pkill -x LuminaTV >/dev/null 2>&1 || true
 kill -9 "$PID_TARGET" >/dev/null 2>&1 || true
+hdiutil detach "$MNT_PATH" -force -quiet >/dev/null 2>&1 || true
 mkdir -p "$MNT_PATH"
-hdiutil attach -nobrowse -quiet -mountpoint "$MNT_PATH" "$PKG_PATH"
+hdiutil attach -nobrowse -readonly -mountpoint "$MNT_PATH" "$PKG_PATH"
 if [ -d "$MNT_PATH/LuminaTV.app" ]; then
   rm -rf "$APP_PATH.bak"
   mv "$APP_PATH" "$APP_PATH.bak"
@@ -381,15 +433,20 @@ if [ -d "$MNT_PATH/LuminaTV.app" ]; then
   else
     rm -rf "$APP_PATH"
     mv "$APP_PATH.bak" "$APP_PATH"
+    echo "[LuminaTV Updater] ditto failed, rolled back"
+    hdiutil detach "$MNT_PATH" -force -quiet >/dev/null 2>&1 || true
+    rmdir "$MNT_PATH" >/dev/null 2>&1 || true
+    exit 1
   fi
 fi
-hdiutil detach "$MNT_PATH" -quiet >/dev/null 2>&1 || true
+hdiutil detach "$MNT_PATH" -force -quiet >/dev/null 2>&1 || true
 rmdir "$MNT_PATH" >/dev/null 2>&1 || true
-open "$APP_PATH"
+echo "[LuminaTV Updater] Launching updated app: $APP_PATH"
+open -n "$APP_PATH"
 rm -f "$SCRIPT_PATH"
 `;
     await fsp.writeFile(scriptPath, script, { mode: 0o755 });
-    const child = spawn('/bin/bash', [scriptPath, mntPath, pkgPath, appPath, scriptPath, String(process.pid)], {
+    const child = spawn('/bin/bash', [scriptPath, mntPath, pkgPath, appPath, scriptPath, String(process.pid), logPath], {
       detached: true,
       stdio: 'ignore',
     });
@@ -398,17 +455,31 @@ rm -f "$SCRIPT_PATH"
   }
 
   if (target.kind === 'windows-portable') {
-    // 标准 NSIS 安装程序原生支持 /S 静默覆盖升级，自动保留 .env 与 LuminaTV.ini 并重启新版
+    // 先释放当前目录的 LuminaTV.exe 与 Node 进程，再调用 NSIS /S 静默覆盖安装（不加 /T，避免误杀安装器）
     const scriptPath = path.join(UPDATES_BASE_DIR, `apply-win-${stamp}.ps1`);
+    const logPath = path.join(UPDATES_BASE_DIR, 'apply-win.log');
     const rootPath = target.rootPath;
     const script = `param(
   [string]$PkgPath,
   [string]$RootPath,
-  [string]$ScriptPath
+  [string]$ScriptPath,
+  [int]$NodePid,
+  [string]$LogPath
 )
+$ErrorActionPreference = 'Continue'
 Start-Sleep -Milliseconds 1200
-Start-Process -FilePath $PkgPath -ArgumentList @('/S', "/D=$RootPath") -WindowStyle Hidden
-Start-Sleep -Milliseconds 500
+"[LuminaTV Updater] Stopping old processes under $RootPath" | Out-File -FilePath $LogPath -Encoding UTF8
+Get-Process -Name 'LuminaTV' -ErrorAction SilentlyContinue | Where-Object {
+  $_.Path -and $_.Path.StartsWith($RootPath, [System.StringComparison]::OrdinalIgnoreCase)
+} | Stop-Process -Force -ErrorAction SilentlyContinue
+if ($NodePid -gt 0) {
+  Stop-Process -Id $NodePid -Force -ErrorAction SilentlyContinue
+}
+Start-Sleep -Milliseconds 700
+"[LuminaTV Updater] Running $PkgPath /S /D=$RootPath" | Out-File -FilePath $LogPath -Append -Encoding UTF8
+$p = Start-Process -FilePath $PkgPath -ArgumentList @('/S', "/D=$RootPath") -WindowStyle Hidden -PassThru
+$p.WaitForExit()
+"[LuminaTV Updater] Setup finished with code $($p.ExitCode)" | Out-File -FilePath $LogPath -Append -Encoding UTF8
 Remove-Item -Force -LiteralPath $ScriptPath -ErrorAction SilentlyContinue
 `;
     await fsp.writeFile(scriptPath, script, 'utf8');
@@ -428,6 +499,10 @@ Remove-Item -Force -LiteralPath $ScriptPath -ErrorAction SilentlyContinue
         rootPath,
         '-ScriptPath',
         scriptPath,
+        '-NodePid',
+        String(process.pid),
+        '-LogPath',
+        logPath,
       ],
       { detached: true, stdio: 'ignore' }
     );

@@ -150,6 +150,7 @@ export async function checkLiveUrlAllowed(urlString: string): Promise<UpstreamVe
 export interface SSRFProtectionContext {
   active: boolean;
   allowPrivate?: boolean;
+  bypassProxy?: boolean;
 }
 
 const ssrfStorage = new AsyncLocalStorage<SSRFProtectionContext>();
@@ -294,9 +295,9 @@ function requestTargetUrl(input: RequestInfo | URL): string {
  * 在每次请求前仍然执行，内网/保留地址目标依旧会被拦下。
  */
 export function createUpstreamDispatcher(
-  options: { allowPrivate?: boolean; url?: string } = {}
+  options: { allowPrivate?: boolean; bypassProxy?: boolean; url?: string } = {}
 ): Dispatcher {
-  const proxyUrl = getUpstreamProxyUrl();
+  const proxyUrl = options.bypassProxy ? null : getUpstreamProxyUrl();
   if (proxyUrl) {
     let targetHost = '';
     try {
@@ -348,6 +349,7 @@ export function installFetchSSRFProtection(): void {
     // 在受保护作用域内，如果未提供专属 dispatcher，自动注入安全专用的 Agent
     const agent = createUpstreamDispatcher({
       allowPrivate: ctx.allowPrivate,
+      bypassProxy: ctx.bypassProxy,
       url: requestTargetUrl(input),
     });
     try {
@@ -377,8 +379,11 @@ installFetchSSRFProtection();
  * 在受连接级 SSRF / DNS Rebinding 防护的作用域中执行异步请求
  */
 export function runWithSSRFProtection<T>(
-  options: { allowPrivate?: boolean } = {},
+  options: { allowPrivate?: boolean; bypassProxy?: boolean } = {},
   fn: () => Promise<T>
 ): Promise<T> {
-  return ssrfStorage.run({ active: true, allowPrivate: options.allowPrivate }, fn);
+  return ssrfStorage.run(
+    { active: true, allowPrivate: options.allowPrivate, bypassProxy: options.bypassProxy },
+    fn
+  );
 }

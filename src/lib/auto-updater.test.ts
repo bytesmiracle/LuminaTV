@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { expectedAssetName, isNewerVersion } from './auto-updater';
+import { detectInstallTarget, expectedAssetName, isNewerVersion } from './auto-updater';
 
 describe('auto-updater', () => {
   it('compares semantic versions accurately', () => {
@@ -14,5 +14,11 @@ describe('auto-updater', () => {
     expect(expectedAssetName('darwin')).toBe('LuminaTV-macOS-arm64.dmg');
     expect(expectedAssetName('win32')).toBe('LuminaTV-Setup-Windows-x64.exe');
     expect(expectedAssetName('linux')).toBe('LuminaTV-Linux-Deploy.tar.gz');
+  });
+
+  it('detects dev environment cleanly without falsely enabling self-update', () => {
+    const t = detectInstallTarget('/tmp/nonexistent-dev-dir', 'darwin');
+    expect(t.kind).toBe('dev');
+    expect(t.canSelfUpdate).toBe(false);
   });
 });

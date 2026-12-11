@@ -1,6 +1,13 @@
 /** 服务端上游请求工具：超时、重试、安全跳转、JSON 解析 */
 
-import { allowLivePrivate, checkLiveUrlAllowed, checkUpstreamAllowed, runWithSSRFProtection } from './ssrf';
+import {
+  allowLivePrivate,
+  checkLiveUrlAllowed,
+  checkUpstreamAllowed,
+  getUpstreamProxyUrl,
+  isNoProxyHost,
+  runWithSSRFProtection,
+} from './ssrf';
 
 export interface FetchOptions extends RequestInit {
   timeoutMs?: number;
@@ -45,6 +52,8 @@ export interface SafeRedirectOptions {
    * 超时触发即整链失败（内部 controller 已 abort，对齐直播路由原行为）。
    */
   headerTimeoutMs?: number;
+  /** 跳过环境出网代理，直接通过 SSRF 安全直连（用于代理建连失败时的回退） */
+  bypassProxy?: boolean;
 }
 
 /** 需要原样透传的中断/超时语义：调用方靠 name 判定「超时」，不能被包装成普通错误 */
@@ -91,17 +100,43 @@ function normalizeSSRFError(err: unknown): never {
   throw err;
 }
 
-/**
- * 手动逐跳跟随重定向，每一跳重新执行 SSRF 校验。
- * 不能用 redirect:'follow'——预检之后 fetch 自动跟随的 3xx 可把请求
- * 带进内网/元数据地址，绕过对首跳的校验。
- */
-export async function fetchWithSafeRedirects(
+const PROXY_FALLBACK_ERROR_CODES = new Set([
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+]);
+
+function shouldFallbackDirectFromProxy(err: unknown, url: string, externalAborted?: boolean): boolean {
+  if (externalAborted || !getUpstreamProxyUrl()) return false;
+  try {
+    const host = new URL(url).hostname;
+    if (host && isNoProxyHost(host)) return false;
+  } catch {
+    return false;
+  }
+  const msg = err instanceof Error ? err.message : '';
+  if (msg.includes('目标被拒绝') || msg.includes('目标地址被拒绝') || msg.includes('私有/保留网络')) {
+    return false;
+  }
+  const code = (err as { code?: string } | undefined)?.code;
+  const causeCode = (err as { cause?: { code?: string } } | undefined)?.cause?.code;
+  if ((code && PROXY_FALLBACK_ERROR_CODES.has(code)) || (causeCode && PROXY_FALLBACK_ERROR_CODES.has(causeCode))) {
+    return true;
+  }
+  return isAbortOrTimeout(err) || /UND_ERR_SOCKET|ECONNRESET|other side closed/i.test(msg);
+}
+
+async function performSafeRedirects(
   url: string,
-  init: Omit<RequestInit, 'redirect'> = {},
-  options: SafeRedirectOptions = {}
+  init: Omit<RequestInit, 'redirect'>,
+  options: SafeRedirectOptions
 ): Promise<FetchResult> {
-  const { allowPrivate = false, headerTimeoutMs } = options;
+  const { allowPrivate = false, headerTimeoutMs, bypassProxy = false } = options;
   // 两个角色必须分开（#980）：allowPrivate 只决定「逐跳用哪把尺子」（下方
   // checkLiveUrlAllowed / checkUpstreamAllowed）；连接层是否放行内网要另看部署
   // 开关 LIVE_ALLOW_PRIVATE。此前把 allowPrivate 原样传进受保护作用域，而直播
@@ -110,7 +145,7 @@ export async function fetchWithSafeRedirects(
   // 取交集而非直接用开关：点播路径（allowPrivate=false）不受该开关影响，仍与
   // 修复前一样严格，开关只作用于本来就声明走直播口径的调用方。
   const connectAllowPrivate = allowPrivate && allowLivePrivate();
-  return runWithSSRFProtection({ allowPrivate: connectAllowPrivate }, async () => {
+  return runWithSSRFProtection({ allowPrivate: connectAllowPrivate, bypassProxy }, async () => {
     let current = url;
     // headerTimeout 超时即 abort 内部 controller；外部 signal（调用方死线/客户端断开）链入同一 controller
     const controller = new AbortController();
@@ -141,6 +176,27 @@ export async function fetchWithSafeRedirects(
     }
     throw new Error('重定向次数过多');
   });
+}
+
+/**
+ * 手动逐跳跟随重定向，每一跳重新执行 SSRF 校验。
+ * 不能用 redirect:'follow'——预检之后 fetch 自动跟随的 3xx 可把请求
+ * 带进内网/元数据地址，绕过对首跳的校验。
+ * 若宿主机配置了出网代理且代理建连被国内视频 CDN 断开（如 UND_ERR_SOCKET），自动退回 SSRF 防护直连。
+ */
+export async function fetchWithSafeRedirects(
+  url: string,
+  init: Omit<RequestInit, 'redirect'> = {},
+  options: SafeRedirectOptions = {}
+): Promise<FetchResult> {
+  try {
+    return await performSafeRedirects(url, init, options);
+  } catch (err) {
+    if (!options.bypassProxy && shouldFallbackDirectFromProxy(err, url, init.signal?.aborted)) {
+      return await performSafeRedirects(url, init, { ...options, bypassProxy: true });
+    }
+    throw err;
+  }
 }
 
 export async function fetchUpstream(url: string, options: FetchOptions = {}): Promise<Response> {

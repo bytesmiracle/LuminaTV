@@ -111,10 +111,14 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const result = await fetchWithSafeRedirects(targetUrl, {
-        headers,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      const result = await fetchWithSafeRedirects(
+        targetUrl,
+        {
+          headers,
+          signal: req.signal,
+        },
+        { headerTimeoutMs: TIMEOUT_MS }
+      );
       response = result.res;
       finalUrl = result.finalUrl;
       lastError = null;

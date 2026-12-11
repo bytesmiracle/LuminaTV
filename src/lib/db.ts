@@ -63,7 +63,7 @@ export interface MediaCacheEntry {
   /** 缓存键，例如 shorts:feed:all:p1:... 或 vod:detail:sourceKey_vodId */
   key: string;
   /** 缓存类型 */
-  kind: 'shorts-feed' | 'vod-detail' | 'search-top';
+  kind: 'shorts-feed' | 'vod-detail' | 'search-top' | 'music-chart' | 'music-mv';
   /** 所属分类/分组标识 */
   category: string;
   /** 优先级：10 = 在追/收藏钉选；6 = 短剧前排；2 = 普通 */

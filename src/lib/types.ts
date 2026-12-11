@@ -260,6 +260,19 @@ export interface DanmakuComment {
   mode: 0 | 1;
 }
 
+/** 短剧多源聚合里的单个可选来源 */
+export interface ShortSourceVariant {
+  id: string;
+  sourceKey: string;
+  sourceName: string;
+  sourceUrl?: string;
+  vodId?: string;
+  videoUrl: string;
+  episodeCount?: number;
+  episodes?: string[];
+  remarks?: string;
+}
+
 /** 短剧大厅单条流项目（与 /api/shorts 对齐） */
 export interface ShortFeedItem {
   id: string;
@@ -275,6 +288,8 @@ export interface ShortFeedItem {
   episodeCount?: number;
   /** 多集短剧的全部可播集数链接，供短剧弹窗内直接选集连播 */
   episodes?: string[];
+  /** 同名短剧聚合到的全部可用来源（含主源），供短剧内直接换源或择优切换 */
+  altSources?: ShortSourceVariant[];
 }
 
 /** 音乐专辑元数据（与 /api/music/catalog 对齐） */

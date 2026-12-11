@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK_DIR="/tmp/lumina-mac-native"
 SRC_APP_DIR="${1:-/Users/nexa/Downloads/LuminaTV-macOS-arm64 (2)}"
 OUT_DMG="${2:-/Users/nexa/Desktop/LuminaTV-macOS-arm64.dmg}"
-VERSION="${3:-1.2.1}"
+VERSION="${3:-1.2.2}"
 
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR/stage"
@@ -34,6 +34,7 @@ cp "$WORK_DIR/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp "$SRC_APP_DIR/runtime/node-mac-arm64" "$APP_BUNDLE/Contents/Resources/runtime/node"
 chmod +x "$APP_BUNDLE/Contents/Resources/runtime/node" "$APP_BUNDLE/Contents/MacOS/LuminaTV"
 cp -R "$SRC_APP_DIR/app" "$APP_BUNDLE/Contents/Resources/app"
+printf "%s" "${VERSION}" > "$APP_BUNDLE/Contents/Resources/app/lumina-version.txt"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -71,7 +72,8 @@ EOF
 
 echo "[4/5] 签名与校验 LuminaTV.app..."
 xattr -cr "$APP_BUNDLE"
-codesign --force --deep --sign - --identifier com.luminatv.app "$APP_BUNDLE"
+SIGN_ID="${LUMINA_MAC_SIGN_IDENTITY:--}"
+codesign --force --deep --sign "$SIGN_ID" --identifier com.luminatv.app "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "[5/5] 生成标准 DMG 安装镜像: $OUT_DMG"

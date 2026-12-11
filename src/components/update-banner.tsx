@@ -59,10 +59,14 @@ export function HeaderUpdatePill() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'apply' }),
       });
-      const data = (await res.json()) as { ok?: boolean; message?: string };
+      const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
       if (!res.ok || !data.ok) {
         setApplying(false);
-        setApplyError(data.message || '启动自我更新失败');
+        setApplyError(
+          res.status === 401
+            ? '需要管理权限：请先点击右上角「设置」输入密码解锁后再更新'
+            : data.message || data.error || '启动自我更新失败'
+        );
         return;
       }
       // 轮询等待新版本服务重新拉起后自动刷新页面
@@ -86,12 +90,18 @@ export function HeaderUpdatePill() {
   };
 
   if (!status || !status.latestVersion) return null;
-  if (status.state !== 'downloading' && status.state !== 'ready' && status.state !== 'applying') {
+  if (
+    status.state !== 'downloading' &&
+    status.state !== 'ready' &&
+    status.state !== 'applying' &&
+    status.state !== 'error'
+  ) {
     return null;
   }
 
   const isReady = status.state === 'ready';
   const isDownloading = status.state === 'downloading';
+  const isError = status.state === 'error';
 
   return (
     <>
@@ -102,24 +112,34 @@ export function HeaderUpdatePill() {
           'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-all shrink-0',
           isReady
             ? 'bg-accent/15 border-accent/60 text-accent hover:bg-accent hover:text-white shadow-sm'
-            : 'bg-chip border-line text-muted hover:text-content hover:border-accent/40'
+            : isError
+              ? 'bg-danger/10 border-danger/40 text-danger hover:bg-danger/20'
+              : 'bg-chip border-line text-muted hover:text-content hover:border-accent/40'
         )}
         title={
           isReady
             ? `新版本 v${status.latestVersion} 已预下载就绪，点击更新并重启`
-            : `正在后台下载新版本 v${status.latestVersion}（${status.progress}%）`
+            : isError
+              ? `新版本 v${status.latestVersion} 下载遇到问题，点击重试或查看原因`
+              : `正在后台下载新版本 v${status.latestVersion}（${status.progress}%）`
         }
       >
         <span
           className={cn(
             'w-1.5 h-1.5 rounded-full shrink-0',
-            isReady ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400 animate-pulse'
+            isReady
+              ? 'bg-emerald-400 animate-pulse'
+              : isError
+                ? 'bg-danger'
+                : 'bg-amber-400 animate-pulse'
           )}
         />
         {isDownloading ? (
           <span className="tabular-nums">
             v{status.latestVersion} 下载中 {status.progress}%
           </span>
+        ) : isError ? (
+          <span>新版本 v{status.latestVersion} · 点击重试</span>
         ) : (
           <span>新版本 v{status.latestVersion} · 点击更新</span>
         )}
@@ -197,6 +217,18 @@ export function HeaderUpdatePill() {
                 </div>
               )}
 
+              {isError && status.error && (
+                <div className="rounded-xl bg-danger/10 border border-danger/30 px-3 py-2 text-danger">
+                  {status.error}
+                </div>
+              )}
+
+              {!status.canSelfUpdate && status.selfUpdateHint && (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-amber-300">
+                  {status.selfUpdateHint}
+                </div>
+              )}
+
               {status.releaseNotes && (
                 <div className="max-h-48 overflow-y-auto scrollbar-thin rounded-xl bg-card border border-line/60 p-3 text-muted leading-relaxed whitespace-pre-line">
                   {status.releaseNotes}
@@ -214,7 +246,17 @@ export function HeaderUpdatePill() {
                   </button>
                 )}
 
-                {status.canSelfUpdate ? (
+                {isError && status.canSelfUpdate && (
+                  <button
+                    type="button"
+                    onClick={() => void fetchStatus(true)}
+                    className="btn-primary btn-sm"
+                  >
+                    重新下载安装包
+                  </button>
+                )}
+
+                {status.canSelfUpdate && !isError ? (
                   <button
                     type="button"
                     disabled={!isReady || applying}

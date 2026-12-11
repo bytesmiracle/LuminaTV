@@ -3,7 +3,7 @@ import { guardRequest } from '@/lib/api-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { isAdultSourceConfig } from '@/lib/adult-filter';
 import { fetchWithSafeRedirects, getCache, setCache } from '@/lib/fetch-utils';
-import type { ShortFeedItem } from '@/lib/types';
+import type { ShortFeedItem, ShortSourceVariant } from '@/lib/types';
 
 export type { ShortFeedItem };
 export const runtime = 'nodejs';
@@ -76,7 +76,7 @@ async function getSourceClasses(srcUrl: string): Promise<Array<{ type_id: string
   if (cached) return cached;
 
   const sep = srcUrl.includes('?') ? '&' : '?';
-  const listData = await fetchJsonSafe(`${srcUrl}${sep}ac=list`, 5000);
+  const listData = await fetchJsonSafe(`${srcUrl}${sep}ac=list`, 8000);
   const classes = Array.isArray(listData?.class)
     ? (listData.class as Array<{ type_id?: number | string; type_name?: string }>)
         .filter((c) => c.type_id != null && c.type_name)
@@ -111,7 +111,7 @@ export async function POST(req: Request) {
   const page = Math.min(20, Math.max(1, Math.floor(Number(body.page) || 1)));
   const customFeedUrl = (body.customFeedUrl || '').trim();
   const srcSig = (body.sources || []).slice(0, 18).map((s) => s?.key || '').join(',');
-  const feedCacheKey = `shorts-feed-v2:${category}:p${page}:${isAdultTab ? 1 : 0}:${srcSig}:${customFeedUrl}`;
+  const feedCacheKey = `shorts-feed-v3:${category}:p${page}:${isAdultTab ? 1 : 0}:${srcSig}:${customFeedUrl}`;
   const cachedFeed = getCache<{ list: ShortFeedItem[]; hasMore: boolean; page: number }>(feedCacheKey);
   if (cachedFeed) {
     return NextResponse.json(cachedFeed);
@@ -209,18 +209,48 @@ export async function POST(req: Request) {
     })
   );
 
-  // 交错合并去重
+  // 交错合并并按剧名聚合多源（支持短剧弹窗内查看来源数、测速与换源）
   const buckets = settled.map((r) => (r.status === 'fulfilled' ? r.value : []));
   const maxLen = Math.max(0, ...buckets.map((b) => b.length));
-  const seenTitle = new Set<string>();
+  const byTitle = new Map<string, ShortFeedItem>();
+  const toVariant = (it: ShortFeedItem): ShortSourceVariant => ({
+    id: it.id,
+    sourceKey: it.sourceKey,
+    sourceName: it.sourceName,
+    sourceUrl: it.sourceUrl,
+    vodId: it.vodId,
+    videoUrl: it.videoUrl,
+    episodeCount: it.episodeCount,
+    episodes: it.episodes,
+    remarks: it.remarks,
+  });
+
   for (let i = 0; i < maxLen; i++) {
     for (const bucket of buckets) {
       const item = bucket[i];
       if (!item) continue;
       const key = item.title.toLowerCase();
-      if (seenTitle.has(key)) continue;
-      seenTitle.add(key);
-      items.push(item);
+      const existing = byTitle.get(key);
+      if (!existing) {
+        const entry: ShortFeedItem = {
+          ...item,
+          altSources: [toVariant(item)],
+        };
+        byTitle.set(key, entry);
+        items.push(entry);
+      } else {
+        const alts = existing.altSources ?? (existing.altSources = [toVariant(existing)]);
+        if (!alts.some((v) => v.sourceKey === item.sourceKey)) {
+          alts.push(toVariant(item));
+          if (!existing.cover && item.cover) existing.cover = item.cover;
+        }
+      }
+    }
+  }
+
+  for (const entry of items) {
+    if (entry.altSources && entry.altSources.length <= 1) {
+      delete entry.altSources;
     }
   }
 
@@ -230,7 +260,8 @@ export async function POST(req: Request) {
     page,
   };
   if (payload.list.length > 0) {
-    setCache(feedCacheKey, payload, 10 * 60 * 1000);
+    const isDegraded = payload.list.length < 24 && targetSources.length >= 6;
+    setCache(feedCacheKey, payload, isDegraded ? 45 * 1000 : 10 * 60 * 1000);
   }
 
   return NextResponse.json(payload);

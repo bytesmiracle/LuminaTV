@@ -7,9 +7,13 @@ import { api } from '@/lib/client-api';
 import {
   canIdlePreCacheNow,
   enforceSmartCacheQuota,
+  prewarmMusicChart,
+  prewarmMusicMv,
   prewarmShortsCategory,
+  prewarmVodSourceHealth,
   prewarmWatchingHistory,
 } from '@/lib/smart-cache';
+import { useMusicStore } from '@/lib/music-store';
 import { allLiveSources, LIVE_PROBE_TTL_MS, useAppStore } from '@/lib/store';
 import { enforceQuota } from '@/lib/video-cache';
 import { useAuth } from './auth';
@@ -19,6 +23,7 @@ const STEP_INTERVAL_MS = 1400;
 const PREFETCH_STALE_MS = 8 * 60 * 1000;
 const PLATFORMS = ['腾讯视频', '爱奇艺', '优酷', '芒果TV', '哔哩哔哩', 'Netflix'] as const;
 const SHORTS_PREWARM_CATEGORIES = ['all', 'liveaction', 'urban', 'ancient', 'anime2d3d'] as const;
+const MUSIC_PREWARM_CHARTS = ['hot', 'douyin', 'new', 'bilibili'] as const;
 
 type IdleDeadlineLike = { timeRemaining?: () => number };
 type RequestIdleFn = (cb: (deadline: IdleDeadlineLike) => void, opts?: { timeout?: number }) => number;
@@ -94,12 +99,28 @@ export function IdlePrefetcher() {
         await prewarmWatchingHistory({ signal: abortCtrl.signal, limit: 3 });
       });
 
-      // 3. 提前预缓存短剧大厅核心分类目录 + 头部高概率点击剧集首段（点开短剧立即秒出）
+      // 3. 提前预缓存短剧大厅核心分类目录 + 头部高概率点击剧集首段与自动预测速
       for (const cat of SHORTS_PREWARM_CATEGORIES) {
         tasks.push(async () => {
           await prewarmShortsCategory(cat, { signal: abortCtrl.signal });
         });
       }
+
+      // 3b. 提前预加载音乐大厅热门榜单与高清 MV 首屏
+      for (const chartType of MUSIC_PREWARM_CHARTS) {
+        tasks.push(async () => {
+          const hasLx = Boolean(useMusicStore.getState().activeLxScriptId);
+          await prewarmMusicChart(chartType, { signal: abortCtrl.signal, hasLx });
+        });
+      }
+      tasks.push(async () => {
+        await prewarmMusicMv({ signal: abortCtrl.signal });
+      });
+
+      // 3c. 点播采集站空闲健康度与响应延迟预测速（每轮 4 站，让最快播与切换源直接使用测速排序）
+      tasks.push(async () => {
+        await prewarmVodSourceHealth({ signal: abortCtrl.signal, batchSize: 4 });
+      });
 
       // 4. 首页各频道豆瓣片单（与 portal-home.tsx 共用完全一致的 queryKey）
       const doubanJobs: Array<{ key: unknown[]; type: 'movie' | 'tv'; tag: string }> = [
@@ -146,23 +167,32 @@ export function IdlePrefetcher() {
         });
         const now = Date.now();
         const cachedProbe = useAppStore.getState().liveProbeResults;
-        const unprobed: string[] = [];
+        // 优先排列中文/央视/卫视/体育频道，分批每轮探活 20 个、累计保鲜 240 个，打开直播即满屏绿点
+        const unprobedRows: Array<{ url: string; prio: number }> = [];
+        const seenLiveUrl = new Set<string>();
+        let freshCount = 0;
         for (const row of playlists) {
           if (row.result.status !== 'fulfilled') continue;
           for (const ch of row.result.value.channels) {
-            if (!ch?.url || unprobed.includes(ch.url)) continue;
+            if (!ch?.url || seenLiveUrl.has(ch.url)) continue;
+            seenLiveUrl.add(ch.url);
             const entry = cachedProbe[ch.url];
-            if (!entry || now - entry.timestamp >= LIVE_PROBE_TTL_MS) {
-              unprobed.push(ch.url);
-              if (unprobed.length >= 60) break;
+            if (entry && now - entry.timestamp < LIVE_PROBE_TTL_MS) {
+              freshCount += 1;
+              continue;
             }
+            const g = `${ch.group || ''} ${ch.name || ''}`;
+            const prio = /央视|cctv|卫视|体育|电影|华语/i.test(g) ? 0 : 1;
+            unprobedRows.push({ url: ch.url, prio });
           }
-          if (unprobed.length >= 60) break;
         }
+        unprobedRows.sort((a, b) => a.prio - b.prio);
+        const remainingBudget = Math.max(0, 240 - freshCount);
+        const unprobed = unprobedRows.slice(0, Math.min(20, remainingBudget)).map((r) => r.url);
         if (unprobed.length > 0 && !abortCtrl.signal.aborted) {
           const batch: Record<string, { ok: boolean; ms?: number; level?: 'segment' | 'manifest' | 'head'; error?: string; codec?: string; timedOut?: boolean; kbps?: number; timestamp: number }> = {};
           await api.liveProbeStream(
-            unprobed.slice(0, 30),
+            unprobed,
             (r) => {
               batch[r.url] = {
                 ok: r.ok,

@@ -2,8 +2,9 @@ import { api } from './client-api';
 import { db, type MediaCacheEntry } from './db';
 import { parseM3u8Playlist } from './m3u8-parse';
 import { isAdultSourceConfig } from './adult-filter';
-import { resolveSource, useAppStore } from './store';
-import type { ShortFeedItem, SourceConfig } from './types';
+import { LIVE_PROBE_TTL_MS, resolveSource, useAppStore } from './store';
+import type { MusicMvItem, ShortFeedItem, SourceConfig, SourceSearchOutcome } from './types';
+import type { MusicTrack } from './music-providers';
 import {
   buildSegmentCacheKey,
   enforceQuota,
@@ -74,11 +75,19 @@ export function buildShortsFeedCacheKey(
   sourceSig: string,
   customFeedUrl = ''
 ): string {
-  return `shorts:feed:${category}:p${page}:${sourceSig}:${customFeedUrl ? customFeedUrl.slice(-24) : 'std'}`;
+  return `shorts:feed:v3:${category}:p${page}:${sourceSig}:${customFeedUrl ? customFeedUrl.slice(-24) : 'std'}`;
 }
 
 export function buildVodDetailCacheKey(sourceKey: string, vodId: string): string {
   return `vod:detail:${sourceKey}_${vodId}`;
+}
+
+export function buildMusicChartCacheKey(type: string, hasLx = false): string {
+  return `music:chart:${type}:${hasLx ? 'lx' : 'std'}`;
+}
+
+export function buildMusicMvCacheKey(mode: string, area: string): string {
+  return `music:mv:${mode}:${area}`;
 }
 
 /**
@@ -421,7 +430,199 @@ export async function prewarmShortsCategory(
     }
   }
 
+  // 同时闲置预测速前 16 条短剧（含备用源），进入短剧大厅直接展示绿/黄/红速度徽章
+  if (items.length > 0 && !opts?.signal?.aborted) {
+    await prewarmShortsSpeeds(items, { signal: opts?.signal, limit: 16 });
+  }
+
   return items.length;
+}
+
+/** 闲置预测速：为未测或超过 6 小时的短剧（含备用源）提前探活并写入全局探测缓存 */
+export async function prewarmShortsSpeeds(
+  items: ShortFeedItem[],
+  opts?: { signal?: AbortSignal; limit?: number }
+): Promise<number> {
+  const limit = opts?.limit ?? 16;
+  const now = Date.now();
+  const cached = useAppStore.getState().liveProbeResults;
+  const candidateUrls: string[] = [];
+  const seen = new Set<string>();
+
+  for (const it of items) {
+    const urls = [
+      it.episodes?.[0] || it.videoUrl,
+      ...((it.altSources || []).slice(1, 3).map((v) => v.episodes?.[0] || v.videoUrl)),
+    ];
+    for (const u of urls) {
+      if (!u || seen.has(u)) continue;
+      seen.add(u);
+      const existing = cached[u];
+      if (!existing || now - existing.timestamp >= LIVE_PROBE_TTL_MS) {
+        candidateUrls.push(u);
+        if (candidateUrls.length >= limit) break;
+      }
+    }
+    if (candidateUrls.length >= limit) break;
+  }
+
+  if (candidateUrls.length === 0 || opts?.signal?.aborted) return 0;
+
+  const batch: Record<
+    string,
+    {
+      ok: boolean;
+      ms?: number;
+      level?: 'segment' | 'manifest' | 'head';
+      error?: string;
+      codec?: string;
+      timedOut?: boolean;
+      kbps?: number;
+      timestamp: number;
+    }
+  > = {};
+  let probed = 0;
+  try {
+    await api.liveProbeStream(
+      candidateUrls,
+      (r) => {
+        probed += 1;
+        batch[r.url] = {
+          ok: r.ok,
+          ms: r.ms,
+          level: r.level,
+          error: r.error,
+          codec: r.codec,
+          timedOut: r.timedOut,
+          kbps: r.kbps,
+          timestamp: Date.now(),
+        };
+      },
+      opts?.signal
+    );
+  } catch {
+    /* 闲置测速失败静默跳过 */
+  }
+  if (Object.keys(batch).length > 0) {
+    useAppStore.getState().setLiveProbeResults(batch);
+  }
+  return probed;
+}
+
+/** 闲置预测速（点播源）：批量小步检测未测或过期（>6小时）的点播采集站延迟，让搜索与最快播直接命中最快源 */
+export async function prewarmVodSourceHealth(opts?: { signal?: AbortSignal; batchSize?: number }): Promise<number> {
+  const settings = loadCacheSettings();
+  if (!settings.enabled) return 0;
+  const store = useAppStore.getState();
+  const now = Date.now();
+  const ttlMs = 6 * 60 * 60 * 1000;
+  const staleSources: SourceConfig[] = [];
+  const seen = new Set<string>();
+
+  for (const k of store.selectedKeys) {
+    const src = resolveSource(store, k);
+    if (!src || !src.url || seen.has(src.key)) continue;
+    seen.add(src.key);
+    const h = store.sourceHealth[src.key];
+    if (h?.permanent === true || (h?.disabledUntil ?? 0) > now) continue;
+    if (!h || now - h.timestamp >= ttlMs) {
+      staleSources.push(src);
+      if (staleSources.length >= (opts?.batchSize ?? 4)) break;
+    }
+  }
+
+  if (staleSources.length === 0 || opts?.signal?.aborted) return 0;
+
+  let checked = 0;
+  const outcomes: SourceSearchOutcome[] = [];
+  await Promise.allSettled(
+    staleSources.map(async (src) => {
+      try {
+        const res = await fetch('/api/source/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: src.url }),
+          signal: opts?.signal,
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { ok?: boolean; ms?: number; error?: string; timedOut?: boolean };
+        outcomes.push({
+          sourceKey: src.key,
+          ok: Boolean(data.ok),
+          list: [],
+          ms: typeof data.ms === 'number' ? data.ms : undefined,
+          error: data.error,
+          timedOut: data.timedOut,
+        });
+        checked += 1;
+      } catch {
+        /* 忽略 */
+      }
+    })
+  );
+  if (outcomes.length > 0) {
+    useAppStore.getState().recordSourceHealth(outcomes);
+  }
+  return checked;
+}
+
+/** 闲置预加载音乐大厅热门榜单 */
+export async function prewarmMusicChart(
+  type: string,
+  opts?: { signal?: AbortSignal; hasLx?: boolean }
+): Promise<number> {
+  const settings = loadCacheSettings();
+  if (!settings.enabled) return 0;
+  const cacheKey = buildMusicChartCacheKey(type, Boolean(opts?.hasLx));
+  const hit = await getSmartCache<MusicTrack[]>(cacheKey);
+  if (hit && !hit.stale && hit.data.length > 0) return hit.data.length;
+
+  try {
+    const sp = new URLSearchParams({ type });
+    if (opts?.hasLx) sp.set('hasLx', '1');
+    const res = await fetch(`/api/music/chart?${sp.toString()}`, { signal: opts?.signal });
+    if (!res.ok) return 0;
+    const data = (await res.json()) as { list?: MusicTrack[] };
+    const list = data.list ?? [];
+    if (list.length > 0) {
+      await setSmartCache(cacheKey, list, {
+        kind: 'music-chart',
+        category: `music-${type}`,
+        priority: type === 'hot' || type === 'douyin' ? 7 : 5,
+      });
+    }
+    return list.length;
+  } catch {
+    return 0;
+  }
+}
+
+/** 闲置预加载音乐大厅 1080P 高清 MV 首屏清单 */
+export async function prewarmMusicMv(opts?: { signal?: AbortSignal }): Promise<number> {
+  const settings = loadCacheSettings();
+  if (!settings.enabled) return 0;
+  const cacheKey = buildMusicMvCacheKey('all', '全部');
+  const hit = await getSmartCache<{ list: MusicMvItem[]; hasMore: boolean }>(cacheKey);
+  if (hit && !hit.stale && hit.data?.list?.length > 0) return hit.data.list.length;
+
+  try {
+    const res = await fetch('/api/music/mv?mode=all&area=%E5%85%A8%E9%83%A8&limit=36&offset=0', {
+      signal: opts?.signal,
+    });
+    if (!res.ok) return 0;
+    const data = (await res.json()) as { list?: MusicMvItem[]; hasMore?: boolean };
+    const list = data.list ?? [];
+    if (list.length > 0) {
+      await setSmartCache(
+        cacheKey,
+        { list, hasMore: Boolean(data.hasMore) },
+        { kind: 'music-mv', category: 'mv-all', priority: 5 }
+      );
+    }
+    return list.length;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -492,7 +693,7 @@ export async function prewarmWatchingHistory(opts?: { signal?: AbortSignal; limi
   return warmedCount;
 }
 
-/** 设置页「立即智能预热」一键触发：顺序预热在追剧集 + 短剧核心分类，避免网络拥堵 */
+/** 设置页「立即智能预热」一键触发：顺序预热在追剧集 + 短剧核心分类 + 音乐榜单 + 点播测速，避免网络拥堵 */
 export async function runFullSmartPrewarmPass(signal?: AbortSignal): Promise<{ watching: number; shorts: number }> {
   await clearExpiredAllCaches();
   const watching = await prewarmWatchingHistory({ signal, limit: 3 });
@@ -501,6 +702,14 @@ export async function runFullSmartPrewarmPass(signal?: AbortSignal): Promise<{ w
   for (const c of cats) {
     if (signal?.aborted) break;
     shorts += await prewarmShortsCategory(c, { signal });
+  }
+  if (!signal?.aborted) {
+    await Promise.allSettled([
+      prewarmVodSourceHealth({ signal, batchSize: 6 }),
+      prewarmMusicChart('hot', { signal }),
+      prewarmMusicChart('douyin', { signal }),
+      prewarmMusicMv({ signal }),
+    ]);
   }
   return { watching, shorts };
 }

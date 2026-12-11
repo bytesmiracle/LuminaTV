@@ -11,6 +11,12 @@ import type { MusicAlbum, MusicMvDetail, MusicMvItem } from '@/lib/types';
 import { inspectLxScript, resolveTrackWithLxScript, testLxScript } from '@/lib/lx-runner';
 import { useMiniPlayerStore } from '@/lib/mini-player';
 import {
+  buildMusicChartCacheKey,
+  buildMusicMvCacheKey,
+  getSmartCache,
+  setSmartCache,
+} from '@/lib/smart-cache';
+import {
   CURATED_RADIO_STATIONS,
   LX_SOURCE_LABELS,
   MUSIC_PLATFORM_LABELS,
@@ -307,12 +313,31 @@ export default function MusicPage() {
       mvAbortRef.current = ctrl;
       const targetOffset = opts.offset ?? 0;
       const append = Boolean(opts.append);
+      const targetMode = opts.mode || mvMode;
+      const targetArea = opts.area || mvArea;
+      const mvCacheKey =
+        !append && targetOffset === 0 && targetMode !== 'search'
+          ? buildMusicMvCacheKey(targetMode, targetArea)
+          : '';
+      let showedCachedMv = false;
+      if (mvCacheKey) {
+        const hit = await getSmartCache<{ list: MusicMvItem[]; hasMore: boolean }>(mvCacheKey);
+        if (ctrl.signal.aborted) return;
+        if (hit && hit.data?.list?.length > 0) {
+          showedCachedMv = true;
+          setMvItems(hit.data.list);
+          setMvOffset(hit.data.list.length);
+          setMvHasMore(Boolean(hit.data.hasMore));
+          setMvLoading(false);
+          if (!hit.stale) return;
+        }
+      }
       if (append) setMvLoadingMore(true);
-      else setMvLoading(true);
+      else if (!showedCachedMv) setMvLoading(true);
       try {
         const sp = new URLSearchParams({
-          mode: opts.mode || mvMode,
-          area: opts.area || mvArea,
+          mode: targetMode,
+          area: targetArea,
           limit: '36',
           offset: String(targetOffset),
         });
@@ -336,10 +361,19 @@ export default function MusicPage() {
           }
           return merged;
         });
+        if (mvCacheKey && incoming.length > 0) {
+          void setSmartCache(
+            mvCacheKey,
+            { list: incoming, hasMore: Boolean(data.hasMore) },
+            { kind: 'music-mv', category: `mv-${targetMode}`, priority: 5 }
+          );
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
-        toast(err instanceof Error ? err.message : 'MV 加载失败', 'error');
-        if (!append) setMvItems([]);
+        if (!showedCachedMv) {
+          toast(err instanceof Error ? err.message : 'MV 加载失败', 'error');
+          if (!append) setMvItems([]);
+        }
       } finally {
         if (!ctrl.signal.aborted) {
           setMvLoading(false);
@@ -527,18 +561,42 @@ export default function MusicPage() {
     listAbortRef.current?.abort();
     const ctrl = new AbortController();
     listAbortRef.current = ctrl;
-    setLoading(true);
+    const hasLx = Boolean(useMusicStore.getState().activeLxScriptId);
+    const cacheKey = tab === 'audius' && audiusGenre !== '全部'
+      ? buildMusicChartCacheKey(`audius:${audiusGenre}`, hasLx)
+      : buildMusicChartCacheKey(tab, hasLx);
+    let showedCached = false;
+    const hit = await getSmartCache<MusicTrack[]>(cacheKey);
+    if (ctrl.signal.aborted) return;
+    if (hit && hit.data.length > 0) {
+      showedCached = true;
+      setTracks(hit.data);
+      setLoading(false);
+      if (!hit.stale) return;
+    } else {
+      setLoading(true);
+    }
     try {
       const sp = new URLSearchParams({ type: tab });
       if (tab === 'audius' && audiusGenre !== '全部') sp.set('genre', audiusGenre);
-      if (useMusicStore.getState().activeLxScriptId) sp.set('hasLx', '1');
+      if (hasLx) sp.set('hasLx', '1');
       const res = await fetch(`/api/music/chart?${sp.toString()}`, { signal: ctrl.signal });
       if (!res.ok) throw new Error('榜单加载失败');
       const data = (await res.json()) as { list?: MusicTrack[] };
-      if (!ctrl.signal.aborted) setTracks(data.list ?? []);
+      if (!ctrl.signal.aborted) {
+        const list = data.list ?? [];
+        setTracks(list);
+        if (list.length > 0) {
+          void setSmartCache(cacheKey, list, {
+            kind: 'music-chart',
+            category: `music-${tab}`,
+            priority: tab === 'hot' || tab === 'douyin' ? 7 : 5,
+          });
+        }
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
-      setTracks(CURATED_RADIO_STATIONS);
+      if (!showedCached) setTracks(CURATED_RADIO_STATIONS);
     } finally {
       if (!ctrl.signal.aborted) setLoading(false);
     }

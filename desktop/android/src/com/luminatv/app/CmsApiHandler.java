@@ -746,15 +746,39 @@ public final class CmsApiHandler {
         }
 
         List<JSONObject> interleaved = new ArrayList<>();
-        Set<String> seenTitle = new HashSet<>();
+        Map<String, JSONObject> byTitle = new HashMap<>();
         for (int i = 0; i < maxBucket; i++) {
             for (List<JSONObject> b : buckets) {
                 if (i >= b.size()) continue;
                 JSONObject item = b.get(i);
-                if (seenTitle.add(item.optString("title").toLowerCase(Locale.ROOT))) {
+                String tk = item.optString("title").toLowerCase(Locale.ROOT).trim();
+                if (tk.isEmpty()) continue;
+                JSONObject existing = byTitle.get(tk);
+                if (existing == null) {
+                    JSONArray alts = new JSONArray();
+                    alts.put(new JSONObject(item.toString()));
+                    item.put("altSources", alts);
+                    byTitle.put(tk, item);
                     interleaved.add(item);
+                } else {
+                    JSONArray alts = existing.optJSONArray("altSources");
+                    if (alts != null) {
+                        String sk = item.optString("sourceKey", "");
+                        boolean dup = false;
+                        for (int k = 0; k < alts.length(); k++) {
+                            if (sk.equals(alts.getJSONObject(k).optString("sourceKey", ""))) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (!dup) alts.put(new JSONObject(item.toString()));
+                    }
                 }
             }
+        }
+        for (JSONObject it : interleaved) {
+            JSONArray alts = it.optJSONArray("altSources");
+            if (alts != null && alts.length() <= 1) it.remove("altSources");
         }
 
         JSONObject res = new JSONObject();
