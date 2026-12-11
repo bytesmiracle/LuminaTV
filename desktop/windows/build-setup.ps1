@@ -37,7 +37,7 @@ function Sign-Binary([string]$FilePath, $Cert) {
 
 $appStageDir = Join-Path $SrcDir "app"
 if (Test-Path $appStageDir) {
-  Set-Content -Path (Join-Path $appStageDir "lumina-version.txt") -Value $Version -NoNewline -Encoding UTF8
+  [System.IO.File]::WriteAllText((Join-Path $appStageDir "lumina-version.txt"), $Version, (New-Object System.Text.UTF8Encoding $false))
 }
 
 $signCert = Load-CodeSignCert

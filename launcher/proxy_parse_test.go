@@ -110,3 +110,17 @@ func TestSelectBestLANIPSkipsVirtualAndVPN(t *testing.T) {
 		t.Fatalf("localLANIP() returned empty string")
 	}
 }
+
+func TestReadAppVersionStripsUTF8BOM(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lumina-version.txt"), []byte("\xef\xbb\xbf1.2.5\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := readAppVersion(dir)
+	if got != "1.2.5" {
+		t.Fatalf("readAppVersion() = %q, want 1.2.5", got)
+	}
+	if cmp := compareSemver("v1.2.5", got); cmp != 0 {
+		t.Fatalf("compareSemver(v1.2.5, %q) = %d, want 0", got, cmp)
+	}
+}

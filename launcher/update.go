@@ -22,7 +22,8 @@ func readAppVersion(appDir string) string {
 	// 优先读取打包期写入的 LuminaTV 发行版本号，避免与上游 package.json 基础版本混淆
 	for _, name := range []string{"lumina-version.txt", "LUMINA_VERSION"} {
 		if b, err := os.ReadFile(filepath.Join(appDir, name)); err == nil {
-			v := strings.TrimPrefix(strings.TrimSpace(string(b)), "v")
+			s := strings.TrimPrefix(string(b), "\ufeff")
+			v := strings.TrimPrefix(strings.TrimSpace(s), "v")
 			if v != "" {
 				return v
 			}
