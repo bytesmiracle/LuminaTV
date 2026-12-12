@@ -84,11 +84,14 @@ export async function trySwitchVodMiniPlayer(opts: {
   if (!curVod || curVod.mvId || curVod.shortsId) return false;
 
   const appState = useAppStore.getState();
-  const source = resolveSource(appState, opts.sourceKey, { url: opts.sourceUrl });
-  if (!source) return false;
+  const isBiliRecap = opts.sourceKey === 'recap_bili';
+  const source = isBiliRecap ? undefined : resolveSource(appState, opts.sourceKey, { url: opts.sourceUrl });
+  if (!isBiliRecap && !source) return false;
 
   try {
-    const detail = await api.detail(opts.vodId, source);
+    const detail = isBiliRecap
+      ? await api.recapDetail(opts.vodId)
+      : await api.detail(opts.vodId, source!);
     const episodes = detail.episodes || [];
     const idx = Math.max(0, Math.min(opts.index ?? 0, Math.max(0, episodes.length - 1)));
     const url = episodes[idx];

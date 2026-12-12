@@ -163,6 +163,7 @@ Section "Uninstall"
 
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\runtime"
+  RMDir /r "$INSTDIR\data"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\LuminaTV.ini"
   Delete "$INSTDIR\README.txt"

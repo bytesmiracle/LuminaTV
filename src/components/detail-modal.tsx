@@ -9,6 +9,12 @@ import { formatRemarks } from '@/lib/remarks';
 import { SmartImage } from './smart-image';
 import { useAppStore, resolveSource } from '@/lib/store';
 import { useMiniPlayerStore } from '@/lib/mini-player';
+import {
+  appendStandaloneParam,
+  isDesktopApp,
+  isStandalonePopup,
+  openPlayerWindow,
+} from '@/lib/desktop-window';
 import { useToast } from './toast';
 import { cn } from '@/lib/utils';
 import { addSearchHistory } from '@/lib/db';
@@ -120,6 +126,19 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
         autoPlayOnSwitch: true,
       });
       toast(`已在悬浮小窗切换：${item.name}`, 'success');
+      onClose();
+      return;
+    }
+    // 桌面原生应用主界面：直接弹出无头独立播放器窗口，关闭主界面到托盘不中断播放
+    if (isDesktopApp() && !isStandalonePopup()) {
+      openPlayerWindow({
+        id: 'vod',
+        url: appendStandaloneParam(watchHref),
+        title: item.name,
+        width: 1180,
+        height: 680,
+        topmost: false,
+      });
       onClose();
       return;
     }

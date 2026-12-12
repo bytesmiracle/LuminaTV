@@ -324,5 +324,49 @@ seg0.ts
     const result = await probeQuality({ source: { ...SOURCE, url: 'not-a-url' }, id: '123' });
     expect(result.error).toBeDefined();
     expect(result.height).toBeUndefined();
+    expect(result.playable).toBe(false);
+  });
+
+  it('HTTP 200 返回 HTML 错误页伪装成 m3u8：明确拒绝而非误判可播', async () => {
+    mocks.fetchUpstream.mockImplementation((url: string) => {
+      if (url.includes('ac=videolist')) {
+        const body = JSON.stringify({ list: [{ vod_id: '123', vod_name: 'x', vod_play_url: `第1集$${PLAYLIST_URL}` }] });
+        return Promise.resolve(new Response(body, { status: 200 }));
+      }
+      if (url === PLAYLIST_URL) {
+        return Promise.resolve(new Response('<!DOCTYPE html><html><body>blocked</body></html>', { status: 200 }));
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }));
+    });
+
+    const result = await probeQuality({ source: SOURCE, id: '123', verifyPlayable: true });
+    expect(result.error).toBe('无效播放列表');
+    expect(result.playable).toBe(false);
+  });
+
+  it('空 m3u8 清单（无任何分片）：标记不可播', async () => {
+    mocks.fetchUpstream.mockImplementation((url: string) => {
+      if (url.includes('ac=videolist')) {
+        const body = JSON.stringify({ list: [{ vod_id: '123', vod_name: 'x', vod_play_url: `第1集$${PLAYLIST_URL}` }] });
+        return Promise.resolve(new Response(body, { status: 200 }));
+      }
+      if (url === PLAYLIST_URL) {
+        return Promise.resolve(new Response('#EXTM3U\n#EXT-X-ENDLIST\n', { status: 200 }));
+      }
+      return Promise.resolve(new Response('not found', { status: 404 }));
+    });
+
+    const result = await probeQuality({ source: SOURCE, id: '123' });
+    expect(result.error).toBe('播放列表为空');
+    expect(result.playable).toBe(false);
+  });
+
+  it('verifyPlayable 模式：master playlist 变体流 404 时标记 playable=false', async () => {
+    currentPlaylist = MASTER;
+    mocks.fetchUpstream.mockImplementation((url: string) => route(url));
+
+    const result = await probeQuality({ source: SOURCE, id: '123', verifyPlayable: true });
+    expect(result.height).toBe(1080);
+    expect(result.playable).toBe(false);
   });
 });

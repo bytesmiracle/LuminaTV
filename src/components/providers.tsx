@@ -1,6 +1,7 @@
 'use client';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ToastProvider } from './toast';
 import { AuthProvider } from './auth';
@@ -12,8 +13,12 @@ import { GlobalDownloadManager } from './download-manager';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
+import { isStandalonePopup } from '@/lib/desktop-window';
 
 export function Providers({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const [standaloneChecked, setStandaloneChecked] = useState(false);
+  const [standaloneWin, setStandaloneWin] = useState(false);
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -22,6 +27,13 @@ export function Providers({ children }: { children: ReactNode }) {
         },
       })
   );
+
+  useEffect(() => {
+    setStandaloneWin(isStandalonePopup());
+    setStandaloneChecked(true);
+  }, [pathname]);
+
+  const suppressGlobalChrome = !standaloneChecked || standaloneWin || pathname === '/player-pop';
 
   // store 配置了 skipHydration：等挂载后再读 localStorage，
   // 保证 hydration 阶段客户端与服务端渲染结果一致。
@@ -54,9 +66,9 @@ export function Providers({ children }: { children: ReactNode }) {
               挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
           <GlobalDownloadManager />
           <AuthProvider>
-            <IdlePrefetcher />
-            <GlobalMiniPlayer />
-            <GlobalMusicBar />
+            {!suppressGlobalChrome && <IdlePrefetcher />}
+            {!suppressGlobalChrome && <GlobalMiniPlayer />}
+            {!suppressGlobalChrome && <GlobalMusicBar />}
             {children}
           </AuthProvider>
         </ToastProvider>

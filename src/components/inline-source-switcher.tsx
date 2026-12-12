@@ -7,6 +7,7 @@ import type { SearchResultItem, SourceConfig } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
+import { isVodEntryFailed, matchTitleCandidates } from '@/lib/source-rank';
 import { useToast } from './toast';
 import { QualityBadge } from './quality-badge';
 import { useQualityProbe } from './use-quality-probe';
@@ -76,14 +77,10 @@ export function InlineSourceSwitcher({
         if (cancelled) return;
 
         const title = currentTitle.trim();
-        const matched: Candidate[] = [];
-        for (const s of sources) {
-          const hits = list.filter((r) => r.sourceKey === s.key);
-          const exact =
-            hits.find((r) => (r.name || '').trim() === title) ??
-            hits.find((r) => (r.name || '').trim().startsWith(title));
-          if (exact) matched.push({ source: s, result: exact });
-        }
+        const matched: Candidate[] = matchTitleCandidates(list, sources, title).map((c) => ({
+          source: c.source,
+          result: c.item!,
+        }));
 
         setPhase('testing');
         await Promise.all(
@@ -120,7 +117,9 @@ export function InlineSourceSwitcher({
 
   useEffect(() => {
     if (phase !== 'done') return;
-    const targets = candidates.filter((c) => c.ok).map((c) => c.result);
+    const targets = candidates
+      .filter((c) => c.ok)
+      .map((c) => ({ ...c.result, verifyPlayable: true }));
     if (targets.length > 0) probe(targets);
   }, [phase, candidates, probe]);
 
@@ -140,13 +139,18 @@ export function InlineSourceSwitcher({
       const aOk = Boolean(a.ok);
       const bOk = Boolean(b.ok);
       if (aOk !== bOk) return aOk ? -1 : 1;
+      const qaEntry = qualities[qualityKey(a.source.key, a.result.vodId)];
+      const qbEntry = qualities[qualityKey(b.source.key, b.result.vodId)];
+      const aStreamBad = isVodEntryFailed(qaEntry);
+      const bStreamBad = isVodEntryFailed(qbEntry);
+      if (aStreamBad !== bStreamBad) return aStreamBad ? 1 : -1;
       if (sortBy === 'quality') {
-        const qa = qualities[qualityKey(a.source.key, a.result.vodId)]?.height ?? 0;
-        const qb = qualities[qualityKey(b.source.key, b.result.vodId)]?.height ?? 0;
+        const qa = qaEntry?.height ?? 0;
+        const qb = qbEntry?.height ?? 0;
         if (qa !== qb) return qb - qa;
       }
-      const msA = a.ok ? a.ms ?? 99_999 : 99_999;
-      const msB = b.ok ? b.ms ?? 99_999 : 99_999;
+      const msA = a.ok ? qaEntry?.ms ?? a.ms ?? 99_999 : 99_999;
+      const msB = b.ok ? qbEntry?.ms ?? b.ms ?? 99_999 : 99_999;
       return msA - msB;
     });
   }, [candidates, currentSourceKey, currentVodId, onlyAvailable, sortBy, qualities]);
@@ -305,15 +309,18 @@ export function InlineSourceSwitcher({
             const isCurrent = isCurrentCandidate(c, currentSourceKey, currentVodId);
             const key = candidateKey(c);
             const qKey = qualityKey(c.source.key, c.result.vodId);
+            const qEntry = qualities[qKey];
+            const streamBad = isVodEntryFailed(qEntry);
+            const effectiveMs = qEntry?.ms ?? c.ms ?? 0;
             const canDirect = !isCurrent && Boolean(c.ok) && Boolean(c.episodes);
-            const dotColor = !c.ok
+            const dotColor = !c.ok || streamBad
               ? 'bg-danger-solid'
-              : (c.ms ?? 0) > 2000
+              : effectiveMs > 2000
                 ? 'bg-warning-solid'
                 : 'bg-success-solid';
-            const speedColor = !c.ok
+            const speedColor = !c.ok || streamBad
               ? 'text-danger'
-              : (c.ms ?? 0) > 2000
+              : effectiveMs > 2000
                 ? 'text-warning'
                 : 'text-success';
 
@@ -375,7 +382,7 @@ export function InlineSourceSwitcher({
                 <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1.5 tabular-nums min-w-0 text-faint">
                     <span className={cn('font-medium', speedColor)}>
-                      {c.ok ? `${c.ms}ms` : '测速失败'}
+                      {!c.ok ? '测速失败' : streamBad ? '流不可播' : `${effectiveMs}ms`}
                     </span>
                     <span>·</span>
                     <span className="truncate">{c.episodes ? `${c.episodes} 集` : '无资源'}</span>

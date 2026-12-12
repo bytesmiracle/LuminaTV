@@ -30,6 +30,8 @@ const FAIL_CACHE_TTL = 2 * 60 * 1000;
 interface CachedProbe {
   height?: number;
   error?: string;
+  playable?: boolean;
+  ms?: number;
 }
 
 function isProbeItem(v: unknown): v is QualityProbeItem {
@@ -42,7 +44,8 @@ function isProbeItem(v: unknown): v is QualityProbeItem {
 }
 
 function cacheKey(item: QualityProbeItem): string {
-  return `quality:${item.source.url.replace(/\/+$/, '')}|${item.source.detail ?? ''}|${item.id}`;
+  const suffix = item.verifyPlayable ? '|vp' : '';
+  return `quality:${item.source.url.replace(/\/+$/, '')}|${item.source.detail ?? ''}|${item.id}${suffix}`;
 }
 
 /** 定长并发池：逐个取任务，worker 内部自行兜住异常 */
@@ -98,7 +101,14 @@ export async function POST(req: Request) {
     const key = cacheKey(item);
     const cached = getCache<CachedProbe>(key);
     if (cached) {
-      return { sourceKey: item.source.key, vodId: item.id, height: cached.height, error: cached.error };
+      return {
+        sourceKey: item.source.key,
+        vodId: item.id,
+        height: cached.height,
+        error: cached.error,
+        ...(cached.playable !== undefined ? { playable: cached.playable } : {}),
+        ...(cached.ms !== undefined ? { ms: cached.ms } : {}),
+      };
     }
     let pending = inflight.get(key);
     if (!pending) {
@@ -108,10 +118,14 @@ export async function POST(req: Request) {
           // 只限单请求内的 CONCURRENCY 挡不住「多用户 × 单请求并发」的叠加冲击。
           // 排队等待不占用 probeQuality 内部的 8s 死线（超时在拿到名额后才起算）
           const result = await withHostLimit(item.source.url, () => probeQuality(item, req.signal));
-          const value: CachedProbe = { height: result.height, error: result.error };
-          // 「测不出」（height 缺失且无 error）同样是有效结论，也要缓存，
-          // 否则单码率源每次展开都会被重复探测一遍
-          setCache(key, value, result.error ? FAIL_CACHE_TTL : OK_CACHE_TTL);
+          const value: CachedProbe = {
+            height: result.height,
+            error: result.error,
+            ...(result.playable !== undefined ? { playable: result.playable } : {}),
+            ...(result.ms !== undefined ? { ms: result.ms } : {}),
+          };
+          // 不可播结果与超时失败走短 TTL，防止坏流长期占缓存
+          setCache(key, value, result.error || result.playable === false ? FAIL_CACHE_TTL : OK_CACHE_TTL);
           return value;
         } catch {
           // 客户端断开等中断：不缓存、也不作为失败结果下发
@@ -121,7 +135,14 @@ export async function POST(req: Request) {
       inflight.set(key, pending);
     }
     const value = await pending;
-    return { sourceKey: item.source.key, vodId: item.id, height: value.height, error: value.error };
+    return {
+      sourceKey: item.source.key,
+      vodId: item.id,
+      height: value.height,
+      error: value.error,
+      ...(value.playable !== undefined ? { playable: value.playable } : {}),
+      ...(value.ms !== undefined ? { ms: value.ms } : {}),
+    };
   };
 
   if (!isStream) {

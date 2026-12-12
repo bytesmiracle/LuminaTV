@@ -21,7 +21,7 @@ import { InlineSourceSwitcher } from '@/components/inline-source-switcher';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
 import { DanmakuOverlay } from '@/components/danmaku-overlay';
 import { SmartImage } from '@/components/smart-image';
-import type { DanmakuComment } from '@/lib/types';
+import type { DanmakuComment, SourceConfig } from '@/lib/types';
 import {
   endingTailSeconds,
   skipMarkKey,
@@ -37,10 +37,26 @@ import {
   enqueueDownload,
 } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
+import { WindowControls } from '@/components/window-controls';
 import { useAuth } from '@/components/auth';
-import { resolveSource, useAppStore } from '@/lib/store';
+import { isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
 import { useMiniPlayerStore } from '@/lib/mini-player';
+import {
+  appendStandaloneParam,
+  closePlayerWindow,
+  isDesktopApp,
+  isStandalonePopup,
+  minimizePlayerWindow,
+  openPlayerWindow,
+  resizePlayerWindow,
+  setPlayerWindowTopmost,
+  startNativePopupDrag,
+  toggleMaximizePlayerWindow,
+  tryOpenDesktopVodWindow,
+} from '@/lib/desktop-window';
 import { qualityKey } from '@/lib/quality';
+import { sortFastVodSources } from '@/lib/latest-aggregate';
+import { matchTitleCandidates, pickFastestPlayableCandidate } from '@/lib/source-rank';
 import {
   clearProgress,
   progressKeyOf,
@@ -50,9 +66,10 @@ import {
   db,
   type DownloadStatus,
 } from '@/lib/db';
-import { cn, formatTime } from '@/lib/utils';
+import { buildWatchUrl, cn, formatTime } from '@/lib/utils';
 
 type RightPanelTab = 'episodes' | 'sources' | 'info';
+const MAX_AUTO_FAILOVER_HOPS = 4;
 
 /**
  * 点播剧场弹窗页（与直播剧场大窗统一的居中弹窗体验）：
@@ -72,7 +89,7 @@ function WatchContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const store = useAppStore();
-  const { canView } = useAuth();
+  const { canView, checked: authChecked, passwordRequired, settingsOnlyAuth, openLogin, retryStatus } = useAuth();
   const { toast } = useToast();
 
   const sourceKey = searchParams.get('source') || '';
@@ -80,6 +97,11 @@ function WatchContent() {
   const directUrl = searchParams.get('url') || '';
   const titleParam = searchParams.get('title') || '';
   const indexParam = parseInt(searchParams.get('index') || '0', 10) || 0;
+  const triedParam = searchParams.get('tried') || '';
+  const triedSourceKeys = useMemo(
+    () => new Set(triedParam.split(',').map((s) => s.trim()).filter(Boolean)),
+    [triedParam]
+  );
 
   const [rightTab, setRightTab] = useState<RightPanelTab>('episodes');
   const [reversed, setReversed] = useState(false);
@@ -90,6 +112,48 @@ function WatchContent() {
   const [batchMode, setBatchMode] = useState(false);
   const [batchSelected, setBatchSelected] = useState<number[]>([]);
   const [downloadStatuses, setDownloadStatuses] = useState<Record<string, DownloadStatus>>({});
+  const [standaloneWin, setStandaloneWin] = useState(false);
+  const [miniWindowMode, setMiniWindowMode] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [miniHover, setMiniHover] = useState(true);
+  const miniHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [failoverState, setFailoverState] = useState<{ status: 'idle' | 'switching' | 'exhausted'; reason?: string }>({
+    status: 'idle',
+  });
+  const failoverInFlightRef = useRef(false);
+  const failoverAttemptedKeyRef = useRef('');
+  const failoverAbortRef = useRef<AbortController | null>(null);
+
+  const [desktopRedirecting, setDesktopRedirecting] = useState(false);
+
+  useEffect(() => {
+    const isPop = isStandalonePopup();
+    setStandaloneWin(isPop);
+    if (!isPop && isDesktopApp() && typeof window !== 'undefined') {
+      setDesktopRedirecting(true);
+      suppressMiniOnExitRef.current = true;
+      tryOpenDesktopVodWindow(`/watch${window.location.search}`, titleParam || '光影 · LuminaTV 播放器');
+      if (window.history.length > 1) router.back();
+      else router.replace('/');
+      return;
+    }
+    if (isPop && typeof window !== 'undefined' && window.innerWidth < 860) {
+      setSidebarOpen(false);
+    }
+  }, [router, titleParam]);
+
+  const pokeMiniHover = useCallback(() => {
+    setMiniHover(true);
+    if (miniHoverTimerRef.current) clearTimeout(miniHoverTimerRef.current);
+    miniHoverTimerRef.current = setTimeout(() => setMiniHover(false), 2000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (miniHoverTimerRef.current) clearTimeout(miniHoverTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const syncDownloads = (rows?: Array<{ url: string; status: DownloadStatus }>) => {
@@ -142,20 +206,31 @@ function WatchContent() {
     };
   }, [skipPanelOpen]);
 
-  const source = resolveSource(store, sourceKey, {
-    url: searchParams.get('sourceUrl') || undefined,
-    detail: searchParams.get('detail') || undefined,
-  });
+  const isBiliRecap = sourceKey === 'recap_bili';
+  const source: SourceConfig | undefined = useMemo(() => {
+    if (isBiliRecap) {
+      return { key: 'recap_bili', name: '剧集速看', url: '' };
+    }
+    return resolveSource(store, sourceKey, {
+      url: searchParams.get('sourceUrl') || undefined,
+      detail: searchParams.get('detail') || undefined,
+    });
+  }, [isBiliRecap, store, sourceKey, searchParams]);
 
   // 详情查询：无 id（纯直连链接分享）时跳过
   const detailQuery = useQuery({
     queryKey: ['detail', sourceKey, vodId, source?.url],
-    queryFn: ({ signal }) => api.detail(vodId, source!, signal),
-    enabled: Boolean(source && vodId && canView),
+    queryFn: ({ signal }) =>
+      isBiliRecap ? api.recapDetail(vodId, signal) : api.detail(vodId, source!, signal),
+    enabled: Boolean((isBiliRecap || source) && vodId && canView),
     staleTime: 5 * 60_000,
   });
 
   const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data]);
+  const episodeTitles = useMemo(
+    () => (detailQuery.data as { episodeTitles?: string[] } | undefined)?.episodeTitles ?? [],
+    [detailQuery.data]
+  );
   const videoInfo = detailQuery.data?.videoInfo;
   const videoTitle = titleParam || videoInfo?.title || '未知视频';
 
@@ -228,10 +303,42 @@ function WatchContent() {
     else router.push('/');
   }, [router]);
 
+  const togglePinned = useCallback(() => {
+    setPinned((prev) => {
+      const next = !prev;
+      setPlayerWindowTopmost(next, 'vod');
+      return next;
+    });
+  }, []);
+
   const minimizeToFloat = useCallback(() => {
+    if (standaloneWin) {
+      setMiniWindowMode(true);
+      setPinned(true);
+      pokeMiniHover();
+      resizePlayerWindow({ id: 'vod', width: 420, height: 236, topmost: true, title: videoTitle });
+      return;
+    }
     suppressMiniOnExitRef.current = false;
     leaveToPrevious();
-  }, [leaveToPrevious]);
+  }, [standaloneWin, pokeMiniHover, videoTitle, leaveToPrevious]);
+
+  const restoreFromMiniWindow = useCallback(() => {
+    setMiniWindowMode(false);
+    setPinned(false);
+    resizePlayerWindow({ id: 'vod', width: 1180, height: 680, topmost: false, title: videoTitle });
+  }, [videoTitle]);
+
+  const popOutStandalone = useCallback(() => {
+    const curSec = Math.floor(playerApiRef.current?.getCurrentTime() ?? 0);
+    const sp = new URLSearchParams(window.location.search);
+    if (curSec > 2) sp.set('position', String(curSec));
+    const href = appendStandaloneParam(`/watch?${sp.toString()}`);
+    if (openPlayerWindow({ id: 'vod', url: href, title: videoTitle, width: 1180, height: 680, topmost: false })) {
+      suppressMiniOnExitRef.current = true;
+      leaveToPrevious();
+    }
+  }, [videoTitle, leaveToPrevious]);
 
   const openPhoneHandoff = useCallback(async () => {
     const curSec = Math.floor(playerApiRef.current?.getCurrentTime() ?? 0);
@@ -254,8 +361,12 @@ function WatchContent() {
   const closeAndStop = useCallback(() => {
     suppressMiniOnExitRef.current = true;
     useMiniPlayerStore.getState().closeMiniPlayer('vod');
+    if (standaloneWin) {
+      closePlayerWindow('vod');
+      return;
+    }
     leaveToPrevious();
-  }, [leaveToPrevious]);
+  }, [standaloneWin, leaveToPrevious]);
 
   // 进度恢复优先级：URL position 参数 > IndexedDB 记录
   const getRestorePosition = useCallback(async () => {
@@ -318,7 +429,7 @@ function WatchContent() {
     useMiniPlayerStore.getState().closeMiniPlayer('vod');
     return () => {
       if (autoNextTimer.current) clearTimeout(autoNextTimer.current);
-      if (suppressMiniOnExitRef.current) return;
+      if (suppressMiniOnExitRef.current || isStandalonePopup()) return;
       const snap = latestWatchRef.current;
       if (!snap.url) return;
       const curTime = playerApiRef.current?.getCurrentTime() ?? 0;
@@ -333,6 +444,179 @@ function WatchContent() {
       });
     };
   }, []);
+
+  useEffect(() => {
+    setFailoverState({ status: 'idle' });
+    failoverInFlightRef.current = false;
+    failoverAttemptedKeyRef.current = '';
+    failoverAbortRef.current?.abort();
+    failoverAbortRef.current = null;
+  }, [sourceKey, vodId, indexParam]);
+
+  useEffect(() => () => failoverAbortRef.current?.abort(), []);
+
+  const triggerAutoSwitch = useCallback(
+    async (reason: string) => {
+      const attemptKey = `${sourceKey}:${vodId}:${currentIndex}`;
+      if (failoverInFlightRef.current || failoverAttemptedKeyRef.current === attemptKey) return;
+      failoverInFlightRef.current = true;
+      failoverAttemptedKeyRef.current = attemptKey;
+
+      const snapshot = useAppStore.getState();
+      if (sourceKey && vodId) {
+        snapshot.setQuality({
+          [qualityKey(sourceKey, vodId)]: {
+            from: 'probe',
+            playable: false,
+            error: reason,
+            timestamp: Date.now(),
+          },
+        });
+      }
+
+      const normalizedTitle = videoTitle.trim();
+      if (!normalizedTitle || normalizedTitle === '未知视频') {
+        failoverInFlightRef.current = false;
+        setFailoverState({ status: 'exhausted', reason });
+        setRightTab('sources');
+        return;
+      }
+
+      const excluded = new Set(triedSourceKeys);
+      if (sourceKey) excluded.add(sourceKey);
+
+      if (triedSourceKeys.size >= MAX_AUTO_FAILOVER_HOPS) {
+        failoverInFlightRef.current = false;
+        setFailoverState({ status: 'exhausted', reason: '已连续尝试多个来源均不可播' });
+        setRightTab('sources');
+        toast('已连续尝试多个来源均不可播，请在右侧手动选择或重测', 'warning');
+        return;
+      }
+
+      const seenKeys = new Set<string>();
+      const eligibleSources: SourceConfig[] = [];
+      for (const key of snapshot.selectedKeys) {
+        if (seenKeys.has(key) || excluded.has(key)) continue;
+        const src = resolveSource(snapshot, key);
+        if (!src || isSourceDisabled(snapshot, src.key)) continue;
+        if (snapshot.yellowFilter && src.isAdult) continue;
+        seenKeys.add(key);
+        eligibleSources.push(src);
+      }
+
+      if (eligibleSources.length === 0) {
+        failoverInFlightRef.current = false;
+        setFailoverState({ status: 'exhausted', reason: '暂无其他备用源' });
+        setRightTab('sources');
+        toast('暂无其他备用视频源，可在右侧查看状态', 'error');
+        return;
+      }
+
+      // 优先取健康且历史响应最快的 15 个备用源并发检索，避免 30+ 慢源拖慢故障切换
+      const fastEligibleSources = sortFastVodSources(eligibleSources, snapshot.sourceHealth).slice(0, 15);
+
+      failoverAbortRef.current?.abort();
+      const controller = new AbortController();
+      failoverAbortRef.current = controller;
+      setFailoverState({ status: 'switching', reason });
+
+      try {
+        const { list } = await api.search(normalizedTitle, fastEligibleSources, snapshot.yellowFilter, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        const candidates = matchTitleCandidates(list, fastEligibleSources, normalizedTitle, excluded);
+        if (candidates.length === 0) {
+          setFailoverState({ status: 'exhausted', reason: '其他源站未收录同名资源' });
+          setRightTab('sources');
+          toast('其他源站暂未搜到同名可播资源', 'error');
+          return;
+        }
+
+        const { winner, results } = await pickFastestPlayableCandidate(candidates, {
+          qualities: useAppStore.getState().qualityMap,
+          sourceHealth: useAppStore.getState().sourceHealth,
+          excludeSourceKeys: excluded,
+          probeStream: api.qualityProbeStream,
+          onEntries: (entries) => useAppStore.getState().setQuality(entries),
+          timeoutMs: 6500,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        // 校验最优候选详情页是否确实存在对应集数，若空则从剩余未报错候选中顺延一次
+        const fallbackPool = [
+          ...(winner ? [winner] : []),
+          ...candidates.filter((c) => {
+            if (winner && c.source.key === winner.source.key && c.vodId === winner.vodId) return false;
+            const r = results.find((x) => x.sourceKey === c.source.key && x.vodId === c.vodId);
+            return !r || (!r.error && r.playable !== false);
+          }),
+        ].slice(0, 3);
+
+        let chosen: { source: SourceConfig; vodId: string; title?: string; episodeIndex: number } | null = null;
+        for (const cand of fallbackPool) {
+          try {
+            const detail = await api.detail(cand.vodId, cand.source, controller.signal);
+            if (detail.episodes.length > 0) {
+              const targetIdx = currentIndex < detail.episodes.length ? currentIndex : 0;
+              chosen = {
+                source: cand.source,
+                vodId: cand.vodId,
+                title: cand.item?.name || normalizedTitle,
+                episodeIndex: targetIdx,
+              };
+              break;
+            }
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+          }
+        }
+
+        if (!chosen) {
+          setFailoverState({ status: 'exhausted', reason: '候选源均暂无可用播放流' });
+          setRightTab('sources');
+          toast('所有候选来源均暂不可播，可在右侧列表中点击重试', 'error');
+          return;
+        }
+
+        const curSec = Math.floor(playerApiRef.current?.getCurrentTime() ?? 0);
+        const nextTried = [...excluded].join(',');
+        const href = buildWatchUrl({
+          sourceKey: chosen.source.key,
+          vodId: chosen.vodId,
+          index: chosen.episodeIndex,
+          title: chosen.title,
+          sourceUrl: chosen.source.url,
+          detail: chosen.source.detail,
+          tried: nextTried,
+        });
+        const keepPosition = chosen.episodeIndex === currentIndex && curSec > 2;
+        const targetHref = keepPosition ? `${href}&position=${curSec}` : href;
+        toast(`当前源不可播，已自动切换更快可用源：${chosen.source.name}`, 'success');
+        router.replace(targetHref, { scroll: false });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setFailoverState({ status: 'exhausted', reason: err instanceof Error ? err.message : '自动换源失败' });
+        setRightTab('sources');
+        toast('自动切换视频源失败，请在右侧手动选择', 'error');
+      } finally {
+        if (failoverAbortRef.current === controller) failoverAbortRef.current = null;
+        failoverInFlightRef.current = false;
+      }
+    },
+    [sourceKey, vodId, currentIndex, videoTitle, triedSourceKeys, router, toast]
+  );
+
+  // 详情接口明确失败或无剧集且当前无直连播放地址时自动查找更快可用源
+  useEffect(() => {
+    if (!canView || !source || !vodId || currentUrl) return;
+    if (detailQuery.isLoading) return;
+    if (detailQuery.isError || detailQuery.data?.episodes.length === 0) {
+      void triggerAutoSwitch(detailQuery.isError ? '详情接口请求失败' : '当前源无播放剧集');
+    }
+  }, [canView, source, vodId, currentUrl, detailQuery.isLoading, detailQuery.isError, detailQuery.data?.episodes.length, triggerAutoSwitch]);
 
   const handleEnded = useCallback(() => {
     if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
@@ -394,13 +678,43 @@ function WatchContent() {
 
   if (!canView) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-black/80">
-        <p className="text-faint text-sm">等待访问验证...</p>
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-black/85 px-4 text-center">
+        <p className="text-faint text-sm">
+          {authChecked
+            ? passwordRequired && !settingsOnlyAuth
+              ? '需要登录验证后观看'
+              : '连接本地服务超时，请点击重试'
+            : '正在连接播放器服务...'}
+        </p>
+        {authChecked && (
+          <div className="flex items-center gap-2">
+            {passwordRequired && !settingsOnlyAuth ? (
+              <button type="button" onClick={() => openLogin()} className="btn-primary btn-sm">
+                立即验证
+              </button>
+            ) : (
+              <button type="button" onClick={retryStatus} className="btn-primary btn-sm">
+                重试连接
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="btn-ghost btn-sm"
+            >
+              刷新页面
+            </button>
+          </div>
+        )}
       </div>
     );
   }
 
-  if (!source) {
+  if (desktopRedirecting) {
+    return null;
+  }
+
+  if (!source && !directUrl) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
         <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 text-center shadow-2xl">
@@ -417,27 +731,57 @@ function WatchContent() {
   return (
     <div
       role="dialog"
-      aria-modal="true"
+      aria-modal={!standaloneWin}
       aria-label={`正在播放 ${videoTitle}`}
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-black/82 backdrop-blur-md animate-fade-in"
+      className={cn(
+        'outline-none focus:outline-none',
+        standaloneWin
+          ? 'fixed inset-0 z-50 flex flex-col bg-black overflow-hidden'
+          : 'fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-black/82 backdrop-blur-md animate-fade-in'
+      )}
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (!standaloneWin && e.target === e.currentTarget) {
           minimizeToFloat();
         }
       }}
     >
-      {/* 居中点播剧场大窗：与直播大窗统一视觉语言，内部左右双栏 */}
-      <div className="w-full max-w-[1320px] max-h-[94vh] flex flex-col rounded-2xl border border-line/80 bg-surface shadow-2xl overflow-hidden overscroll-contain">
-        {/* 顶部剧场控制栏 */}
-        <header className="shrink-0 flex items-center justify-between gap-2 px-4 py-3 border-b border-line bg-surface-raised">
+      {/* 居中点播剧场大窗 / 桌面端无头独立窗口（支持大窗 ↔ 置顶小窗无缝切换） */}
+      <div
+        className={cn(
+          'flex flex-col bg-surface overflow-hidden overscroll-contain',
+          standaloneWin
+            ? 'w-full h-full rounded-none border-0'
+            : 'w-full max-w-[1320px] max-h-[94vh] rounded-2xl border border-line/80 shadow-2xl'
+        )}
+      >
+        {/* 顶部剧场控制栏（独立无头窗口支持按住空白处拖动与双击最大化；小窗模式下隐藏） */}
+        <header
+          onPointerDown={(e) => {
+            if (!standaloneWin) return;
+            if ((e.target as HTMLElement).closest('button, a, input')) return;
+            if (e.button === 0) startNativePopupDrag('vod');
+          }}
+          onDoubleClick={(e) => {
+            if (!standaloneWin) return;
+            if ((e.target as HTMLElement).closest('button, a, input')) return;
+            toggleMaximizePlayerWindow('vod');
+          }}
+          className={cn(
+            'shrink-0 flex items-center justify-between gap-2 px-4 py-2.5 border-b border-line bg-surface-raised select-none',
+            standaloneWin && 'cursor-grab active:cursor-grabbing',
+            miniWindowMode && 'hidden'
+          )}
+        >
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-2.5 h-2.5 rounded-full bg-accent shrink-0 shadow-[0_0_8px_rgba(245,158,11,0.6)]" aria-hidden />
             <h1 className="text-sm sm:text-base font-bold text-content truncate" title={videoTitle}>
               {videoTitle}
             </h1>
-            <span className="hidden sm:inline-flex tag bg-chip text-muted shrink-0">
-              {source.name}
-            </span>
+            {source?.name && (
+              <span className="hidden sm:inline-flex tag bg-chip text-muted shrink-0">
+                {source.name}
+              </span>
+            )}
             {episodes.length > 0 && (
               <span className="inline-flex tag bg-accent/15 text-accent shrink-0 tabular-nums">
                 {episodes.length > 1 ? `第 ${currentIndex + 1}/${episodes.length} 集` : '正片'}
@@ -478,18 +822,56 @@ function WatchContent() {
               扫码续播
             </button>
 
-            <button
-              type="button"
-              onClick={minimizeToFloat}
-              className="btn-ghost btn-sm text-xs"
-              title="缩小为右下角悬浮小窗（可拖拽、缩放，且与直播小窗互不覆盖）"
-            >
-              小窗悬浮
-            </button>
+            {standaloneWin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSidebarOpen((v) => !v)}
+                  className={cn(
+                    'btn-ghost btn-sm text-xs !px-2',
+                    sidebarOpen && 'bg-chip text-content'
+                  )}
+                  title={sidebarOpen ? '收起右侧选集/换源栏' : '展开右侧选集/换源栏'}
+                >
+                  选集栏
+                </button>
+                <button
+                  type="button"
+                  onClick={togglePinned}
+                  className={cn(
+                    'btn-ghost btn-sm text-xs !px-2',
+                    pinned && 'bg-accent/20 text-accent font-medium'
+                  )}
+                  title={pinned ? '取消窗口置顶' : '窗口置顶显示'}
+                >
+                  {pinned ? '已置顶' : '置顶'}
+                </button>
+              </>
+            )}
 
             <button
               type="button"
-              className="btn-ghost btn-sm text-xs"
+              onClick={minimizeToFloat}
+              className="btn-ghost btn-sm text-xs !px-2"
+              title={standaloneWin ? '切换为精简小窗（摸鱼小窗），可自由拖动缩放与置顶' : '缩小为右下角悬浮小窗（可拖拽、缩放，且与直播小窗互不覆盖）'}
+            >
+              {standaloneWin ? '摸鱼小窗' : '小窗悬浮'}
+            </button>
+
+            {!standaloneWin && (
+              <button
+                type="button"
+                onClick={popOutStandalone}
+                className="hidden sm:inline-flex btn-ghost btn-sm text-xs !px-2"
+                title="弹出无头独立播放窗口（关闭主界面不中断播放）"
+              >
+                独立窗口
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn-ghost btn-sm text-xs !px-2"
               title="下载本集为 MP4"
               onClick={() => {
                 if (!currentUrl) return;
@@ -504,23 +886,112 @@ function WatchContent() {
               <span className="hidden sm:inline">下载</span>
             </button>
 
-            <button
-              type="button"
-              onClick={closeAndStop}
-              aria-label="关闭播放器"
-              title="停止播放并关闭"
-              className="rounded-lg p-2 text-muted hover:text-content hover:bg-hover transition-colors"
-            >
-              <Icon name="close" className="w-4 h-4" />
-            </button>
+            {standaloneWin ? (
+              <>
+                <span className="mx-0.5 h-4 w-px bg-line/70" aria-hidden />
+                <WindowControls
+                  onMinimize={() => minimizePlayerWindow('vod')}
+                  onMaximize={() => toggleMaximizePlayerWindow('vod')}
+                  onClose={closeAndStop}
+                />
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={closeAndStop}
+                aria-label="关闭播放器"
+                title="停止播放并关闭"
+                className="rounded-lg p-1.5 text-muted hover:text-content hover:bg-hover transition-colors"
+              >
+                <Icon name="close" className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </header>
 
-        {/* 主体左右双栏：左侧播放器 + 底部控制条，右侧「选集 / 换源 / 简介」 */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_350px] overflow-y-auto lg:overflow-hidden scrollbar-thin">
+        {/* 主体区：独立窗口下播放器始终 flex-1 完整铺满可见高度不被裁切，右侧栏可折叠 */}
+        <div
+          className={cn(
+            'flex-1 min-h-0',
+            miniWindowMode
+              ? 'flex flex-col overflow-hidden bg-black'
+              : standaloneWin
+                ? 'flex flex-row overflow-hidden bg-black'
+                : 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_350px] overflow-y-auto lg:overflow-hidden scrollbar-thin'
+          )}
+        >
           {/* 左侧主播放区 */}
-          <div className="flex flex-col min-w-0 bg-black/20 lg:overflow-y-auto scrollbar-thin">
-            <div ref={playerFrameRef} className="relative aspect-video w-full bg-black shrink-0 overflow-hidden">
+          <div
+            className={cn(
+              'flex flex-col min-w-0',
+              miniWindowMode || standaloneWin
+                ? 'flex-1 min-h-0 h-full overflow-hidden bg-black'
+                : 'bg-black/20 lg:overflow-y-auto scrollbar-thin'
+            )}
+          >
+            <div
+              ref={playerFrameRef}
+              onMouseMove={miniWindowMode ? pokeMiniHover : undefined}
+              onMouseEnter={miniWindowMode ? () => setMiniHover(true) : undefined}
+              onMouseLeave={miniWindowMode ? () => setMiniHover(false) : undefined}
+              className={cn(
+                'relative w-full bg-black overflow-hidden',
+                miniWindowMode || standaloneWin ? 'flex-1 min-h-0' : 'aspect-video shrink-0'
+              )}
+            >
+              {miniWindowMode && (
+                <div
+                  onPointerDown={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    if (e.button === 0) startNativePopupDrag('vod');
+                  }}
+                  onDoubleClick={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    restoreFromMiniWindow();
+                  }}
+                  className={cn(
+                    'absolute top-0 inset-x-0 z-30 flex items-center justify-between gap-2 px-2.5 py-1.5 bg-gradient-to-b from-black/85 via-black/50 to-transparent cursor-grab active:cursor-grabbing select-none transition-opacity duration-150',
+                    miniHover ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  )}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-accent text-on-accent">
+                      摸鱼小窗
+                    </span>
+                    <span className="text-xs font-medium text-white truncate">{videoTitle}</span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={togglePinned}
+                      className={cn(
+                        'px-1.5 py-0.5 rounded text-[11px] transition-colors',
+                        pinned ? 'bg-accent text-on-accent font-medium' : 'bg-white/15 hover:bg-white/25 text-white'
+                      )}
+                      title={pinned ? '取消置顶' : '置顶'}
+                    >
+                      {pinned ? '已置顶' : '置顶'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={restoreFromMiniWindow}
+                      className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-[11px] text-white"
+                      title="恢复剧场大窗"
+                    >
+                      恢复大窗
+                    </button>
+                    <button
+                      type="button"
+                      onClick={closeAndStop}
+                      className="p-1 rounded bg-white/15 hover:bg-danger-solid text-white"
+                      title="关闭播放器"
+                      aria-label="关闭播放器"
+                    >
+                      <Icon name="close" className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
               {currentUrl ? (
                 <>
                   <PlayerShell
@@ -537,7 +1008,20 @@ function WatchContent() {
                     onPendingStart={setPendingStart}
                     onPlayerApi={(api) => { playerApiRef.current = api; }}
                     onRecordSegment={handleRecordSegment}
-                    onRequestSwitchSource={() => setRightTab('sources')}
+                    onRequestSwitchSource={(reason) => void triggerAutoSwitch(reason)}
+                    onPlayable={() => {
+                      if (!sourceKey || !vodId) return;
+                      const prev = useAppStore.getState().qualityMap[qualityKey(sourceKey, vodId)];
+                      useAppStore.getState().setQuality({
+                        [qualityKey(sourceKey, vodId)]: {
+                          height: prev?.height,
+                          from: prev?.from ?? 'probe',
+                          playable: true,
+                          ms: prev?.ms,
+                          timestamp: Date.now(),
+                        },
+                      });
+                    }}
                     episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
                     nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
                     nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
@@ -552,7 +1036,7 @@ function WatchContent() {
                     onQuality={(height) => {
                       if (!sourceKey || !vodId) return;
                       useAppStore.getState().setQuality({
-                        [qualityKey(sourceKey, vodId)]: { height, from: 'play', timestamp: Date.now() },
+                        [qualityKey(sourceKey, vodId)]: { height, from: 'play', playable: true, timestamp: Date.now() },
                       });
                     }}
                   />
@@ -563,15 +1047,69 @@ function WatchContent() {
                     localQueue={localDanmaku}
                     getClock={() => playerApiRef.current}
                   />
+                  {failoverState.status !== 'idle' && (
+                    <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 px-4 text-center backdrop-blur-sm">
+                      {failoverState.status === 'switching' ? (
+                        <>
+                          <Spinner size="lg" />
+                          <p className="text-sm font-medium text-white">
+                            当前源不可播{failoverState.reason ? `（${failoverState.reason}）` : ''}，正在自动测速并切换最快可用源...
+                          </p>
+                          <button
+                            type="button"
+                            className="btn-ghost btn-sm text-xs text-white/80 hover:text-white"
+                            onClick={() => {
+                              failoverAbortRef.current?.abort();
+                              setFailoverState({ status: 'exhausted', reason: '已手动取消自动切换' });
+                              setRightTab('sources');
+                            }}
+                          >
+                            改为手动选源
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-sm text-danger">
+                            {failoverState.reason || '当前视频源不可播，暂未找到可用替代源'}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              className="btn-primary btn-sm"
+                              onClick={() => {
+                                failoverAttemptedKeyRef.current = '';
+                                void triggerAutoSwitch('手动重试自动换源');
+                              }}
+                            >
+                              重试优选可用源
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost btn-sm text-white/90"
+                              onClick={() => setRightTab('sources')}
+                            >
+                              去右侧换源
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
-                  {detailQuery.isLoading ? (
-                    <Spinner size="lg" />
+                  {detailQuery.isLoading || failoverState.status === 'switching' ? (
+                    <div className="flex flex-col items-center gap-2 px-4 text-center">
+                      <Spinner size="lg" />
+                      {failoverState.status === 'switching' && (
+                        <p className="text-xs text-faint">正在自动查找最快可用视频源...</p>
+                      )}
+                    </div>
                   ) : (
                     <div className="text-center px-4">
                       <p className="text-faint text-sm mb-3">
-                        {detailQuery.isError ? '视频加载失败，可直接在右侧切换其他资源' : '无可用播放地址'}
+                        {failoverState.reason ||
+                          (detailQuery.isError ? '视频加载失败，可直接在右侧切换其他资源' : '无可用播放地址')}
                       </p>
                       <button
                         type="button"
@@ -587,7 +1125,7 @@ function WatchContent() {
             </div>
 
             {/* 播放器下方精简控制栏 */}
-            <div className="shrink-0 px-4 py-2.5 border-t border-line/60 bg-surface-raised/60 flex flex-wrap items-center gap-2.5">
+            <div className={cn('shrink-0 px-4 py-2.5 border-t border-line/60 bg-surface-raised/60 flex flex-wrap items-center gap-2.5', miniWindowMode && 'hidden')}>
               <button
                 type="button"
                 className={cn('btn-ghost btn-sm text-xs', skipPanelOpen && 'bg-chip text-content')}
@@ -614,19 +1152,6 @@ function WatchContent() {
                   onChange={(e) => store.updateSettings({ autoplayNext: e.target.checked })}
                 />
                 自动连播
-              </label>
-
-              <label
-                className="inline-flex items-center gap-1.5 text-xs text-muted cursor-pointer select-none"
-                title="开启后由本地服务端中转拉流，适合直连卡顿或跨域受限的源"
-              >
-                <input
-                  type="checkbox"
-                  className="h-3.5 w-3.5 accent-amber-500"
-                  checked={store.proxyPlayback}
-                  onChange={(e) => store.updateSettings({ proxyPlayback: e.target.checked })}
-                />
-                代理播放
               </label>
 
               <label
@@ -697,7 +1222,15 @@ function WatchContent() {
           </div>
 
           {/* 右侧侧边控制栏：选集 / 换源 / 简介 */}
-          <aside className="lg:border-l border-t lg:border-t-0 border-line bg-surface-raised/50 flex flex-col min-h-[320px] lg:min-h-0 lg:h-full overflow-hidden">
+          <aside
+            className={cn(
+              'border-line bg-surface-raised/60 flex flex-col overflow-hidden',
+              standaloneWin
+                ? 'w-[285px] shrink-0 border-l h-full'
+                : 'lg:border-l border-t lg:border-t-0 min-h-[320px] lg:min-h-0 lg:h-full',
+              (miniWindowMode || (standaloneWin && !sidebarOpen)) && 'hidden'
+            )}
+          >
             {/* 三栏分段切换头 */}
             <div className="shrink-0 p-3 pb-2.5 border-b border-line/60">
               <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-chip border border-line/50 text-xs">
@@ -829,6 +1362,30 @@ function WatchContent() {
                     ) : (
                       <EmptyState variant="plain" title={detailQuery.isError ? '获取剧集失败' : '暂无剧集信息'} />
                     )
+                  ) : isBiliRecap && episodeTitles.length > 0 ? (
+                    <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin pr-1 space-y-1.5">
+                      {orderedEpisodes.map((realIndex) => {
+                        const active = realIndex === currentIndex;
+                        const label = episodeTitles[realIndex] || `第 ${realIndex + 1} 集`;
+                        return (
+                          <button
+                            key={realIndex}
+                            type="button"
+                            onClick={() => goEpisode(realIndex)}
+                            title={label}
+                            className={cn(
+                              'w-full text-left px-3 py-2 rounded-lg text-xs transition-colors flex items-center gap-2',
+                              active
+                                ? 'bg-accent text-on-accent font-medium shadow-sm'
+                                : 'bg-chip/80 text-content hover:bg-chip-hover'
+                            )}
+                          >
+                            <span className="shrink-0 tabular-nums opacity-75">P{realIndex + 1}</span>
+                            <span className="truncate">{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   ) : (
                     <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin pr-1">
                       <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-1.5">
@@ -893,7 +1450,7 @@ function WatchContent() {
                         {videoInfo?.typeName && <span className="tag bg-chip text-muted">{videoInfo.typeName}</span>}
                         {videoInfo?.remarks && <span className="tag bg-accent/15 text-accent">{videoInfo.remarks}</span>}
                       </div>
-                      <p className="text-[11px] text-faint pt-1">当前来源：{source.name}</p>
+                      <p className="text-[11px] text-faint pt-1">当前来源：{source?.name || '直连播放'}</p>
                     </div>
                   </div>
 

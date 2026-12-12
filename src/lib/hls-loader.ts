@@ -1,6 +1,28 @@
 import type HlsType from 'hls.js';
 import { stripAdGroups } from './m3u8';
-import { buildSegmentCacheKey, loadCacheSettings, readCachedSegment, touchMeta } from './video-cache';
+import { buildSegmentCacheKey, readCachedSegment, touchMeta } from './video-cache';
+
+/**
+ * 判断当前前端是否运行在「本机环回地址」或 Android 独立端内嵌本地服务上：
+ * - 服务器本机（localhost / 127.0.0.1 / ::1）及 Android 独立端默认直接请求源地址，
+ *   自然走宿主系统的代理软件策略；仅直连失败（CORS/防盗链等）时自动回退服务端代理。
+ * - 局域网其他设备（手机/平板/电视通过内网 IP 访问桌面服务）默认经服务端代理拉流，
+ *   省去移动设备未开 VPN/代理导致的无法访问问题；代理失败时同样支持回退直连。
+ */
+export function isLocalPlaybackHost(hostnameOverride?: string): boolean {
+  if (process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1') return true;
+  const host = (
+    hostnameOverride ?? (typeof window !== 'undefined' ? window.location.hostname : '')
+  )
+    .trim()
+    .toLowerCase();
+  if (!host) return true;
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+}
+
+export function shouldDefaultProxyPlayback(hostnameOverride?: string): boolean {
+  return !isLocalPlaybackHost(hostnameOverride);
+}
 
 /** 从 `/api/proxy?url=...` 或 `/api/live/stream?url=...` 中还原真实上游 URL */
 export function unwrapProxyTargetUrl(url: string): string {
@@ -18,41 +40,33 @@ export function unwrapProxyTargetUrl(url: string): string {
  * 这类文件交给原生 `<video>` 播放，不送入 hls.js。
  */
 export function isNativeDirectMediaUrl(url: string): boolean {
-  if (url.startsWith('/api/music/mv')) return true;
+  if (url.startsWith('/api/music/mv') || url.startsWith('/api/recap/stream')) return true;
   const real = unwrapProxyTargetUrl(url);
   const pathPart = real.split(/[?#]/, 1)[0];
   return /\.(mp4|m4v|mov|webm|ogv|ogg|mkv)(?:$)/i.test(pathPart);
 }
 
 /**
- * 为播放链路决定起播 URL：
- * - 开启「经服务器中转」或当前在本地桌面/Node 服务端（非 Android 纯静态导出）播直链 mp4/mov/webm 时，
- *   经 `/api/proxy?url=...&accel=1` 自动启用服务端 4 线程 HTTP Range 分块预拉取；
- * - 远端局域网客户机在 proxyPlayback 关闭时仍优先直连，避免占用主机上传带宽。
+ * 为指定媒体地址构造同源服务端代理 URL；
+ * 直链单文件（mp4/mov/webm 等）附带 `&accel=1` 启用服务端 4 线程 Range 加速。
  */
 export function buildAccelProxyUrl(rawUrl: string): string {
   if (!rawUrl || rawUrl.startsWith('/api/')) return rawUrl;
   return `/api/proxy?url=${encodeURIComponent(rawUrl)}${isNativeDirectMediaUrl(rawUrl) ? '&accel=1' : ''}`;
 }
 
-export function resolvePlayableMediaUrl(rawUrl: string, proxyPlayback: boolean): {
+export function resolvePlayableMediaUrl(
+  rawUrl: string,
+  forceProxy = false,
+  hostnameOverride?: string
+): {
   url: string;
   proxied: boolean;
 } {
   if (!rawUrl || rawUrl.startsWith('/api/')) {
     return { url: rawUrl, proxied: rawUrl.startsWith('/api/') };
   }
-  if (proxyPlayback) {
-    return { url: buildAccelProxyUrl(rawUrl), proxied: true };
-  }
-  const isLocalNodeDesktop =
-    typeof window !== 'undefined' &&
-    process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' &&
-    (window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1' ||
-      window.location.hostname === '::1' ||
-      window.location.hostname === '[::1]');
-  if (isLocalNodeDesktop && isNativeDirectMediaUrl(rawUrl) && loadCacheSettings().enabled) {
+  if (forceProxy || shouldDefaultProxyPlayback(hostnameOverride)) {
     return { url: buildAccelProxyUrl(rawUrl), proxied: true };
   }
   return { url: rawUrl, proxied: false };

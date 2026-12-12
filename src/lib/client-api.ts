@@ -269,7 +269,8 @@ export const api = {
     page: number,
     filterAdult: boolean,
     signal?: AbortSignal,
-    mode: 'latest' | 'commentary' | 'sports' = 'latest'
+    mode: 'latest' | 'commentary' | 'sports' = 'latest',
+    sportsFilter?: 'all' | 'basketball' | 'nba' | 'cba' | 'football' | 'youth' | 'other'
   ) =>
     request<{
       items: Array<{
@@ -291,9 +292,51 @@ export const api = {
     }>('/api/latest', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sources, page, filterAdult, mode }),
+      body: JSON.stringify({ sources, page, filterAdult, mode, ...(sportsFilter ? { sportsFilter } : {}) }),
       signal,
     }),
+
+  /** 剧集速看（免费免登录聚合全集/多集剧集解说） */
+  recapList: (params: {
+    category?: string;
+    duration?: string;
+    order?: string;
+    q?: string;
+    page?: number;
+    filterAdult?: boolean;
+  }, signal?: AbortSignal) => {
+    const sp = new URLSearchParams();
+    if (params.category) sp.set('category', params.category);
+    if (params.duration) sp.set('duration', params.duration);
+    if (params.order) sp.set('order', params.order);
+    if (params.q) sp.set('q', params.q);
+    if (params.page) sp.set('page', String(params.page));
+    if (params.filterAdult === false) sp.set('filterAdult', '0');
+    return request<{
+      items: Array<{
+        id: string;
+        bvid: string;
+        title: string;
+        cover: string;
+        author: string;
+        duration: string;
+        playCount: number;
+        pubdate: number;
+        year?: string;
+        description?: string;
+      }>;
+      hasMore: boolean;
+      total: number;
+      page: number;
+    }>(`/api/recap?${sp.toString()}`, { signal });
+  },
+
+  /** 剧集速看详情（含分P / 合集选集与代理流地址） */
+  recapDetail: (bvid: string, signal?: AbortSignal) =>
+    request<VideoDetail & { episodeTitles?: string[] }>(
+      `/api/recap/detail?bvid=${encodeURIComponent(bvid)}`,
+      { signal }
+    ),
 
   /** Bangumi 每日放送（免 key），首页推荐的另一数据源 */
   bangumiCalendar: (signal?: AbortSignal) => request<BangumiCalendarResponse>('/api/bangumi/calendar', { signal }),

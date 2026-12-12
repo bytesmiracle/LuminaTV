@@ -2,21 +2,34 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
 import { resolveTrackWithLxScript } from '@/lib/lx-runner';
 import { useMusicStore } from '@/lib/music-store';
 import { isKnownTrialAudioUrl, MUSIC_PLATFORM_LABELS } from '@/lib/music-providers';
+import {
+  closePlayerWindow,
+  focusMainWindow,
+  isDesktopApp,
+  MUSIC_SYNC_CHANNEL,
+  openPlayerWindow,
+  readMusicHandoff,
+  resizePlayerWindow,
+  saveMusicHandoff,
+  setPlayerWindowTopmost,
+  startNativePopupDrag,
+} from '@/lib/desktop-window';
 import { useToast } from './toast';
 import { Icon } from './icon';
 import { cn, formatTime } from '@/lib/utils';
 
 /**
- * 全局跨页常驻音乐播放器（左下角胶囊 + 可展开同步滚动 LRC 歌词）：
- * - 切到首页/直播/点播/短视频都能持续后台播放；
- * - 停靠左下角，与右下角点播小窗、右上角直播小窗天然互不冲突。
+ * 全局跨页常驻音乐播放器（支持完整模式、单行简洁小条、以及桌面端独立无头置顶窗口）：
+ * - 切到首页/直播/点播/短视频或主界面关到托盘都能持续后台播放；
+ * - 独立窗口模式通过 BroadcastChannel 与主界面同步切歌且杜绝双声道重叠。
  */
-export function GlobalMusicBar() {
+export function GlobalMusicBar({ standalone = false }: { standalone?: boolean }) {
   const { toast } = useToast();
+  const queue = useMusicStore((s) => s.queue);
+  const currentIndex = useMusicStore((s) => s.currentIndex);
   const currentTrack = useMusicStore((s) => s.currentTrack);
   const playing = useMusicStore((s) => s.playing);
   const loading = useMusicStore((s) => s.loading);
@@ -34,6 +47,7 @@ export function GlobalMusicBar() {
   const activeLxScriptId = useMusicStore((s) => s.activeLxScriptId);
   const lxPriority = useMusicStore((s) => s.lxPriority);
   const lyricsOpen = useMusicStore((s) => s.lyricsOpen);
+  const compactMode = useMusicStore((s) => s.compactMode);
 
   const setPlaying = useMusicStore((s) => s.setPlaying);
   const setLoading = useMusicStore((s) => s.setLoading);
@@ -44,9 +58,9 @@ export function GlobalMusicBar() {
   const playNext = useMusicStore((s) => s.playNext);
   const playPrev = useMusicStore((s) => s.playPrev);
   const setLyricsOpen = useMusicStore((s) => s.setLyricsOpen);
+  const setCompactMode = useMusicStore((s) => s.setCompactMode);
   const stopAndClose = useMusicStore((s) => s.stopAndClose);
 
-  const pathname = usePathname();
   const audioRef = useRef<HTMLAudioElement>(null);
   const lyricsScrollRef = useRef<HTMLDivElement>(null);
   const activeLyricRef = useRef<HTMLButtonElement>(null);
@@ -54,6 +68,12 @@ export function GlobalMusicBar() {
   const dragRef = useRef<{ offsetX: number; offsetY: number; width: number; height: number } | null>(null);
   const hasCustomPosRef = useRef(false);
   const autoSkipCountRef = useRef(0);
+  const pendingSeekRef = useRef<number | null>(null);
+  const lastBroadcastTrackKeyRef = useRef('');
+  const [delegatedToPopup, setDelegatedToPopup] = useState(false);
+  const [pinned, setPinned] = useState(true);
+  const pinnedRef = useRef(true);
+  pinnedRef.current = pinned;
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [lyricsPlacement, setLyricsPlacement] = useState<{ above: boolean; maxHeight: number }>({
     above: true,
@@ -76,26 +96,11 @@ export function GlobalMusicBar() {
     });
   }, []);
 
-  /** 默认停靠：在 /music 宽屏桌面端（>=1280px）自动对齐到顶部横幅右侧预留位；平板及其他页面默认左下角 */
+  /** 默认停靠：统一放在页面中下部（底部居中），拖拽后记住自定义坐标 */
   const syncDefaultDock = useCallback(() => {
     if (hasCustomPosRef.current) return;
-    if (typeof window === 'undefined') return;
-    if (pathname === '/music' && window.innerWidth >= 1280) {
-      const dock = document.querySelector<HTMLElement>('[data-music-hero-dock]');
-      if (dock) {
-        const rect = dock.getBoundingClientRect();
-        if (rect.width >= 300) {
-          const barW = Math.min(500, window.innerWidth - 24);
-          const barH = boxRef.current?.offsetHeight || 98;
-          const x = Math.max(16, Math.min(window.innerWidth - barW - 12, rect.right - barW));
-          const y = Math.max(72, rect.top + Math.max(0, (rect.height - barH) / 2));
-          setPos({ x, y });
-          return;
-        }
-      }
-    }
     setPos(null);
-  }, [pathname]);
+  }, []);
 
   useEffect(() => {
     syncDefaultDock();
@@ -161,25 +166,190 @@ export function GlobalMusicBar() {
     };
   }, []);
 
-  const startDrag = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button, input, a')) return;
-    const rect = boxRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    e.preventDefault();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch { /* 忽略 */ }
-    dragRef.current = {
-      offsetX: e.clientX - rect.left,
-      offsetY: e.clientY - rect.top,
-      width: rect.width,
-      height: rect.height,
-    };
+  const popOutMusicWindow = useCallback(() => {
+    const state = useMusicStore.getState();
+    if (!state.currentTrack) return;
+    const curSec = audioRef.current?.currentTime ?? state.currentTime ?? 0;
+    saveMusicHandoff({
+      track: state.currentTrack,
+      queue: state.queue,
+      currentIndex: state.currentIndex,
+      currentTime: Number.isFinite(curSec) ? curSec : 0,
+      playing: state.playing,
+      compactMode: state.compactMode,
+      savedAt: Date.now(),
+    });
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+    setDelegatedToPopup(true);
+    lastBroadcastTrackKeyRef.current = `${state.currentTrack.source}:${state.currentTrack.id}`;
+    const width = state.compactMode ? 430 : 580;
+    const height = state.compactMode ? 52 : state.lyricsOpen ? 420 : 108;
+    openPlayerWindow({
+      id: 'music',
+      url: '/player-pop?mode=music',
+      title: `♪ ${state.currentTrack.name}`,
+      width,
+      height,
+      topmost: true,
+    });
   }, []);
 
-  // 解析当前曲目音频链接 + 封面 + LRC 歌词
+  // 独立音乐窗口生命周期：挂载恢复交接快照、跨窗口 BroadcastChannel 同步切歌与自动调窗尺寸
   useEffect(() => {
-    if (!currentTrack) {
+    if (!standalone) return;
+    const handoff = readMusicHandoff();
+    if (handoff?.track) {
+      if (handoff.compactMode !== undefined) {
+        useMusicStore.getState().setCompactMode(handoff.compactMode);
+      }
+      pendingSeekRef.current = handoff.currentTime > 1 ? handoff.currentTime : null;
+      useMusicStore.getState().playTrack(handoff.track, handoff.queue, handoff.currentIndex);
+      if (!handoff.playing) {
+        useMusicStore.getState().setPlaying(false);
+      }
+    }
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+    ch.postMessage({ type: 'popup-alive' });
+    ch.onmessage = (e: MessageEvent) => {
+      const msg = e.data as {
+        type?: string;
+        track?: typeof currentTrack;
+        queue?: typeof queue;
+        currentIndex?: number;
+      };
+      if (msg?.type === 'ping') {
+        ch.postMessage({ type: 'popup-alive' });
+      } else if (msg?.type === 'play-track' && msg.track) {
+        pendingSeekRef.current = null;
+        useMusicStore.getState().playTrack(msg.track, msg.queue, msg.currentIndex);
+      }
+    };
+    const notifyClose = () => {
+      try {
+        ch.postMessage({ type: 'popup-closed' });
+      } catch { /* 忽略 */ }
+    };
+    window.addEventListener('beforeunload', notifyClose);
+    return () => {
+      window.removeEventListener('beforeunload', notifyClose);
+      notifyClose();
+      ch.close();
+    };
+  }, [standalone]);
+
+  // 独立音乐窗口仅在简洁/完整/歌词展开变化时调整窗口大小，切换置顶不触发位移或重设尺寸
+  useEffect(() => {
+    if (!standalone || !currentTrack) return;
+    const width = compactMode ? 430 : 580;
+    const height = compactMode ? 52 : lyricsOpen ? 420 : 108;
+    resizePlayerWindow({
+      id: 'music',
+      width,
+      height,
+      topmost: pinnedRef.current,
+      title: `♪ ${currentTrack.name}`,
+    });
+  }, [standalone, compactMode, lyricsOpen, currentTrack]);
+
+  const togglePinned = useCallback(() => {
+    setPinned((prev) => {
+      const next = !prev;
+      setPlayerWindowTopmost(next, 'music');
+      return next;
+    });
+  }, []);
+
+  // 主界面监听独立音乐窗口存活状态，以及主界面隐藏到托盘时自动把播放中的音乐交接给独立窗口
+  useEffect(() => {
+    if (standalone) return;
+    let ch: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+      ch.onmessage = (e: MessageEvent) => {
+        const msg = e.data as { type?: string };
+        if (msg?.type === 'popup-alive') {
+          setDelegatedToPopup(true);
+          if (audioRef.current) audioRef.current.pause();
+        } else if (msg?.type === 'popup-closed') {
+          setDelegatedToPopup(false);
+          // 独立音乐窗已关闭：同步停止主界面残留播放态，防止 auto-popout 立刻把窗口重新弹回来
+          useMusicStore.getState().stopAndClose();
+        }
+      };
+      ch.postMessage({ type: 'ping' });
+    }
+    const onMainHiding = () => {
+      const state = useMusicStore.getState();
+      if (isDesktopApp() && state.currentTrack && state.playing) {
+        popOutMusicWindow();
+      }
+    };
+    window.addEventListener('lumina:main-hiding', onMainHiding);
+    return () => {
+      window.removeEventListener('lumina:main-hiding', onMainHiding);
+      ch?.close();
+    };
+  }, [standalone, popOutMusicWindow]);
+
+  // 桌面版默认自动弹出独立单例音乐窗口（全系统最多 1 个音乐播放器，关闭主界面不中断）
+  useEffect(() => {
+    if (standalone || delegatedToPopup || !currentTrack || !playing) return;
+    if (!isDesktopApp()) return;
+    popOutMusicWindow();
+  }, [standalone, delegatedToPopup, currentTrack, playing, popOutMusicWindow]);
+
+  // 主界面点选新曲目时，若独立音乐窗口已弹出，直接推送切歌指令给独立窗口（避免主窗口重复发声）
+  useEffect(() => {
+    if (standalone || !delegatedToPopup || !currentTrack) return;
+    const key = `${currentTrack.source}:${currentTrack.id}`;
+    if (lastBroadcastTrackKeyRef.current === key) return;
+    lastBroadcastTrackKeyRef.current = key;
+    if (audioRef.current) audioRef.current.pause();
+    saveMusicHandoff({
+      track: currentTrack,
+      queue,
+      currentIndex,
+      currentTime: 0,
+      playing: true,
+      compactMode,
+      savedAt: Date.now(),
+    });
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+      ch.postMessage({ type: 'play-track', track: currentTrack, queue, currentIndex });
+      ch.close();
+    }
+  }, [standalone, delegatedToPopup, currentTrack, queue, currentIndex, compactMode]);
+
+  const startDrag = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest('button, input, a')) return;
+      if (standalone) {
+        if (e.button === 0) startNativePopupDrag('music');
+        return;
+      }
+      const rect = boxRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch { /* 忽略 */ }
+      dragRef.current = {
+        offsetX: e.clientX - rect.left,
+        offsetY: e.clientY - rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    },
+    [standalone]
+  );
+
+  // 解析当前曲目音频链接 + 封面 + LRC 歌词（主窗口已交接给独立音乐窗口时不再重复拉取）
+  useEffect(() => {
+    if (!currentTrack || (!standalone && delegatedToPopup)) {
       setAudioBuffering(false);
       return;
     }
@@ -317,6 +487,8 @@ export function GlobalMusicBar() {
     setPlaying,
     playNext,
     toast,
+    standalone,
+    delegatedToPopup,
   ]);
 
   // 同步 audio 播放/暂停与音量
@@ -329,6 +501,10 @@ export function GlobalMusicBar() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !resolvedUrl) return;
+    if (!standalone && delegatedToPopup) {
+      audio.pause();
+      return;
+    }
     if (audio.getAttribute('src') !== resolvedUrl) {
       setAudioBuffering(true);
       audio.setAttribute('src', resolvedUrl);
@@ -339,7 +515,7 @@ export function GlobalMusicBar() {
     } else {
       audio.pause();
     }
-  }, [resolvedUrl, playing]);
+  }, [resolvedUrl, playing, standalone, delegatedToPopup]);
 
   // 计算当前高亮歌词行
   const activeLyricIdx = useMemo(() => {
@@ -360,7 +536,8 @@ export function GlobalMusicBar() {
     container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
   }, [activeLyricIdx, lyricsOpen]);
 
-  if (!currentTrack) return null;
+  // 桌面版主界面永远不渲染页面内音乐条，全部交由独立单例音乐窗口承载（网页/局域网访问仍保留内置音乐条）
+  if (!currentTrack || (!standalone && (delegatedToPopup || isDesktopApp()))) return null;
 
   const isRadio = Boolean(currentTrack.isRadio);
   const effectiveTime = seekingTime !== null ? seekingTime : currentTime;
@@ -397,16 +574,42 @@ export function GlobalMusicBar() {
     a.remove();
   };
 
+  const handleCloseMusic = () => {
+    stopAndClose();
+    if (standalone) closePlayerWindow('music');
+  };
+
   return (
     <div
       ref={boxRef}
-      style={pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : { left: '16px', bottom: '16px' }}
-      className="fixed z-[58] w-[min(500px,calc(100vw-24px))]"
+      style={
+        standalone
+          ? undefined
+          : pos
+            ? { left: `${pos.x}px`, top: `${pos.y}px` }
+            : { left: '50%', bottom: '16px', transform: 'translateX(-50%)' }
+      }
+      className={cn(
+        standalone
+          ? 'w-full h-screen flex flex-col justify-end bg-[#0b0e14] select-none overflow-hidden'
+          : compactMode
+            ? 'fixed z-[58] w-[min(420px,calc(100vw-24px))]'
+            : 'fixed z-[58] w-[min(580px,calc(100vw-24px))]'
+      )}
     >
       <audio
         ref={audioRef}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
+          if (pendingSeekRef.current !== null && Number.isFinite(el.duration) && el.duration > 1) {
+            const target = Math.min(pendingSeekRef.current, el.duration - 1);
+            pendingSeekRef.current = null;
+            if (target > 0) {
+              try {
+                el.currentTime = target;
+              } catch { /* 忽略 */ }
+            }
+          }
           if (Number.isFinite(el.duration) && el.duration > 0) {
             setTime(el.currentTime, el.duration);
           }
@@ -472,13 +675,18 @@ export function GlobalMusicBar() {
         }}
       />
 
-      {/* 展开的同步滚动 LRC 歌词面板：固定顶部标题栏不随歌词滚动，空间不足自动向下弹出 */}
-      {lyricsOpen && (
+      {/* 展开的同步滚动 LRC 歌词面板：独立窗口内嵌在顶部弹性区，主界面按空间自动向上/下弹出 */}
+      {!compactMode && lyricsOpen && (
         <div
-          style={{ maxHeight: `${lyricsPlacement.maxHeight}px` }}
+          style={standalone ? undefined : { maxHeight: `${lyricsPlacement.maxHeight}px` }}
           className={cn(
-            'absolute left-0 right-0 flex flex-col rounded-2xl border border-line/80 bg-surface-raised/95 backdrop-blur-md shadow-2xl overflow-hidden',
-            lyricsPlacement.above ? 'bottom-full mb-2' : 'top-full mt-2'
+            'flex flex-col border border-line/80 bg-surface-raised/95 backdrop-blur-md overflow-hidden',
+            standalone
+              ? 'flex-1 min-h-0 border-x-0 border-t-0 rounded-none'
+              : cn(
+                  'absolute left-0 right-0 rounded-2xl shadow-2xl',
+                  lyricsPlacement.above ? 'bottom-full mb-2' : 'top-full mt-2'
+                )
           )}
         >
           <div className="shrink-0 flex items-center justify-between px-4 py-2.5 border-b border-line/50 text-xs bg-surface-raised/95">
@@ -530,31 +738,185 @@ export function GlobalMusicBar() {
         </div>
       )}
 
-      {/* 主悬浮音乐控制条 */}
-      <div className="rounded-2xl border border-line/80 bg-surface-raised/95 backdrop-blur-md shadow-[0_18px_45px_-12px_rgba(0,0,0,0.75)] overflow-hidden">
+      {/* 单行简洁小条模式 vs 完整悬浮音乐控制条 */}
+      {compactMode ? (
         <div
           onPointerDown={startDrag}
-          title="按住空白处可自由拖动音乐播放器位置"
-          className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-2.5 cursor-grab active:cursor-grabbing select-none touch-none"
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button, input, a')) return;
+            setCompactMode(false);
+          }}
+          title="按住空白处可拖动，双击或点右侧按钮恢复完整音乐条"
+          className={cn(
+            'relative overflow-hidden border border-line/80 bg-surface-raised/95 backdrop-blur-md cursor-grab active:cursor-grabbing select-none touch-none',
+            standalone ? 'h-[52px] rounded-none border-0 flex items-center' : 'rounded-full shadow-[0_14px_36px_-10px_rgba(0,0,0,0.75)]'
+          )}
         >
-          {/* 封面 */}
-          <Link
-            href="/music"
-            className="shrink-0 w-10 h-10 rounded-xl bg-chip border border-line/60 overflow-hidden flex items-center justify-center text-accent font-bold"
-            title="回到音乐大厅"
+          <div className="w-full px-2.5 py-2 flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setCompactMode(false)}
+              title="恢复完整音乐播放器"
+              className="shrink-0 w-7 h-7 rounded-full bg-chip border border-line/60 overflow-hidden flex items-center justify-center text-accent text-xs font-bold hover:ring-2 hover:ring-accent/50 transition-all"
+            >
+              {!currentTrack.isRadio && (resolvedCover || currentTrack.coverUrl) ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={`/api/music/pic?url=${encodeURIComponent(resolvedCover || currentTrack.coverUrl || '')}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}`}
+                  alt={currentTrack.name}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span>♪</span>
+              )}
+            </button>
+
+            <div className="min-w-0 flex-1 flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-content truncate max-w-[45%] shrink-0">
+                {currentTrack.name}
+              </span>
+              <span className="text-[11px] text-accent/85 truncate min-w-0">
+                {activeLyricText || currentTrack.artist}
+              </span>
+            </div>
+
+            <div className="shrink-0 flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={playPrev}
+                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-[11px]"
+                title="上一首"
+                aria-label="上一首"
+              >
+                ⏮
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlaying(!playing)}
+                className="w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center text-[10px] font-bold hover:opacity-90"
+                title={playing ? '暂停' : '播放'}
+                aria-label={playing ? '暂停' : '播放'}
+              >
+                {(loading || audioBuffering) && playing ? (
+                  <span className="w-3 h-3 rounded-full border-2 border-on-accent/40 border-t-on-accent animate-spin" />
+                ) : playing ? (
+                  '❚❚'
+                ) : (
+                  '▶'
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={playNext}
+                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-[11px]"
+                title="下一首"
+                aria-label="下一首"
+              >
+                ⏭
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompactMode(false)}
+                className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+                title="恢复完整音乐播放器"
+              >
+                展开
+              </button>
+              {standalone ? (
+                <button
+                  type="button"
+                  onClick={togglePinned}
+                  className={cn(
+                    'px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors',
+                    pinned ? 'bg-accent/20 text-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                  )}
+                  title={pinned ? '取消窗口置顶' : '窗口置顶'}
+                >
+                  {pinned ? '已置顶' : '置顶'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={popOutMusicWindow}
+                  className="px-1.5 py-0.5 rounded text-[10px] text-muted hover:text-accent hover:bg-hover"
+                  title="弹出独立无头窗口（关闭主界面不中断播放）"
+                >
+                  独立
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleCloseMusic}
+                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover"
+                title="停止并关闭音乐播放器"
+                aria-label="关闭音乐播放器"
+              >
+                <Icon name="close" className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+          {!isRadio && (
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-chip/60 pointer-events-none">
+              <div className="h-full bg-accent transition-[width] duration-150" style={{ width: `${progressPct}%` }} />
+            </div>
+          )}
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'border border-line/80 bg-surface-raised/95 backdrop-blur-md overflow-hidden',
+            standalone ? 'rounded-none border-0 shrink-0' : 'rounded-2xl shadow-[0_18px_45px_-12px_rgba(0,0,0,0.75)]'
+          )}
+        >
+          <div
+            onPointerDown={startDrag}
+            onDoubleClick={(e) => {
+              if ((e.target as HTMLElement).closest('button, input, a')) return;
+              setCompactMode(true);
+            }}
+            title="按住空白处可拖动，双击或点「精简」缩成单行小条"
+            className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-2.5 cursor-grab active:cursor-grabbing select-none touch-none"
           >
-            {!currentTrack.isRadio && (resolvedCover || currentTrack.coverUrl) ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={`/api/music/pic?url=${encodeURIComponent(resolvedCover || currentTrack.coverUrl || '')}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}`}
-                alt={currentTrack.name}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
+            {/* 封面 */}
+            {standalone ? (
+              <button
+                type="button"
+                onClick={() => focusMainWindow()}
+                className="shrink-0 w-10 h-10 rounded-xl bg-chip border border-line/60 overflow-hidden flex items-center justify-center text-accent font-bold"
+                title="唤起主界面"
+              >
+                {!currentTrack.isRadio && (resolvedCover || currentTrack.coverUrl) ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={`/api/music/pic?url=${encodeURIComponent(resolvedCover || currentTrack.coverUrl || '')}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}`}
+                    alt={currentTrack.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span>♪</span>
+                )}
+              </button>
             ) : (
-              <span>♪</span>
+              <Link
+                href="/music"
+                className="shrink-0 w-10 h-10 rounded-xl bg-chip border border-line/60 overflow-hidden flex items-center justify-center text-accent font-bold"
+                title="回到音乐大厅"
+              >
+                {!currentTrack.isRadio && (resolvedCover || currentTrack.coverUrl) ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={`/api/music/pic?url=${encodeURIComponent(resolvedCover || currentTrack.coverUrl || '')}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}`}
+                    alt={currentTrack.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span>♪</span>
+                )}
+              </Link>
             )}
-          </Link>
 
           {/* 曲目信息 + 实时单行歌词预览 */}
           <div className="min-w-0 flex-1">
@@ -663,7 +1025,37 @@ export function GlobalMusicBar() {
             />
             <button
               type="button"
-              onClick={stopAndClose}
+              onClick={() => setCompactMode(true)}
+              className="px-1.5 py-1 rounded-md text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+              title="缩成单行简洁小条"
+            >
+              精简
+            </button>
+            {standalone ? (
+              <button
+                type="button"
+                onClick={togglePinned}
+                className={cn(
+                  'px-1.5 py-1 rounded-md text-[10px] font-medium transition-colors',
+                  pinned ? 'bg-accent/20 text-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
+                )}
+                title={pinned ? '取消窗口置顶' : '窗口置顶'}
+              >
+                {pinned ? '已置顶' : '置顶'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={popOutMusicWindow}
+                className="px-1.5 py-1 rounded-md text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+                title="弹出独立无头窗口（关闭主界面不中断播放）"
+              >
+                独立
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCloseMusic}
               className="p-1 rounded-lg text-muted hover:text-content hover:bg-hover"
               title="停止并关闭音乐条"
               aria-label="关闭音乐播放器"
@@ -719,7 +1111,8 @@ export function GlobalMusicBar() {
             </span>
           </div>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -5,6 +5,12 @@ import Link from 'next/link';
 import Hls from 'hls.js';
 import { Header } from '@/components/header';
 import { SHORTS_RESTORE_EVENT } from '@/components/global-mini-player';
+import {
+  isDesktopApp,
+  isStandalonePopup,
+  openPlayerWindow,
+  SHORTS_POPUP_STORAGE_KEY,
+} from '@/lib/desktop-window';
 import { SiteFooter } from '@/components/site-footer';
 import { SmartImage } from '@/components/smart-image';
 import { EmptyState, LoadingState } from '@/components/states';
@@ -601,6 +607,27 @@ export default function ShortsPage() {
 
   const openShortCard = useCallback(
     (item: ShortFeedItem, idx: number) => {
+      // 桌面原生应用主界面：弹出独立无头竖屏短剧窗（支持大窗 ↔ 摸鱼小窗、置顶切换、关主界面不中断）
+      if (isDesktopApp() && !isStandalonePopup()) {
+        const payload = { item, list: filteredItems, index: idx };
+        try {
+          localStorage.setItem(SHORTS_POPUP_STORAGE_KEY, JSON.stringify(payload));
+        } catch { /* 忽略 */ }
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('lumina-shorts-sync-v1');
+          ch.postMessage({ type: 'select-short', payload });
+          ch.close();
+        }
+        openPlayerWindow({
+          id: 'shorts',
+          url: '/player-pop?mode=shorts',
+          title: item.title,
+          width: 460,
+          height: 760,
+          topmost: false,
+        });
+        return;
+      }
       // 若当前短剧悬浮小窗已打开，点选别的短剧直接在该小窗里无缝切换播放
       const activeMiniVod = useMiniPlayerStore.getState().vod;
       if (activeMiniVod?.shortsId) {
@@ -614,7 +641,7 @@ export default function ShortsPage() {
       setRestoredShort(null);
       setActiveIndex(idx);
     },
-    [buildShortMiniSession, toast]
+    [buildShortMiniSession, filteredItems, toast]
   );
 
   // 离开 /shorts 页面时若短剧弹窗仍开着，自动缩成悬浮小窗

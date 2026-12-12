@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   aggregateLatestBatches,
+  matchesSportsSubFilter,
   pickSportsCategoryIds,
   raceFastBatches,
   sortFastVodSources,
@@ -115,5 +116,17 @@ describe('sortFastVodSources, pickSportsCategoryIds & aggregateLatestBatches', (
     // 无子分类时兜底返回根体育分类
     const singleRoot = [{ type_id: 17, type_pid: 0, type_name: '体育' }];
     expect(pickSportsCategoryIds(singleRoot)).toEqual(['17']);
+
+    // 按 subFilter 精准拆分足球 / 篮球 / 其他赛事，避免大类互相淹没
+    expect(pickSportsCategoryIds(hhzy, 4, 'football')).toEqual(['41']);
+    expect(pickSportsCategoryIds(hhzy, 4, 'basketball')).toEqual(['42']);
+    expect(pickSportsCategoryIds(hhzy, 4, 'other')).toEqual(['43', '44']);
+
+    expect(
+      matchesSportsSubFilter({ title: '25-26赛季安徽省青少年足球联赛 蚌埠VS合肥', typeName: '足球' }, 'youth')
+    ).toBe(true);
+    expect(matchesSportsSubFilter({ title: '青少年警队', typeName: '剧情片' }, 'youth')).toBe(false);
+    expect(matchesSportsSubFilter({ title: 'UNSEEN', typeName: '电影' }, 'nba')).toBe(false);
+    expect(matchesSportsSubFilter({ title: '12月11日 NBA常规赛 火箭VS快船', typeName: '篮球' }, 'nba')).toBe(true);
   });
 });

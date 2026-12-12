@@ -231,47 +231,85 @@ async function fetchBytesPrefix(
   return readBytesPrefix(res, maxBytes);
 }
 
+interface SegmentProbeOutcome {
+  height?: number;
+  playable: boolean;
+}
+
+/** 从头部字节判断是否误返回了 HTML / XML 错误页，防止 HTTP 200 假死流蒙混过关 */
+function looksLikeHtml(buf: Uint8Array): boolean {
+  if (buf.length === 0) return true;
+  const sample = new TextDecoder('latin1').decode(buf.subarray(0, 128)).trimStart().toLowerCase();
+  return sample.startsWith('<!doctype') || sample.startsWith('<html') || sample.startsWith('<?xml');
+}
+
+function parseFirstVariantUrl(text: string, playlistUrl: string): string | undefined {
+  let pending = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      pending = true;
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    if (pending) return resolveUrl(playlistUrl, line);
+  }
+  return undefined;
+}
+
 /**
- * 从分片本身解析分辨率（单码率源的兜底路径）。
- * 返回 undefined 表示仍测不出——前端显示「未知」，待播放后由实测补上。
+ * 从分片本身解析分辨率与真实可达性（单码率源的兜底路径）。
+ * `playable` 反映首分片或 init segment 是否能拉到非 HTML 媒体字节。
  */
 async function probeSegmentResolution(
   text: string,
   playlistUrl: string,
   source: SourceConfig,
   signal: AbortSignal
-): Promise<number | undefined> {
+): Promise<SegmentProbeOutcome> {
   const list = parseMediaPlaylist(text);
-  if (!list.firstSegment) return undefined;
+  if (!list.firstSegment && !list.initUri) return { playable: false };
 
   // fMP4：moov 在 init segment 里，比媒体分片小得多且一定含分辨率，优先走这条
   if (list.initUri) {
     const initUrl = resolveUrl(playlistUrl, list.initUri);
     if (initUrl) {
       const buf = await fetchBytesPrefix(initUrl, INIT_PREFIX_BYTES, source, signal);
-      const found = buf ? parseMp4VideoResolution(buf) : undefined;
-      if (found) return found.height;
+      if (buf && !looksLikeHtml(buf)) {
+        const found = parseMp4VideoResolution(buf);
+        if (found) return { height: found.height, playable: true };
+        return { playable: true };
+      }
     }
   }
 
+  if (!list.firstSegment) return { playable: false };
   const segmentUrl = resolveUrl(playlistUrl, list.firstSegment);
-  if (!segmentUrl) return undefined;
+  if (!segmentUrl) return { playable: false };
+
+  // SAMPLE-AES 播放列表虽无法在服务端解出分辨率，但列表自身格式与路径有效，标记为可播由客户端播放时处理
+  if (list.keyMethod === 'SAMPLE-AES') {
+    return { playable: true };
+  }
+
   let buf = await fetchBytesPrefix(segmentUrl, SEGMENT_PREFIX_BYTES, source, signal);
-  if (!buf || buf.length === 0) return undefined;
+  if (!buf || buf.length === 0 || looksLikeHtml(buf)) return { playable: false };
 
   if (list.keyMethod && list.keyMethod !== 'NONE') {
-    // SAMPLE-AES 是按采样加密的，服务端拿不到分片级的解密上下文，直接放弃
-    if (list.keyMethod !== 'AES-128' || !list.keyUri) return undefined;
+    if (list.keyMethod !== 'AES-128' || !list.keyUri) return { playable: true };
     const keyUrl = resolveUrl(playlistUrl, list.keyUri);
-    if (!keyUrl) return undefined;
+    if (!keyUrl) return { playable: false };
     const key = await fetchBytesPrefix(keyUrl, 32, source, signal);
-    if (!key || key.length < 16) return undefined;
+    if (!key || key.length < 16) return { playable: false };
     buf = decryptAes128CbcPrefix(buf, key, list.keyIv ?? defaultIv(list.mediaSequence));
   }
 
   // 按内容判断容器比按扩展名可靠：不少源的分片没有扩展名
-  if (looksLikeMp4(buf)) return parseMp4VideoResolution(buf)?.height;
-  return parseTsVideoResolution(buf)?.height;
+  const height = looksLikeMp4(buf)
+    ? parseMp4VideoResolution(buf)?.height
+    : parseTsVideoResolution(buf)?.height;
+  return { height, playable: true };
 }
 
 /** 取影片的播放地址列表（与 /api/detail 同逻辑：列表接口优先，拿不到再爬详情页） */
@@ -316,21 +354,45 @@ export function probeEpisodeOrder(episodes: string[]): string[] {
   return mid === last ? [mid] : [mid, last];
 }
 
+/** 深度校验 master playlist 的首个变体流是否真实可拉到媒体播放列表与分片 */
+async function verifyMasterVariantPlayable(
+  text: string,
+  playlistUrl: string,
+  source: SourceConfig,
+  signal: AbortSignal
+): Promise<boolean> {
+  const variantUrl = parseFirstVariantUrl(text, playlistUrl);
+  if (!variantUrl) return false;
+  const verdict = await checkUpstreamAllowed(variantUrl);
+  if (!verdict.ok) return false;
+  const res = await fetchUpstream(variantUrl, { timeoutMs: 4500, headers: probeHeaders(source), signal });
+  if (!res.ok) return false;
+  const subText = await readTextPrefix(res, M3U8_MAX_BYTES);
+  if (!/#EXTM3U|#EXT-X-/i.test(subText)) return false;
+  const outcome = await probeSegmentResolution(subText, variantUrl, source, signal);
+  return outcome.playable;
+}
+
 /** 探测单集地址：m3u8 走清单 → 分片两级，mp4 直链直接读 moov */
 async function probeEpisode(
   target: string,
   source: SourceConfig,
   merged: AbortSignal,
-  signal?: AbortSignal
-): Promise<{ height?: number; error?: string }> {
+  signal?: AbortSignal,
+  verifyPlayable?: boolean
+): Promise<{ height?: number; error?: string; playable?: boolean }> {
   // 末尾允许 ?query / #fragment：不少源在 .m3u8 后挂鉴权参数或分片锚点
   const isM3u8 = /\.m3u8([?#]|$)/i.test(target);
 
   if (!isM3u8) {
-    // mp4 直链：moov 里有分辨率。未 faststart 的文件 moov 在尾部，前缀拿不到 → 仍未知
-    if (!/\.mp4([?#]|$)/i.test(target)) return {};
-    const buf = await fetchBytesPrefix(target, SEGMENT_PREFIX_BYTES, source, merged);
-    return { height: buf ? parseMp4VideoResolution(buf)?.height : undefined };
+    if (/\.mp4([?#]|$)/i.test(target)) {
+      const buf = await fetchBytesPrefix(target, SEGMENT_PREFIX_BYTES, source, merged);
+      if (!buf || buf.length === 0 || looksLikeHtml(buf)) return { playable: false };
+      return { height: parseMp4VideoResolution(buf)?.height, playable: true };
+    }
+    if (!verifyPlayable) return {};
+    const buf = await fetchBytesPrefix(target, 4096, source, merged);
+    return { playable: Boolean(buf && buf.length > 0 && !looksLikeHtml(buf)) };
   }
 
   const res = await fetchUpstream(target, {
@@ -338,57 +400,94 @@ async function probeEpisode(
     headers: probeHeaders(source),
     signal: merged,
   });
-  if (!res.ok) return { error: `HTTP ${res.status}` };
+  if (!res.ok) return { error: `HTTP ${res.status}`, playable: false };
   const text = await readTextPrefix(res, M3U8_MAX_BYTES);
+  if (!/#EXTM3U|#EXT-X-/i.test(text)) return { error: '无效播放列表', playable: false };
 
   const height = parseBestHeight(text);
-  if (height !== undefined) return { height };
+  if (height !== undefined) {
+    if (!verifyPlayable) return { height, playable: true };
+    const playable = await verifyMasterVariantPlayable(text, target, source, merged).catch(() => false);
+    return { height, playable };
+  }
 
-  // 单码率媒体列表：m3u8 里没有档位信息，下沉到分片挖分辨率
-  return { height: await withSegmentBudget(target, text, source, merged, signal) };
+  // 单码率媒体列表：没有 STREAM-INF 时必须至少包含分片或 init segment
+  const list = parseMediaPlaylist(text);
+  if (!list.firstSegment && !list.initUri) return { error: '播放列表为空', playable: false };
+
+  const seg = await withSegmentBudget(target, text, source, merged, signal);
+  return { height: seg.height, playable: seg.playable };
 }
 
 /**
- * 探测单条「源 + 影片」的画质。
+ * 探测单条「源 + 影片」的画质与真实可播性。
  * 返回的 height 为 undefined 表示「测不出」（单码率 / 直链 / 被拒），而非请求失败——
- * 失败时带 error，前端据此区分「未知」与「探测失败」两种状态。
+ * 失败时带 error 或 playable=false，供前端排序与自动换源剔除假死源。
  */
 export async function probeQuality(item: QualityProbeItem, signal?: AbortSignal): Promise<QualityProbeResult> {
-  const { source, id } = item;
+  const { source, id, verifyPlayable } = item;
   const base: QualityProbeResult = { sourceKey: source.key, vodId: id };
 
   if (!/^https?:\/\//.test(source.url || '') || !/^[\w-]+$/.test(id)) {
-    return { ...base, error: '无效的源或影片 ID' };
+    return { ...base, error: '无效的源或影片 ID', playable: false };
   }
   const verdict = await checkUpstreamAllowed(source.url);
-  if (!verdict.ok) return { ...base, error: verdict.reason };
+  if (!verdict.ok) return { ...base, error: verdict.reason, playable: false };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException('画质探测超时', 'TimeoutError')), QUALITY_PROBE_TIMEOUT_MS);
   // 客户端断开（关闭面板/切页）与单条死线合并为一个 signal
   const signals = signal ? [signal, controller.signal] : [controller.signal];
   const merged = AbortSignal.any(signals);
+  const overallStart = Date.now();
+  const elapsedMs = () => Math.max(1, Date.now() - overallStart);
 
   try {
     const episodes = await fetchEpisodes(source, id, merged);
-    if (episodes.length === 0) return { ...base, error: '未找到播放资源' };
+    if (episodes.length === 0) return { ...base, error: '未找到播放资源', playable: false, ms: elapsedMs() };
 
     const startedAt = Date.now();
     let lastError: string | undefined;
+    let lastHeight: number | undefined;
+    let sawPlayable = false;
+    let sawUnplayable = false;
     for (const target of probeEpisodeOrder(episodes)) {
-      const r = await probeEpisode(target, source, merged, signal);
-      if (r.height !== undefined) return { ...base, height: r.height };
+      const r = await probeEpisode(target, source, merged, signal, verifyPlayable);
+      if (r.height !== undefined && lastHeight === undefined) lastHeight = r.height;
+      if (r.playable === true) sawPlayable = true;
+      if (r.playable === false) sawUnplayable = true;
+      if (r.height !== undefined && r.playable !== false) {
+        return { ...base, height: r.height, playable: r.playable ?? true, ms: elapsedMs() };
+      }
       if (r.error) lastError = r.error;
       // 源站级拒绝（401/403）换集也不会变，不必再耗一轮超时
       if (lastError && /^HTTP (401|403)$/.test(lastError)) break;
-      // 慢源换集重试会把 8s 总死线打穿，反而把「未知」变成「探测失败」：时间过半就不再换集
+      // 深度可播校验模式且首检已确认分片真实可达，直接尽早返回不再多探一集
+      if (verifyPlayable && r.playable === true) {
+        return { ...base, playable: true, ms: elapsedMs() };
+      }
+      // 慢源换集重试会把总死线打穿：时间过半就不再换集
       if (Date.now() - startedAt > QUALITY_PROBE_TIMEOUT_MS / 2) break;
     }
-    return lastError ? { ...base, error: lastError } : base;
+    if (sawPlayable) {
+      return {
+        ...base,
+        ...(lastHeight !== undefined ? { height: lastHeight } : {}),
+        playable: true,
+        ms: elapsedMs(),
+      };
+    }
+    return {
+      ...base,
+      ...(lastHeight !== undefined ? { height: lastHeight } : {}),
+      ...(lastError ? { error: lastError } : {}),
+      ...(sawUnplayable ? { playable: false } : {}),
+      ms: elapsedMs(),
+    };
   } catch (err) {
     // 客户端主动中止：不算失败，也不该污染缓存
     if (signal?.aborted) throw err;
-    return { ...base, error: err instanceof Error ? err.message : '探测失败' };
+    return { ...base, error: err instanceof Error ? err.message : '探测失败', playable: false, ms: elapsedMs() };
   } finally {
     clearTimeout(timer);
   }
@@ -397,7 +496,7 @@ export async function probeQuality(item: QualityProbeItem, signal?: AbortSignal)
 /**
  * 分片解析阶段的独立预算。
  * 走到这里说明 m3u8 已经拿到、源是通的，所以这一阶段的失败只当作「没探出画质」，
- * 不能升级成探测失败——否则前端会把一个好源标成「未探到」。
+ * 不能升级成 error——否则前端会把一个仅部分分片慢的源标成「未探到」；同时用 playable 区分真可达性。
  */
 async function withSegmentBudget(
   playlistUrl: string,
@@ -405,14 +504,14 @@ async function withSegmentBudget(
   source: SourceConfig,
   merged: AbortSignal,
   clientSignal?: AbortSignal
-): Promise<number | undefined> {
+): Promise<SegmentProbeOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException('分片解析超时', 'TimeoutError')), SEGMENT_BUDGET_MS);
   try {
     return await probeSegmentResolution(text, playlistUrl, source, AbortSignal.any([merged, controller.signal]));
   } catch {
     if (clientSignal?.aborted) throw new DOMException('已取消', 'AbortError');
-    return undefined;
+    return { playable: false };
   } finally {
     clearTimeout(timer);
   }

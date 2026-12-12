@@ -257,7 +257,29 @@ func findEdge() string {
 	return ""
 }
 
+func isDirWritable(dir string) bool {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false
+	}
+	probe := filepath.Join(dir, ".write-probe")
+	f, err := os.Create(probe)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	_ = os.Remove(probe)
+	return true
+}
+
 func edgeProfileDir() string {
+	// 优先把 WebView2 与缓存数据存放在程序安装目录下的 data 子目录（如 e:\LuminaTV\data），
+	// 避免把视频预缓存写入 C 盘；仅当安装目录不可写（例如 Program Files）时才回退 %LOCALAPPDATA%。
+	if baseDir != "" {
+		portable := filepath.Join(baseDir, "data")
+		if isDirWritable(portable) {
+			return portable
+		}
+	}
 	if v := os.Getenv("LOCALAPPDATA"); v != "" {
 		return filepath.Join(v, "LuminaTV-Portable")
 	}

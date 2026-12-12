@@ -76,7 +76,7 @@ beforeEach(async () => {
 
 describe('CacheSettings & SmartCache 淘汰策略', () => {
   it('默认配置与边界钳制符合预期', () => {
-    expect(DEFAULT_CACHE_SETTINGS.maxTotalBytes).toBe(2 * 1024 ** 3);
+    expect(DEFAULT_CACHE_SETTINGS.maxTotalBytes).toBe(512 * 1024 * 1024);
     expect(DEFAULT_CACHE_SETTINGS.metadataMaxBytes).toBe(64 * 1024 * 1024);
     expect(DEFAULT_CACHE_SETTINGS.metadataTtlMs).toBe(6 * 60 * 60 * 1000);
     expect(DEFAULT_CACHE_SETTINGS.videoTtlDays).toBe(7);

@@ -14,6 +14,7 @@ import {
   prewarmVodSourceHealth,
   prewarmWatchingHistory,
 } from '@/lib/smart-cache';
+import { isLocalPlaybackHost } from '@/lib/hls-loader';
 import { useMusicStore } from '@/lib/music-store';
 import { allLiveSources, LIVE_PROBE_TTL_MS, useAppStore } from '@/lib/store';
 import { enforceQuota } from '@/lib/video-cache';
@@ -21,10 +22,33 @@ import { useAuth } from './auth';
 
 const IDLE_THRESHOLD_MS = 3500;
 const STEP_INTERVAL_MS = 1400;
+const TRAY_STEP_INTERVAL_MS = 4500;
+const TRAY_BUSY_BACKOFF_MS = 15_000;
+const FOREGROUND_BUSY_BACKOFF_MS = 10_000;
+const TRAY_ROUND_INTERVAL_MS = 180_000;
+const FOREGROUND_ROUND_INTERVAL_MS = 90_000;
 const PREFETCH_STALE_MS = 8 * 60 * 1000;
 const PLATFORMS = ['腾讯视频', '爱奇艺', '优酷', '芒果TV', '哔哩哔哩', 'Netflix'] as const;
 const SHORTS_PREWARM_CATEGORIES = ['all', 'liveaction', 'urban', 'ancient', 'anime2d3d'] as const;
 const MUSIC_PREWARM_CHARTS = ['hot', 'douyin', 'new', 'bilibili'] as const;
+
+interface SystemIdleStatus {
+  cpuUsagePct: number;
+  memUsedPct: number;
+  cpuIdle: boolean;
+  cpuBusy: boolean;
+  sampled: boolean;
+}
+
+function hasActiveMediaPlaying(): boolean {
+  if (typeof document === 'undefined') return false;
+  const media = document.querySelectorAll('video, audio');
+  for (const el of media) {
+    const m = el as HTMLMediaElement;
+    if (!m.paused && !m.ended && m.readyState >= 2) return true;
+  }
+  return false;
+}
 
 type IdleDeadlineLike = { timeRemaining?: () => number };
 type RequestIdleFn = (cb: (deadline: IdleDeadlineLike) => void, opts?: { timeout?: number }) => number;
@@ -234,35 +258,110 @@ export function IdlePrefetcher() {
       return tasks;
     };
 
-    const tick = () => {
+    let lastCpuCheckAt = 0;
+    let lastCpuStatus: SystemIdleStatus | null = null;
+    let stepRunning = false;
+    const isDesktopLocal = isLocalPlaybackHost();
+
+    const scheduleNext = (delayMs: number) => {
       if (cancelled) return;
-      const idleFor = Date.now() - lastActivityRef.current;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void tick(), delayMs);
+    };
+
+    const checkSystemCpu = async (): Promise<SystemIdleStatus | null> => {
+      if (!isDesktopLocal || process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1') return null;
+      const now = Date.now();
+      if (lastCpuStatus && now - lastCpuCheckAt < 4000) return lastCpuStatus;
+      try {
+        const res = await fetch('/api/system/idle', {
+          cache: 'no-store',
+          signal: abortCtrl.signal,
+        });
+        if (!res.ok) return lastCpuStatus;
+        const data = (await res.json()) as SystemIdleStatus;
+        lastCpuStatus = data;
+        lastCpuCheckAt = Date.now();
+        return data;
+      } catch {
+        return lastCpuStatus;
+      }
+    };
+
+    const runOneStep = (isTrayBg: boolean) => {
+      if (cancelled || stepRunning) return;
+      const tasks = buildTasks();
+      if (tasks.length === 0) return;
+      stepRunning = true;
+      const task = tasks[cursorRef.current % tasks.length];
+      cursorRef.current = (cursorRef.current + 1) % tasks.length;
+      const completedRound = cursorRef.current === 0;
+      const nextDelay = isTrayBg
+        ? completedRound
+          ? TRAY_ROUND_INTERVAL_MS
+          : TRAY_STEP_INTERVAL_MS
+        : completedRound
+          ? FOREGROUND_ROUND_INTERVAL_MS
+          : STEP_INTERVAL_MS;
+      task()
+        .catch(() => {})
+        .finally(() => {
+          stepRunning = false;
+          scheduleNext(nextDelay);
+        });
+    };
+
+    const tick = async () => {
+      if (cancelled || stepRunning) return;
       const visible = typeof document !== 'undefined' && document.visibilityState === 'visible';
-      if (!visible || !canIdlePreCacheNow() || idleFor < IDLE_THRESHOLD_MS) {
-        timer = setTimeout(tick, STEP_INTERVAL_MS);
+      const allowTrayBg = !visible && isDesktopLocal && process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1';
+
+      if ((!visible && !allowTrayBg) || !canIdlePreCacheNow() || hasActiveMediaPlaying()) {
+        scheduleNext(allowTrayBg ? TRAY_STEP_INTERVAL_MS : STEP_INTERVAL_MS);
         return;
       }
 
-      cancelIdle = scheduleIdle(() => {
+      if (visible) {
+        const idleFor = Date.now() - lastActivityRef.current;
+        if (idleFor < IDLE_THRESHOLD_MS) {
+          scheduleNext(STEP_INTERVAL_MS);
+          return;
+        }
+        const cpu = await checkSystemCpu();
         if (cancelled) return;
-        const tasks = buildTasks();
-        if (tasks.length === 0) return;
-        const task = tasks[cursorRef.current % tasks.length];
-        cursorRef.current = (cursorRef.current + 1) % tasks.length;
-        // 跑完一轮后放慢检查频率，静默保鲜过期数据即可
-        const nextDelay = cursorRef.current === 0 ? 90_000 : STEP_INTERVAL_MS;
-        task()
-          .catch(() => {})
-          .finally(() => {
-            if (!cancelled) timer = setTimeout(tick, nextDelay);
-          });
-      });
+        if (cpu?.cpuBusy) {
+          scheduleNext(FOREGROUND_BUSY_BACKOFF_MS);
+          return;
+        }
+        cancelIdle = scheduleIdle(() => runOneStep(false));
+        return;
+      }
+
+      // 窗口最小化到系统托盘（hidden）：严格以宿主机真实 CPU 闲置为前提执行低频预缓存
+      const cpu = await checkSystemCpu();
+      if (cancelled) return;
+      if (!cpu || !cpu.cpuIdle) {
+        scheduleNext(TRAY_BUSY_BACKOFF_MS);
+        return;
+      }
+      runOneStep(true);
     };
 
-    timer = setTimeout(tick, IDLE_THRESHOLD_MS);
+    const onVisibilityChange = () => {
+      if (cancelled || stepRunning) return;
+      cancelIdle?.();
+      cancelIdle = null;
+      // 切入托盘后稍等 3 秒再采样 CPU 闲置状态；回到前台则按常规空闲节奏恢复
+      const delay = document.visibilityState === 'hidden' ? 3000 : IDLE_THRESHOLD_MS;
+      scheduleNext(delay);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    scheduleNext(IDLE_THRESHOLD_MS);
     return () => {
       cancelled = true;
       abortCtrl.abort();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (timer) clearTimeout(timer);
       cancelIdle?.();
     };

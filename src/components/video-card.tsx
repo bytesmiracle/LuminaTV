@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
+import { api } from '@/lib/client-api';
 import { useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
 import { compactRemarks, formatRemarks, inferGroupRemarks } from '@/lib/remarks';
+import { isVodEntryFailed, pickFastestPlayableCandidate, rankVodItems } from '@/lib/source-rank';
 import { cn } from '@/lib/utils';
 import { SmartImage } from './smart-image';
 import { QualityBadge } from './quality-badge';
@@ -152,12 +154,18 @@ export function AggregatedCard({
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const [imgFailed, setImgFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [fastProbing, setFastProbing] = useState(false);
+  const fastAbortRef = useRef<AbortController | null>(null);
   const showImg = !!group.pic && !imgFailed;
 
   const multi = group.items.length > 1;
   const adult = useMemo(() => group.items.some((i) => i.isAdult), [group.items]);
 
   const { qualities, probing, progress, prime, probe, probeQueued, retry } = useQualityProbe(sources);
+
+  useEffect(() => {
+    return () => fastAbortRef.current?.abort();
+  }, []);
 
   // 收起态就要有结论：先读缓存（展开时才真正探测）。
   // 依赖 group.key 而不是 items 数组——搜索页每次重渲染都会重建分组对象，
@@ -188,20 +196,68 @@ export function AggregatedCard({
   const singleItem = multi ? undefined : group.items[0];
   const singleKey = singleItem ? qualityKey(singleItem.sourceKey, singleItem.vodId) : undefined;
 
-  // 展开面板按画质降序 + 源站延迟升序：高画质且响应最快的源排第一，
-  // 用户不必自己横向比较一堆来源。没探到 / 未探到的排在最后。
-  const heightOf = (item: SearchResultItem) => qualities[qualityKey(item.sourceKey, item.vodId)]?.height ?? 0;
-  const sortedItems = useMemo(() => {
-    const height = (item: SearchResultItem) => qualities[qualityKey(item.sourceKey, item.vodId)]?.height ?? 0;
-    const latency = (item: SearchResultItem) => {
-      const h = sourceHealth[item.sourceKey];
-      return h?.ok && typeof h.ms === 'number' && h.ms > 0 ? h.ms : 99999;
-    };
-    return group.items
-      .map((item, index) => ({ item, index }))
-      .sort((a, b) => height(b.item) - height(a.item) || latency(a.item) - latency(b.item) || a.index - b.index)
-      .map((entry) => entry.item);
-  }, [group.items, qualities, sourceHealth]);
+  // 展开面板与「最快播」共享排序规则：实测可播 + 高画质 + 低延迟优先，失败/不可播源一律沉底
+  const heightOf = (item: SearchResultItem) => {
+    const entry = qualities[qualityKey(item.sourceKey, item.vodId)];
+    return entry && !isVodEntryFailed(entry) ? (entry.height ?? 0) : 0;
+  };
+  const sortedItems = useMemo(
+    () => rankVodItems(group.items, qualities, sourceHealth),
+    [group.items, qualities, sourceHealth]
+  );
+
+  const handleFastPlay = async () => {
+    if (fastProbing || sortedItems.length === 0) return;
+    const top = sortedItems[0];
+    const topEntry = qualities[qualityKey(top.sourceKey, top.vodId)];
+    // 若首选源已实测确认流可播，零等待直接打开
+    if (topEntry && !isVodEntryFailed(topEntry) && topEntry.playable === true) {
+      onOpen(top);
+      return;
+    }
+
+    const candidates = sortedItems
+      .map((item) => {
+        const source =
+          sources?.find((s) => s.key === item.sourceKey) ??
+          (item.sourceUrl
+            ? ({ key: item.sourceKey, name: item.sourceName, url: item.sourceUrl } as SourceConfig)
+            : undefined);
+        return source ? { source, vodId: item.vodId, item } : undefined;
+      })
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+    if (candidates.length === 0) {
+      onOpen(top);
+      return;
+    }
+
+    fastAbortRef.current?.abort();
+    const controller = new AbortController();
+    fastAbortRef.current = controller;
+    setFastProbing(true);
+    try {
+      const { winner } = await pickFastestPlayableCandidate(candidates, {
+        qualities,
+        sourceHealth,
+        probeStream: api.qualityProbeStream,
+        onEntries: (entries) => {
+          useAppStore.getState().setQuality(entries);
+          prime(group.items);
+        },
+        timeoutMs: 4500,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      onOpen(winner?.item ?? sortedItems[0]);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      onOpen(sortedItems[0]);
+    } finally {
+      if (fastAbortRef.current === controller) fastAbortRef.current = null;
+      setFastProbing(false);
+    }
+  };
   const isSaved = useWatchlistStore((s) => s.items.some((i) => i.title === group.name));
   const toggleWatchlist = useWatchlistStore((s) => s.toggle);
   const bestHeight = sortedItems.reduce((max, item) => Math.max(max, heightOf(item)), 0);
@@ -292,14 +348,15 @@ export function AggregatedCard({
               {multi && sortedItems[0] && (
                 <button
                   type="button"
+                  disabled={fastProbing}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpen(sortedItems[0]);
+                    void handleFastPlay();
                   }}
-                  title={`一键打开最优源：${sortedItems[0].sourceName}`}
-                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent text-on-accent hover:bg-accent-hover transition-colors"
+                  title={`实测并打开最快可播源（当前优选：${sortedItems[0].sourceName}）`}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-75 transition-colors"
                 >
-                  ⚡ 最快播
+                  {fastProbing ? '⚡ 测速中…' : '⚡ 最快播'}
                 </button>
               )}
               <button
@@ -383,9 +440,11 @@ export function AggregatedCard({
           <div className="flex flex-col gap-1.5">
             {sortedItems.map((item) => {
               const itemKey = qualityKey(item.sourceKey, item.vodId);
+              const entry = qualities[itemKey];
+              const failedStream = entry?.playable === false && !entry.error;
               const label = compactRemarks(item.remarks);
               const isBest = itemKey === bestKey;
-              const ms = sourceHealth[item.sourceKey]?.ms;
+              const ms = entry?.ms ?? sourceHealth[item.sourceKey]?.ms;
               const speedColor =
                 ms == null
                   ? ''
@@ -433,12 +492,17 @@ export function AggregatedCard({
                     </span>
                   )}
                   <QualityBadge
-                    entry={qualities[itemKey]}
+                    entry={entry}
                     loading={probing[itemKey]}
                     onRetry={() => retry([item])}
                     // 定宽 + 等宽数字：三行的 360P / 540P / 1080P 左缘对齐，不随字符数抖动
                     className="min-w-[3.25rem] justify-center tabular-nums"
                   />
+                  {failedStream && (
+                    <span className="shrink-0 text-[10px] text-danger bg-danger/10 px-1.5 py-0.5 rounded">
+                      流异常
+                    </span>
+                  )}
                   {/* 集数一致时已提到表头，逐行不再重复 */}
                   {!sharedRemarks && label && (
                     <span className="text-faint shrink-0 tabular-nums">{label}</span>

@@ -31,6 +31,7 @@ interface AuthContextValue {
   /** 服务端是否已启用出站代理 */
   proxyActive: boolean;
   openLogin: (onAfterLogin?: (() => void) | unknown) => void;
+  retryStatus: () => void;
   logout: () => Promise<void>;
 }
 
@@ -44,6 +45,7 @@ const AuthContext = createContext<AuthContextValue>({
   version: null,
   proxyActive: true,
   openLogin: () => {},
+  retryStatus: () => {},
   logout: async () => {},
 });
 
@@ -64,28 +66,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  // 与 Providers 共用同一 query key 与缓存，避免 /api/status 被请求两次
+  const [statusNonce, setStatusNonce] = useState(0);
+
+  const retryStatus = useCallback(() => {
+    setChecked(false);
+    setStatusNonce((n) => n + 1);
+  }, []);
+
+  // 与 Providers 共用同一 query key 与缓存；瞬断/刷新重建连接时自动退避重试，避免永久卡在「等待访问验证...」
   useEffect(() => {
     let cancelled = false;
-    queryClient
-      .fetchQuery({ queryKey: STATUS_QUERY_KEY, queryFn: () => api.status() })
-      .then((s) => {
-        if (cancelled) return;
-        setVerified(s.verified);
-        setPasswordRequired(s.passwordRequired);
-        setSettingsOnlyAuth(Boolean(s.settingsOnlyAuth));
-        setSetupRequired(!s.passwordRequired);
-        setVersion(s.version);
-        setProxyActive(s.proxyActive !== false);
-        setChecked(true);
-      })
-      .catch(() => {
-        if (!cancelled) setChecked(true);
-      });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const delays = [800, 1500, 2500, 4000];
+
+    const attempt = (idx: number) => {
+      queryClient
+        .fetchQuery({
+          queryKey: STATUS_QUERY_KEY,
+          queryFn: () => api.status(),
+          staleTime: idx === 0 && statusNonce === 0 ? 60_000 : 0,
+        })
+        .then((s) => {
+          if (cancelled) return;
+          setVerified(s.verified);
+          setPasswordRequired(s.passwordRequired);
+          setSettingsOnlyAuth(Boolean(s.settingsOnlyAuth));
+          setSetupRequired(!s.passwordRequired);
+          setVersion(s.version);
+          setProxyActive(s.proxyActive !== false);
+          setChecked(true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          if (idx < delays.length) {
+            timer = setTimeout(() => attempt(idx + 1), delays[idx]);
+          } else {
+            setChecked(true);
+          }
+        });
+    };
+
+    attempt(0);
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
     };
-  }, [queryClient]);
+  }, [queryClient, statusNonce]);
 
   useEffect(
     () =>
@@ -142,7 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const canView = verified || settingsOnlyAuth;
 
   return (
-    <AuthContext.Provider value={{ checked, verified, setupRequired, passwordRequired, settingsOnlyAuth, canView, version, proxyActive, openLogin, logout }}>
+    <AuthContext.Provider value={{ checked, verified, setupRequired, passwordRequired, settingsOnlyAuth, canView, version, proxyActive, openLogin, retryStatus, logout }}>
       {children}
       {modalOpen && (
         <LoginModal

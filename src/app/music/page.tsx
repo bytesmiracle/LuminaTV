@@ -10,6 +10,7 @@ import { useBodyScrollLock, useFocusTrap } from '@/components/use-focus-trap';
 import type { MusicAlbum, MusicMvDetail, MusicMvItem } from '@/lib/types';
 import { inspectLxScript, resolveTrackWithLxScript, testLxScript } from '@/lib/lx-runner';
 import { useMiniPlayerStore } from '@/lib/mini-player';
+import { isDesktopApp, isStandalonePopup, tryOpenDesktopVodWindow } from '@/lib/desktop-window';
 import {
   buildMusicChartCacheKey,
   buildMusicMvCacheKey,
@@ -389,6 +390,28 @@ export default function MusicPage() {
       // 播放 MV 时自动暂停背景音乐，避免声音冲突
       if (useMusicStore.getState().playing) {
         useMusicStore.getState().setPlaying(false);
+      }
+
+      // 桌面原生应用主界面：MV 直接弹出点播单例独立无头窗口，不再打开页面内弹窗
+      if (isDesktopApp() && !isStandalonePopup()) {
+        try {
+          const res = await fetch(`/api/music/mv?id=${encodeURIComponent(item.id)}`);
+          if (!res.ok) throw new Error('获取 MV 播放地址失败');
+          const detail = (await res.json()) as MusicMvDetail;
+          if (!detail.qualities || detail.qualities.length === 0) {
+            throw new Error('该 MV 暂无可用清晰度');
+          }
+          const preferred =
+            opts?.br && detail.qualities.some((q) => q.br === opts.br)
+              ? opts.br
+              : detail.qualities[0].br;
+          const mvStream = `/api/music/mv?stream=1&id=${encodeURIComponent(detail.id)}&br=${encodeURIComponent(preferred)}`;
+          const watchHref = `/watch?source=mv&url=${encodeURIComponent(mvStream)}&title=${encodeURIComponent(`${detail.name} · ${detail.artist}`)}`;
+          tryOpenDesktopVodWindow(watchHref, `${detail.name} · ${detail.artist}`);
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'MV 播放失败', 'error');
+        }
+        return;
       }
 
       // 若当前 MV 悬浮小窗已打开，点选别的 MV 直接在悬浮小窗里无缝切换（不弹出大窗）

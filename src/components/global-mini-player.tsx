@@ -13,6 +13,13 @@ import {
 import { getVideoPrefetcher } from '@/lib/video-prefetcher';
 import { loadCacheSettings } from '@/lib/video-cache';
 import { useAppStore } from '@/lib/store';
+import {
+  isDesktopApp,
+  isStandalonePopup,
+  MINI_SYNC_CHANNEL,
+  openPlayerWindow,
+  saveMiniPopupSession,
+} from '@/lib/desktop-window';
 import { Icon } from './icon';
 import {
   DEFAULT_ACCEL_STATE,
@@ -668,12 +675,38 @@ export function GlobalMiniPlayer() {
   const closeMiniPlayer = useMiniPlayerStore((s) => s.closeMiniPlayer);
   const bringToFront = useMiniPlayerStore((s) => s.bringToFront);
 
+  // 桌面原生应用主界面：所有悬浮小窗自动托管为独立 OS 单例窗口（点播/直播各最多 1 个），不再渲染页面内小窗
+  useEffect(() => {
+    if (!isDesktopApp() || isStandalonePopup()) return;
+    const handoff = (session: MiniPlayerSession) => {
+      saveMiniPopupSession(session);
+      if (typeof BroadcastChannel !== 'undefined') {
+        const ch = new BroadcastChannel(MINI_SYNC_CHANNEL);
+        ch.postMessage({ type: 'update-mini', session });
+        ch.close();
+      }
+      openPlayerWindow({
+        id: session.mode === 'live' ? 'live' : 'vod',
+        url: `/player-pop?mode=mini&channel=${session.mode}`,
+        title: session.title,
+        width: 420,
+        height: 236,
+        topmost: true,
+      });
+      closeMiniPlayer(session.mode);
+    };
+    if (vod) handoff(vod);
+    if (live) handoff(live);
+  }, [vod, live, closeMiniPlayer]);
+
   // 回到 /watch 点播播放页时只收起「点播」小窗，不干扰「直播」小窗
   useEffect(() => {
     if (pathname === '/watch' && vod) {
       closeMiniPlayer('vod');
     }
   }, [pathname, vod, closeMiniPlayer]);
+
+  if (isDesktopApp() && !isStandalonePopup()) return null;
 
   return (
     <>

@@ -18,8 +18,10 @@ import { SmartImage } from './smart-image';
 import { DoubanCard } from './video-card';
 import { Icon, type IconName } from './icon';
 import { useInView } from './use-in-view';
+import { DramaRecapCard } from './recap-view';
 import { useWatchlistStore } from '@/lib/watchlist';
 import { trySwitchVodMiniPlayer, useMiniPlayerStore } from '@/lib/mini-player';
+import { tryOpenDesktopVodWindow } from '@/lib/desktop-window';
 import type { DoubanCategory } from '@/lib/douban-categories';
 import {
   columnsForHistoryWidth,
@@ -63,7 +65,8 @@ const SIDEBAR_CHANNELS: Array<{
   { label: '精选首页', icon: 'home' },
   { label: '平台热播', category: '__platform__', icon: 'bolt', badge: '热榜' },
   { label: '最新入库', category: '__latest__', icon: 'bolt', badge: 'NEW' },
-  { label: '影视解说', category: '__commentary__', icon: 'clock', badge: '速看' },
+  { label: '剧集速看', category: '__recap__', icon: 'clock', badge: '全集' },
+  { label: '电影解说', category: '__commentary__', icon: 'clock', badge: '速看' },
   { label: '热播电影', category: '电影', icon: 'search' },
   { label: '热门剧集', category: '电视剧', icon: 'filter' },
   { label: '动漫番剧', category: '动漫', icon: 'bolt' },
@@ -182,6 +185,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
   // 折叠下方楼层按需懒加载：首屏只发 3 个核心请求（电影、剧集、平台热播），
   // 滚到对应楼层附近或短暂空闲后触发网络请求，显著降低首屏并发与代理压力。
   const { ref: latestRef, inView: latestInView } = useInView<HTMLDivElement>(true, 40);
+  const { ref: recapRef, inView: recapInView } = useInView<HTMLDivElement>(true, 40);
   const { ref: commentaryRef, inView: commentaryInView } = useInView<HTMLDivElement>(true, 40);
   const { ref: animeRef, inView: animeInView } = useInView<HTMLDivElement>(true, 40);
   const { ref: varietyRef, inView: varietyInView } = useInView<HTMLDivElement>(true, 40);
@@ -253,6 +257,20 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     .slice(0, 12)
     .map((s) => s.key)
     .join(',');
+
+  const recapTrigger = recapInView || bgWarmReady;
+  const recapQuery = useQuery({
+    queryKey: ['portal-drama-recap', yellowFilter],
+    queryFn: ({ signal }) =>
+      api.recapList(
+        { category: 'all', duration: '4', order: 'totalrank', page: 1, filterAdult: yellowFilter },
+        signal
+      ),
+    enabled: recapTrigger,
+    staleTime: 10 * 60_000,
+    retry: 1,
+  });
+  const recapDisplayItems = recapQuery.data?.items ?? [];
 
   const commentaryTrigger = commentaryInView || bgWarmReady;
   const commentaryShouldRefresh =
@@ -445,6 +463,10 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                     <Link
                       href={watchHref}
                       onClick={(e) => {
+                        if (tryOpenDesktopVodWindow(watchHref, h.title)) {
+                          e.preventDefault();
+                          return;
+                        }
                         const curVod = useMiniPlayerStore.getState().vod;
                         if (curVod && !curVod.mvId && !curVod.shortsId) {
                           e.preventDefault();
@@ -656,13 +678,50 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           </div>
         )}
 
-        {/* 4.5 楼层：影视解说（支持本地缓存秒开 + 后台静默更新） */}
+        {/* 4.4 楼层：剧集速看（免费免登录一口气看完热剧全集解说） */}
+        {(recapDisplayItems.length > 0 || !recapTrigger || recapQuery.isLoading) && (
+          <div ref={recapRef}>
+            <section aria-label="剧集速看">
+              <RailHeader
+                title="剧集速看"
+                subtitle="一口气看完热门剧集全集解说 · 免费免登录 · 点击直接秒播"
+                onMore={() => onOpenDiscover('__recap__')}
+              />
+              {recapDisplayItems.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
+                  {recapDisplayItems.slice(0, 8).map((item) => (
+                    <DramaRecapCard
+                      key={item.bvid}
+                      item={item}
+                      imageProxyMode={imageProxyMode}
+                      customImageProxy={customImageProxy}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div key={i} className="card overflow-hidden animate-pulse">
+                      <div className="aspect-video bg-chip" />
+                      <div className="p-2.5 space-y-2">
+                        <div className="h-3.5 bg-chip rounded w-5/6" />
+                        <div className="h-3 bg-chip rounded w-1/2" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* 4.5 楼层：电影解说（支持本地缓存秒开 + 后台静默更新） */}
         {activeSources.length > 0 && (commentaryDisplayItems.length > 0 || !commentaryTrigger || commentaryQuery.isLoading) && (
           <div ref={commentaryRef}>
-            <section aria-label="影视解说">
+            <section aria-label="电影解说">
               <RailHeader
-                title="影视解说"
-                subtitle={commentaryDisplayItems.length > 0 && commentaryQuery.isFetching ? '几分钟速看高分电影与热剧 · 后台保鲜中' : '几分钟速看高分电影与热剧 · 点击直接秒播'}
+                title="电影解说"
+                subtitle={commentaryDisplayItems.length > 0 && commentaryQuery.isFetching ? '几分钟速看高分电影 · 后台保鲜中' : '几分钟速看高分电影 · 点击直接秒播'}
                 onMore={() => onOpenDiscover('__commentary__')}
               />
               {commentaryDisplayItems.length > 0 ? (
@@ -676,6 +735,10 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                       key={item.id}
                       href={watchHref}
                       onClick={(e) => {
+                        if (tryOpenDesktopVodWindow(watchHref, item.title)) {
+                          e.preventDefault();
+                          return;
+                        }
                         const curVod = useMiniPlayerStore.getState().vod;
                         if (curVod && !curVod.mvId && !curVod.shortsId) {
                           e.preventDefault();

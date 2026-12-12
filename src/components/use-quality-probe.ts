@@ -14,6 +14,7 @@ export interface QualityProbeTarget {
   /** 源配置缺失时的兜底地址（搜索结果自带）；缺 detail，走不了详情页降级 */
   sourceUrl?: string;
   sourceName?: string;
+  verifyPlayable?: boolean;
 }
 
 export interface QualityProbeProgress {
@@ -45,6 +46,8 @@ const toEntry = (result: QualityProbeResult): QualityEntry => ({
   height: result.height,
   from: 'probe',
   error: result.error,
+  ...(result.playable !== undefined ? { playable: result.playable } : {}),
+  ...(result.ms !== undefined ? { ms: result.ms } : {}),
   timestamp: Date.now(),
 });
 
@@ -120,7 +123,13 @@ export function useQualityProbe(sources?: SourceConfig[]) {
               url: target.sourceUrl,
             } as SourceConfig)
           : undefined);
-      return source ? { source, id: target.vodId } : undefined;
+      return source
+        ? {
+            source,
+            id: target.vodId,
+            ...(target.verifyPlayable ? { verifyPlayable: true } : {}),
+          }
+        : undefined;
     },
     [sources]
   );
@@ -168,7 +177,17 @@ export function useQualityProbe(sources?: SourceConfig[]) {
     setTargets(list);
     if (list.length === 0) return;
     const cached = readQualities(list.map((i) => ({ sourceKey: i.sourceKey, vodId: i.vodId })));
-    if (Object.keys(cached).length > 0) setQualities((prev) => ({ ...cached, ...prev }));
+    if (Object.keys(cached).length > 0) {
+      setQualities((prev) => {
+        const merged = { ...prev };
+        for (const [k, entry] of Object.entries(cached)) {
+          if (!merged[k] || entry.timestamp >= merged[k].timestamp) {
+            merged[k] = entry;
+          }
+        }
+        return merged;
+      });
+    }
   }, []);
 
   const probe = useCallback(
@@ -187,8 +206,8 @@ export function useQualityProbe(sources?: SourceConfig[]) {
         if (inflightRef.current.has(key)) return false;
         if (force) return true;
         const known = cached[key] ?? qualitiesRef.current[key];
-        // 已有结论（含「测不出」）是终态，重探还是同一个结果
-        if (known && !known.error) return false;
+        // 已有有效结论且未不可播则是终态；曾经不可播或出错则在冷却期后允许重探
+        if (known && !known.error && known.playable !== false) return false;
         const last = settledRef.current.get(key);
         return last === undefined || now - last > QUALITY_FAIL_TTL_MS;
       });

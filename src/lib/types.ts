@@ -84,6 +84,10 @@ export interface QualityEntry {
    * 两者在 UI 上都显示「未知」，靠这个字段区分出「源站不给」和「我们没够着」。
    */
   error?: string;
+  /** 是否实测播放流可达且非错误页/死链（false = 流或分片不可播） */
+  playable?: boolean;
+  /** 端到端探测耗时（ms），用于最快源排序 */
+  ms?: number;
   /** 记录时间（epoch ms），用于 LRU 淘汰与失败重试 */
   timestamp: number;
 }
@@ -92,14 +96,18 @@ export interface QualityEntry {
 export interface QualityProbeItem {
   source: SourceConfig;
   id: string;
+  /** 是否在 master playlist 时额外校验变体列表/分片真实可播性（用于「最快播」与自动换源） */
+  verifyPlayable?: boolean;
 }
 
-/** 画质探测结果；height 缺失代表「测不出」而非失败失败（error 有值时才是失败） */
+/** 画质探测结果；height 缺失代表「测不出」而非失败（error 有值或 playable=false 才是不可用） */
 export interface QualityProbeResult {
   sourceKey: string;
   vodId: string;
   height?: number;
   error?: string;
+  playable?: boolean;
+  ms?: number;
 }
 
 // —— API 响应结构 ——

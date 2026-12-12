@@ -17,6 +17,7 @@ import {
   type HistoryEntry,
 } from '@/lib/db';
 import { buildWatchUrl, cn, formatRelativeTime, formatTime } from '@/lib/utils';
+import { tryOpenDesktopVodWindow } from '@/lib/desktop-window';
 import { useToast } from './toast';
 import { resolveSource, useAppStore } from '@/lib/store';
 
@@ -187,9 +188,12 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
     <li className="relative group">
       <Link
         href={href}
-        onClick={() => {
+        onClick={(e) => {
           // 点击即同步一次时间戳，置顶最近观看
           upsertHistory({ ...item, timestamp: Date.now() }).catch(() => {});
+          if (tryOpenDesktopVodWindow(href, item.title)) {
+            e.preventDefault();
+          }
         }}
         className="block bg-card hover:bg-hover rounded-lg p-3 pr-10 transition-colors"
       >

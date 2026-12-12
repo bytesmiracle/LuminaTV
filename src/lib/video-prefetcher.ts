@@ -1,4 +1,5 @@
 import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
+import { isNativeDirectMediaUrl } from './hls-loader';
 import {
   buildSegmentCacheKey,
   hasCachedSegment,
@@ -117,6 +118,9 @@ export class VideoPrefetcher {
 
   /** 幂等入口：窗口已覆盖请求时不重建，否则中止当前运行并重开 */
   ensure(options: PrefetchOptions): void {
+    if (!options.m3u8Url || isNativeDirectMediaUrl(options.m3u8Url)) {
+      return;
+    }
     const settings = loadCacheSettings();
     if (!settings.enabled || !shouldPrefetch()) {
       this.setState({ state: 'disabled', cached: 0, total: 0, bytes: 0 });

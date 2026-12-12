@@ -7,6 +7,7 @@ import { Spinner } from './states';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import { ART_DEFAULT_CONTROL_HIDE_MS, TOUCH_CONTROL_HIDE_MS } from '@/lib/control-hide';
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
+import { shouldDefaultProxyPlayback } from '@/lib/hls-loader';
 
 /**
  * 直播播放器：与点播 player-shell 完全独立。
@@ -150,9 +151,14 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         if (settled || disposed || destroyed || playbackStarted) return;
         settled = true;
         cleanupEngines();
-        if (allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
-          showHint('直连无响应，改用服务端代理重试...');
-          setupNative(video, proxyUrl(url), false, failMessage, fallbackToHlsOnFail);
+        if (allowProxyFallback) {
+          if (!mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
+            showHint('直连无响应，改用服务端代理重试...');
+            setupNative(video, proxyUrl(url), false, failMessage, fallbackToHlsOnFail);
+            return;
+          }
+          showHint('代理无响应，尝试直连播放...');
+          setupNative(video, url, false, failMessage, fallbackToHlsOnFail);
           return;
         }
         if (fallbackToHlsOnFail && Hls.isSupported()) {
@@ -195,7 +201,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       video: HTMLVideoElement,
       mediaUrl: string,
       stage: 'direct' | 'proxy',
-      skipNativeFallback = false
+      skipNativeFallback = false,
+      allowOppositeFallback = true
     ) => {
       cleanupEngines();
       let liveNetRetryCount = 0;
@@ -292,14 +299,19 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         }
         if (!playbackStarted) {
           if (
-            stage === 'direct' &&
-            !mediaUrl.startsWith(STREAM_PROXY_PREFIX) &&
+            allowOppositeFallback &&
             (data.details === 'manifestLoadError' || data.type === Hls.ErrorTypes.NETWORK_ERROR)
           ) {
-            showHint('直连失败，改用代理重试...');
-            // 直播 manifest 重写需要本站前缀，交给代理通道
-            setupHls(video, proxyUrl(url), 'proxy');
-            return;
+            if (stage === 'direct' && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
+              showHint('直连失败，改用代理重试...');
+              setupHls(video, proxyUrl(url), 'proxy', skipNativeFallback, false);
+              return;
+            }
+            if (stage === 'proxy' && mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
+              showHint('代理失败，尝试直连重试...');
+              setupHls(video, url, 'direct', skipNativeFallback, false);
+              return;
+            }
           }
           // HLS 直连与代理均失败：可能是"无 .m3u8 后缀但内容是 MP4"的源，回退原生播放
           showHint('HLS 解析失败，尝试原生播放...');
@@ -356,9 +368,14 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       player.load();
       player.on(Mpegts.Events.ERROR, (errType: string) => {
         if (disposed || destroyed) return;
-        if (!playbackStarted && allowProxyFallback && !mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
-          showHint('直连失败，改用代理重试...');
-          void setupFlv(video, proxyUrl(url), false);
+        if (!playbackStarted && allowProxyFallback) {
+          if (!mediaUrl.startsWith(STREAM_PROXY_PREFIX)) {
+            showHint('直连失败，改用代理重试...');
+            void setupFlv(video, proxyUrl(url), false);
+            return;
+          }
+          showHint('代理失败，尝试直连重试...');
+          void setupFlv(video, url, false);
           return;
         }
         setError(`直播流加载失败（${errType}），请尝试其他频道`);
@@ -424,22 +441,26 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       moreVideoAttr: { playsInline: true },
       customType: {
         m3u8: (video: HTMLVideoElement) => {
+          const preferProxy = shouldDefaultProxyPlayback();
+          const startLiveUrl = preferProxy ? proxyUrl(url) : url;
           // macOS WKWebView / Safari 优先使用原生 AVFoundation HLS 硬件解码（完美支持 H.265/HEVC/AC-3/MPEG-TS），
-          // 5 秒直连无响应自动切服务端代理，原生失败再兜底 hls.js
+          // 5 秒直连无响应自动切服务端代理，原生失败再兜底 hls.js；局域网设备默认直接走服务器代理拉流
           const isAppleNativeHls =
             Boolean(video.canPlayType('application/vnd.apple.mpegurl')) &&
             !/Chrome|Chromium|Edg/i.test(navigator.userAgent);
           if (isAppleNativeHls) {
-            setupNative(video, url, true, '直播流加载失败，该频道可能已失效，请尝试其他频道', true);
+            setupNative(video, startLiveUrl, true, '直播流加载失败，该频道可能已失效，请尝试其他频道', true);
           } else {
-            setupHls(video, url, 'direct');
+            setupHls(video, startLiveUrl, preferProxy ? 'proxy' : 'direct');
           }
         },
         flv: (video: HTMLVideoElement) => {
-          void setupFlv(video, url, true);
+          const startFlvUrl = shouldDefaultProxyPlayback() ? proxyUrl(url) : url;
+          void setupFlv(video, startFlvUrl, true);
         },
         mp4: (video: HTMLVideoElement) => {
-          setupNative(video, url, true);
+          const startMp4Url = shouldDefaultProxyPlayback() ? proxyUrl(url) : url;
+          setupNative(video, startMp4Url, true);
         },
       },
     });

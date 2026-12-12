@@ -7,6 +7,7 @@ import type { SourceConfig, SearchResultItem } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
 import { useAppStore, resolveSource } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
+import { isVodEntryFailed } from '@/lib/source-rank';
 import { useToast } from './toast';
 import { Icon } from './icon';
 import { SmartImage } from './smart-image';
@@ -158,7 +159,9 @@ export function SwitchSourceModal({
   // 测速完成后补探画质：只探测速成功的候选
   useEffect(() => {
     if (phase !== 'done') return;
-    const targets = candidates.filter((c) => c.ok).map((c) => c.result);
+    const targets = candidates
+      .filter((c) => c.ok)
+      .map((c) => ({ ...c.result, verifyPlayable: true }));
     if (targets.length > 0) probe(targets);
   }, [phase, candidates, probe]);
 
@@ -192,9 +195,15 @@ export function SwitchSourceModal({
       const bOk = Boolean(b.ok);
       if (aOk !== bOk) return aOk ? -1 : 1;
 
+      const qaEntry = qualities[qualityKey(a.source.key, a.result.vodId)];
+      const qbEntry = qualities[qualityKey(b.source.key, b.result.vodId)];
+      const aBad = isVodEntryFailed(qaEntry);
+      const bBad = isVodEntryFailed(qbEntry);
+      if (aBad !== bBad) return aBad ? 1 : -1;
+
       if (sortBy === 'quality') {
-        const qa = qualities[qualityKey(a.source.key, a.result.vodId)]?.height ?? 0;
-        const qb = qualities[qualityKey(b.source.key, b.result.vodId)]?.height ?? 0;
+        const qa = qaEntry?.height ?? 0;
+        const qb = qbEntry?.height ?? 0;
         if (qa !== qb) return qb - qa;
       } else if (sortBy === 'episodes') {
         const ea = a.episodes ?? 0;
@@ -202,8 +211,8 @@ export function SwitchSourceModal({
         if (ea !== eb) return eb - ea;
       }
 
-      const msA = a.ok ? a.ms ?? 99_999 : 99_999;
-      const msB = b.ok ? b.ms ?? 99_999 : 99_999;
+      const msA = a.ok ? qaEntry?.ms ?? a.ms ?? 99_999 : 99_999;
+      const msB = b.ok ? qbEntry?.ms ?? b.ms ?? 99_999 : 99_999;
       return msA - msB;
     });
   }, [candidates, currentSourceKey, currentVodId, onlyAvailable, keyword, sortBy, qualities]);

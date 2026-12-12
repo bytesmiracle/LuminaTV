@@ -3,12 +3,12 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -228,6 +228,9 @@ type nativeWinApp struct {
 	quitting        bool
 	closeDialogOpen bool
 	closeDialogHwnd uintptr
+
+	popupCmdMu sync.Mutex
+	popupCmds  []popupCommand
 }
 
 var activeNativeApp *nativeWinApp
@@ -738,7 +741,9 @@ func (a *nativeWinApp) hideToTray() {
 	a.saveCurrentWindowState()
 	procKillTimer.Call(a.hwnd, timerMarqueeID)
 	if a.chromium != nil {
-		a.chromium.Eval("try{document.querySelectorAll('video,audio').forEach(el=>el.pause())}catch(e){}")
+		// 先通知主界面正准备隐藏到托盘（若有音乐/视频播放可自动接管到独立窗口），再暂停主窗内残留音视频；
+		// 已弹出的独立播放器窗口（HWND 顶级独立）不受影响，继续播放。
+		a.chromium.Eval("try{window.dispatchEvent(new CustomEvent('lumina:main-hiding'));document.querySelectorAll('video,audio').forEach(el=>el.pause())}catch(e){}")
 	}
 	procShowWindow.Call(a.hwnd, swHide)
 }
@@ -1029,6 +1034,9 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmAppResetCloseAction:
 		a.cfg.CloseAction = "ask"
 		return 0
+	case wmAppPopupCmd:
+		a.drainPopupCmds()
+		return 0
 	case wmAppQuit:
 		a.quitting = true
 		if a.closeDialogOpen && a.closeDialogHwnd != 0 {
@@ -1081,6 +1089,7 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		a.closeAllPopups()
 		procKillTimer.Call(hwnd, timerMarqueeID)
 		procKillTimer.Call(hwnd, timerLANRefresh)
 		procPostQuitMessage.Call(0)
@@ -1194,17 +1203,7 @@ func runNativeDesktopApp(cfg appConfig, port int, url, iniPath, currentVer, prox
 		logf("WebView2 页面加载完成: %s", url)
 	}
 	chromium.MessageCallback = func(raw string) {
-		var evt struct {
-			Type  string `json:"type"`
-			Value bool   `json:"value"`
-		}
-		if err := json.Unmarshal([]byte(raw), &evt); err == nil && evt.Type == "fullscreen" {
-			wp := uintptr(0)
-			if evt.Value {
-				wp = 1
-			}
-			procPostMessageW.Call(hwnd, wmAppFullscreen, wp, 0)
-		}
+		app.handleWebMessage(raw, hwnd)
 	}
 
 	// 必须触发一次 WM_NCCALCSIZE 并布局子窗口后再初始化 WebView2
@@ -1229,8 +1228,9 @@ func runNativeDesktopApp(cfg appConfig, port int, url, iniPath, currentVer, prox
 		_ = settings.PutAreDefaultContextMenusEnabled(true)
 	}
 
-	// 监听 HTML5 全屏状态，使播放器全屏可覆盖整屏并自动隐藏顶栏
+	// 标记桌面原生宿主环境，并监听 HTML5 全屏状态使播放器全屏可覆盖整屏并自动隐藏顶栏
 	chromium.Init(`(function(){
+		window.__luminaDesktop = true;
 		if (window.__luminaWinFsBound) return;
 		window.__luminaWinFsBound = true;
 		document.addEventListener('fullscreenchange', function () {

@@ -881,8 +881,8 @@ function PlaybackPanel() {
           onChange={(v) => store.updateSettings({ miniProgressBar: v })}
         />
         <ToggleRow
-          label="视频播放经服务器中转"
-          description="默认关闭（局域网手机/平板/电视与本机均优先直连视频源，节省主机带宽；仅直连失败时自动回退中转）。开启后点播视频直接经服务端代理中转，适合主机已开代理、局域网其他设备无代理的场景"
+          label="本机播放强制经服务器中转"
+          description="默认关闭：本机直连（自动吃系统代理规则），局域网手机/平板/电视默认经服务器代理播放；如直连失败都会自动双向回退。仅需本机也强制经服务端拉流时开启"
           checked={store.proxyPlayback}
           onChange={(v) => store.updateSettings({ proxyPlayback: v })}
         />

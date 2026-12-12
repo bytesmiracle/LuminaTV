@@ -49,9 +49,9 @@ export interface CacheSettings {
 
 export const DEFAULT_CACHE_SETTINGS: CacheSettings = {
   enabled: true,
-  horizonSeconds: 300,
-  maxBytesPerEpisode: 800 * 1024 * 1024,
-  maxTotalBytes: 2 * 1024 * 1024 * 1024,
+  horizonSeconds: 180,
+  maxBytesPerEpisode: 256 * 1024 * 1024,
+  maxTotalBytes: 512 * 1024 * 1024,
   idlePreCacheEnabled: true,
   idlePreCacheOnCellular: false,
   metadataMaxBytes: 64 * 1024 * 1024,

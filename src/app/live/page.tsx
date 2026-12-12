@@ -24,6 +24,12 @@ import { resolveChannelLogoUrl } from '@/lib/live-region';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
 import { LIVE_RESTORE_EVENT } from '@/components/global-mini-player';
+import {
+  isDesktopApp,
+  isStandalonePopup,
+  LIVE_POPUP_STORAGE_KEY,
+  openPlayerWindow,
+} from '@/lib/desktop-window';
 import { useMiniPlayerStore } from '@/lib/mini-player';
 import { allLiveSources, useAppStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
@@ -162,6 +168,36 @@ function LiveContent() {
       if (c.epg) sp.set('epg', c.epg);
       else sp.delete('epg');
       const nextHref = `/live?${sp.toString()}`;
+      useAppStore.getState().addLiveRecent({
+        url: c.url,
+        name: c.name,
+        logo: c.logo,
+        group: c.group,
+        tvgId: c.tvgId,
+        epg: c.epg,
+        sourceUrl: c.sourceUrl,
+      });
+      // 桌面原生应用主界面：弹出独立无头直播大窗（支持大窗 ↔ 摸鱼小窗、置顶切换、关主界面不中断）
+      if (isDesktopApp() && !isStandalonePopup()) {
+        const payload = { channel: c, list: filteredRef.current };
+        try {
+          localStorage.setItem(LIVE_POPUP_STORAGE_KEY, JSON.stringify(payload));
+        } catch { /* 忽略 */ }
+        if (typeof BroadcastChannel !== 'undefined') {
+          const ch = new BroadcastChannel('lumina-live-sync-v1');
+          ch.postMessage({ type: 'select-live', payload });
+          ch.close();
+        }
+        openPlayerWindow({
+          id: 'live',
+          url: '/player-pop?mode=live',
+          title: c.name,
+          width: 1100,
+          height: 650,
+          topmost: false,
+        });
+        return;
+      }
       router.replace(nextHref, { scroll: false });
       // 若当前正处于直播悬浮小窗模式，换台直接更新直播小窗；否则打开居中大窗并收起直播小窗（不影响点播小窗）
       if (useMiniPlayerStore.getState().live) {
@@ -178,15 +214,6 @@ function LiveContent() {
         setTheaterHidden(false);
         useMiniPlayerStore.getState().closeMiniPlayer('live');
       }
-      useAppStore.getState().addLiveRecent({
-        url: c.url,
-        name: c.name,
-        logo: c.logo,
-        group: c.group,
-        tvgId: c.tvgId,
-        epg: c.epg,
-        sourceUrl: c.sourceUrl,
-      });
     },
     [router]
   );

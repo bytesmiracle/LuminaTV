@@ -49,7 +49,7 @@ export function isRetryableTimeout(error?: string): boolean {
  * 只清理不过滤的话，过期条目会被当成终态显示，且因为「已有结论就不再探」而永不过期。
  */
 export function isQualityEntryFresh(entry: QualityEntry, now = Date.now()): boolean {
-  const ttl = entry.error ? QUALITY_FAIL_TTL_MS : QUALITY_TTL_MS;
+  const ttl = entry.error || entry.playable === false ? QUALITY_FAIL_TTL_MS : QUALITY_TTL_MS;
   return now - entry.timestamp < ttl;
 }
 
@@ -120,13 +120,33 @@ export function mergeQualityEntries(
 
   for (const [key, value] of Object.entries(incoming)) {
     const prev = next[key];
+    // 实测播放失败或显式判定不可播时，允许短冷却期内覆盖旧结论，避免坏源继续占榜首
+    if (value.playable === false && value.error) {
+      next[key] = value;
+      continue;
+    }
     if (prev?.from === 'play') {
       if (value.from !== 'play') continue;
       const best = Math.max(prev.height ?? 0, value.height ?? 0);
-      next[key] = { from: 'play', height: best || undefined, timestamp: now };
+      const playable = value.playable ?? prev.playable;
+      const ms = value.ms ?? prev.ms;
+      next[key] = {
+        from: 'play',
+        height: best || undefined,
+        ...(playable !== undefined ? { playable } : {}),
+        ...(ms !== undefined ? { ms } : {}),
+        timestamp: now,
+      };
       continue;
     }
     if (prev?.from === 'probe' && value.from === 'probe' && prev.height !== undefined && value.height === undefined) {
+      if (value.playable !== undefined || value.ms !== undefined) {
+        next[key] = {
+          ...prev,
+          ...(value.playable !== undefined ? { playable: value.playable } : {}),
+          ...(value.ms !== undefined ? { ms: value.ms } : {}),
+        };
+      }
       continue;
     }
     next[key] = value;

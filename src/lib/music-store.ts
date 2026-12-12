@@ -28,6 +28,7 @@ interface MusicState {
   activeLxScriptId: string;
   lxPriority: boolean;
   lyricsOpen: boolean;
+  compactMode: boolean;
 
   playTrack: (track: MusicTrack, nextQueue?: MusicTrack[], forcedIndex?: number) => void;
   setPlaying: (playing: boolean) => void;
@@ -47,6 +48,7 @@ interface MusicState {
   setLxPriority: (priority: boolean) => void;
   updateLxScriptSources: (id: string, supportedSources: string[]) => void;
   setLyricsOpen: (open: boolean) => void;
+  setCompactMode: (compact: boolean) => void;
   stopAndClose: () => void;
 }
 
@@ -75,6 +77,7 @@ export const useMusicStore = create<MusicState>()(
       activeLxScriptId: '',
       lxPriority: true,
       lyricsOpen: false,
+      compactMode: false,
 
       playTrack: (track, nextQueue, forcedIndex) => {
         const queue = nextQueue && nextQueue.length > 0 ? nextQueue : get().queue;
@@ -186,6 +189,11 @@ export const useMusicStore = create<MusicState>()(
           ),
         })),
       setLyricsOpen: (lyricsOpen) => set({ lyricsOpen }),
+      setCompactMode: (compactMode) =>
+        set((s) => ({
+          compactMode,
+          lyricsOpen: compactMode ? false : s.lyricsOpen,
+        })),
       stopAndClose: () =>
         set({
           currentTrack: null,
@@ -209,6 +217,7 @@ export const useMusicStore = create<MusicState>()(
         lxScripts: s.lxScripts,
         activeLxScriptId: s.activeLxScriptId,
         lxPriority: s.lxPriority,
+        compactMode: s.compactMode,
       }),
     }
   )
