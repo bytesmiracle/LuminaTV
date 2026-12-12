@@ -21,6 +21,7 @@ import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
 import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { isRelevant, normalizeTitle } from '@/lib/cms-parser';
+import { isAdultContentItem } from '@/lib/adult-filter';
 import { qualityKey } from '@/lib/quality';
 import type { QualityEntry } from '@/lib/types';
 
@@ -58,19 +59,7 @@ const SEARCH_SORT_OPTIONS: Array<{ value: SearchSortMode; label: string }> = [
   { value: 'year', label: '年份最新' },
 ];
 
-const ADULT_TYPE_RE =
-  /伦理|倫理|福利|色情|成人|情色|里番|写真|寫真|三级|三級|午夜|禁片|18\+|无码|無碼|有码|有碼|av解说|\bav\b|探花|网曝|網曝|主播视讯|主播秀色|国产主播|国产专区|国产自拍|国产传媒|反差|母狗|精品网红|教师学生|偷拍|自拍|乱伦|亂倫|人妻|熟女|少妇|少婦|嫩模|丝袜|絲襪|制服|调教|調教|中出|内射|內射|颜射|口爆|肛交|群p|3p|\bsm\b|抖阴|麻豆|糖心|蜜桃|天美|果冻|星空传媒|精东|精東|91|黑料|吃瓜|重口|猎奇|学生妹|强奸|迷奸|换妻|约炮|绿帽|巨乳|美乳|白虎|潮吹|女优|女優|理论片|韩国主播|欧美无码|肉番|h动漫|本子|ai换脸|网红泄密|门事件|大象传媒|兔子先生|皇家华人|香蕉视频|草莓视频|杏吧|萝莉|蘿莉|情趣|诱惑|极品|网黄|福利姬|推特|onlyfans|porn|xxx/i;
-
-const ADULT_TITLE_RE =
-  /母狗|大鸡巴|探花|操小|爆操|白虎穴|嫩小穴|肉棒|舔食|潮吹|内射|颜射|口爆|乱伦|无码|無碼|有码|有碼|中出|群p|丝袜诱惑|福利姬|91沈先生|麻豆传媒|糖心vlog|网曝门|黑料吃瓜|后入|嫩逼|骚逼|强奸|迷奸|约炮|换妻|绿帽|自拍流出|泄密|裸聊|脱衣舞|啪啪/i;
-
-function isAdultItem(item: SearchResultItem): boolean {
-  return (
-    isAdultSourceConfig({ isAdult: item.isAdult, name: item.sourceName, url: item.sourceUrl }) ||
-    ADULT_TYPE_RE.test(item.typeName || '') ||
-    ADULT_TITLE_RE.test(item.name || '')
-  );
-}
+const isAdultItem = isAdultContentItem;
 
 const ADULT_ONLYFANS_RE = /onlyfans|only\s*fans|\bof\b|推特|twitter|福利姬|网黄|网红泄密|p站|pornhub|fansone|myclub/i;
 const ADULT_JPKR_RE = /日本|日韩|韩国|韓國|东京|av女优|女优|有码|无码|有碼|無碼|中文字幕|里番|肉番|h动漫|fc2|jav|麻生|三上|波多|深田|桥本|河北|韩国主播|日系|和服|素人/i;
@@ -155,6 +144,8 @@ function HomeContent() {
   const envSources = useAppStore((s) => s.envSources);
   const selectedKeys = useAppStore((s) => s.selectedKeys);
   const adultSourcesEnabled = useAppStore((s) => s.adultSourcesEnabled);
+  const yellowFilter = useAppStore((s) => s.yellowFilter);
+  const showAdultFilterBar = adultSourcesEnabled && !yellowFilter;
   const sourceHealth = useAppStore((s) => s.sourceHealth);
   const subscriptions = useAppStore((s) => s.subscriptions);
   const qualityMap = useAppStore((s) => s.qualityMap);
@@ -204,9 +195,9 @@ function HomeContent() {
       })
       // 所属订阅被整体停用的源同样跳过（无损：各源勾选状态保留，重新启用即恢复）
       .filter((s) => !isInDisabledSubscription({ subscriptions }, s.key))
-      // 设置关闭成人源时，排除所有成人源参与搜索
-      .filter((s) => adultSourcesEnabled || !isAdultSourceConfig(s));
-  }, [customAPIs, envSources, selectedKeys, subscriptions, adultSourcesEnabled]);
+      // 关闭成人源或开启成人内容过滤时，跳过纯成人站点参与搜索（含伦理分类的常规站仍正常搜索，只过滤成人条目）
+      .filter((s) => (adultSourcesEnabled && !yellowFilter) || !isAdultSourceConfig(s));
+  }, [customAPIs, envSources, selectedKeys, subscriptions, adultSourcesEnabled, yellowFilter]);
   // 源地址 / 订阅启停 / 勾选集合变化时缓存必须失效；健康度变化不进 key。
   const querySourceSignature = useMemo(
     () => querySources.map((s) => `${s.key}:${s.url}`).join('|'),
@@ -225,7 +216,7 @@ function HomeContent() {
     [selectedKeys, sourceHealth, subscriptions]
   );
 
-  const searchAdultFilter = !adultSourcesEnabled;
+  const searchAdultFilter = !adultSourcesEnabled || yellowFilter;
 
   const searchQuery = useQuery({
     queryKey: ['search', urlQuery, querySourceSignature, searchAdultFilter],
@@ -380,13 +371,13 @@ function HomeContent() {
     };
   }, [adultFilteredGroups]);
 
-  // 关闭成人源开关时重置成人源子筛选
+  // 开启成人内容过滤或关闭成人源开关时，重置并保持成人源子筛选为「不看」
   useEffect(() => {
-    if (!adultSourcesEnabled) {
+    if (!showAdultFilterBar) {
       setAdultFilter('exclude');
       setAdultRegion('all');
     }
-  }, [adultSourcesEnabled]);
+  }, [showAdultFilterBar]);
 
   useEffect(() => {
     if (adultFilter === 'exclude') setAdultRegion('all');
@@ -416,7 +407,7 @@ function HomeContent() {
     yearFilter !== 'all' ||
     areaFilter !== 'all' ||
     qualityFilter !== 'all' ||
-    (adultSourcesEnabled && (adultFilter !== 'exclude' || adultRegion !== 'all')) ||
+    (showAdultFilterBar && (adultFilter !== 'exclude' || adultRegion !== 'all')) ||
     sortMode !== 'relevance';
 
   const resetSecondaryFilters = () => {
@@ -807,8 +798,8 @@ function HomeContent() {
                     </div>
                   </div>
 
-                  {/* 成人源过滤行 + 成人五分区（国产 / 日韩 / 欧美 / OnlyFans / 其他）：仅在设置开启「成人源」时显示 */}
-                  {adultSourcesEnabled && (
+                  {/* 成人源过滤行 + 成人五分区（国产 / 日韩 / 欧美 / OnlyFans / 其他）：仅在开启「成人源」且关闭「成人内容过滤」时显示 */}
+                  {showAdultFilterBar && (
                     <div className="space-y-2 border-t border-line/60 pt-2">
                       <div className="flex flex-wrap items-center gap-1">
                         <span className="text-faint shrink-0 w-11">成人源:</span>

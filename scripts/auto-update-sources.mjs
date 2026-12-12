@@ -81,10 +81,10 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const ADULT_RE =
-  /成人|色情|伦理|倫理|福利|写真|寫真|av解说|\bav\b|porn|xxx|18\+|麻豆|精东|精東|萝莉|蘿莉|人妻|熟女|少妇|无码|無碼|有码|有碼|色播|探花|网曝|主播视讯|主播秀色|国产主播|国产专区|国产自拍|国产传媒|反差|母狗|精品网红|教师学生|偷拍|乱伦|丝袜|制服|调教|中出|内射|颜射|口爆|群p|3p|\bsm\b|抖阴|糖心|蜜桃|天美|果冻|91|黑料|吃瓜|强奸|迷奸|换妻|约炮|绿帽|巨乳|白虎|潮吹|女优|女優|里番|肉番|h动漫|ai换脸|门事件|杏吧|福利姬/i;
+  /成人|色情|伦理|倫理|福利|写真|寫真|av解说|\bav\b|\bjav\b|\bfc2\b|独家dmm|\bdmm\b|porn|xxx|18\+|麻豆|精东|精東|萝莉|蘿莉|人妻|熟女|少妇|无码|無碼|有码|有碼|色播|探花|网曝|主播视讯|主播秀色|国产主播|国产专区|国产自拍|国产传媒|反差|母狗|精品网红|教师学生|偷拍|乱伦|丝袜|制服|调教|中出|内射|颜射|口爆|口交|激情口交|绝美少女|群p|3p|\bsm\b|抖阴|糖心|蜜桃|天美|果冻|91|黑料|吃瓜|强奸|迷奸|换妻|约炮|绿帽|巨乳|美乳|爆乳|乳首|媚薬|媚药|白虎|潮吹|女优|女優|里番|肉番|h动漫|ai换脸|门事件|杏吧|福利姬/i;
 
 const ADULT_HOST_RE =
-  /(?:hsckzy|lsbzy|jkunzy|apiyutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|91md|semao|madou|tangxin|laoya|caoliu|senlin|aosikazy|porn|xxx)/i;
+  /(?:hsckzy|lsbzy|jkunzy|apiyutu|ddapi|douapi|155api|slapibf|danaizi|jipinvip|xingba|fhapi|heiliao|naixx|apilj|shayuapi|jingpinx|fqzy|ckzy|thzy|lbapi|91md|(?:^|[./-])11ba(?:[./-]|$)|semao|madou|tangxin|laoya|caoliu|senlin|aosikazy|porn|xxx)/i;
 
 const VOD_URL_RE = /https?:\/\/[a-zA-Z0-9.-]+\/(?:api\.php\/provide\/vod|inc\/apijson\.php)(?:\/at\/json)?\/?/g;
 const LIVE_URL_RE = /https?:\/\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=-]+\.m3u8?(?:\?[^\s"'<>]*)?/gi;

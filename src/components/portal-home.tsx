@@ -21,7 +21,19 @@ import { useInView } from './use-in-view';
 import { useWatchlistStore } from '@/lib/watchlist';
 import { trySwitchVodMiniPlayer, useMiniPlayerStore } from '@/lib/mini-player';
 import type { DoubanCategory } from '@/lib/douban-categories';
+import {
+  columnsForHistoryWidth,
+  columnsForPortalWidth,
+  computeFullRowCount,
+} from '@/lib/grid-fill';
+import { sortFastVodSources } from '@/lib/latest-aggregate';
+import {
+  getPortalLatestSnapshot,
+  setPortalLatestSnapshot,
+  type PortalLatestSnapshot,
+} from '@/lib/smart-cache';
 import { ProxyHint } from './proxy-hint';
+import { useGridColumns } from './use-grid-columns';
 
 interface PortalHomeProps {
   /** 点击任意影片卡片：触发全源搜索播放 */
@@ -57,6 +69,7 @@ const SIDEBAR_CHANNELS: Array<{
   { label: '动漫番剧', category: '动漫', icon: 'bolt' },
   { label: '热门综艺', category: '综艺', icon: 'clock' },
   { label: '纪录片', category: '纪录片', icon: 'alert' },
+  { label: '体育频道', category: '体育', icon: 'bolt' },
   { label: '电视直播', href: '/live', icon: 'bolt', badge: 'LIVE' },
   { label: '音乐大厅', href: '/music', icon: 'bolt', badge: 'HiFi' },
   { label: '短剧大厅', href: '/shorts', icon: 'bolt', badge: '短剧' },
@@ -81,7 +94,11 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const adultSourcesEnabled = useAppStore((s) => s.adultSourcesEnabled);
 
-  // 继续观看历史（取最近 8 条，宽屏铺满一行；监听历史删除/清空实时同步）
+  // 响应式视口列数：确保首页各楼层卡片与骨架屏始终按整行铺满，不留末尾空位
+  const portalCols = useGridColumns(columnsForPortalWidth, 8);
+  const historyCols = useGridColumns(columnsForHistoryWidth, 8);
+
+  // 继续观看历史（最多读取 16 条以适配不同屏宽的满行展示；监听历史删除/清空实时同步）
   const [recentHistory, setRecentHistory] = useState<HistoryEntry[]>([]);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
 
@@ -95,7 +112,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
       void db.history
         .orderBy('timestamp')
         .reverse()
-        .limit(8)
+        .limit(16)
         .toArray()
         .then(setRecentHistory)
         .catch(() => {});
@@ -104,10 +121,15 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     return onHistoryChanged(loadHistory);
   }, []);
 
-  // 主力可用点播源（用于「最新入库」楼层）
+  const visibleHistory = useMemo(
+    () => recentHistory.slice(0, computeFullRowCount(recentHistory.length, historyCols, 2)),
+    [recentHistory, historyCols]
+  );
+
+  // 主力可用点播源（按健康状态与历史测速排序，避免慢源/死源拖慢「最新入库」和「影视解说」）
   const activeSources = useMemo(() => {
     const seen = new Set<string>();
-    return selectedKeys
+    const eligible = selectedKeys
       .filter(
         (key) =>
           !isSourceDisabled({ sourceHealth }, key) &&
@@ -116,24 +138,54 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
       .map((key) => resolveSource({ customAPIs, envSources }, key))
       .filter((s): s is SourceConfig => {
         if (!s || seen.has(s.key)) return false;
-        if (yellowFilter && s.isAdult) return false;
+        if (yellowFilter && (s.isAdult || isAdultSourceConfig(s))) return false;
         if (!adultSourcesEnabled && isAdultSourceConfig(s)) return false;
         seen.add(s.key);
         return true;
       });
+    return sortFastVodSources(eligible, sourceHealth);
   }, [selectedKeys, customAPIs, envSources, sourceHealth, subscriptions, yellowFilter, adultSourcesEnabled]);
 
   const sourceKeySig = activeSources
-    .slice(0, 6)
+    .slice(0, 8)
     .map((s) => s.key)
     .join(',');
 
+  // 本地持久化快照：页面刷新后 0ms 直接展示已加载的「最新入库」和「影视解说」，后台静默保鲜
+  const [cachedLatest, setCachedLatest] = useState<(PortalLatestSnapshot & { needsBackgroundRefresh: boolean }) | null>(null);
+  const [cachedCommentary, setCachedCommentary] = useState<(PortalLatestSnapshot & { needsBackgroundRefresh: boolean }) | null>(null);
+  const [snapshotLoaded, setSnapshotLoaded] = useState(false);
+  const [bgWarmReady, setBgWarmReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      getPortalLatestSnapshot('latest', yellowFilter),
+      getPortalLatestSnapshot('commentary', yellowFilter),
+    ]).then(([latestSnap, commentarySnap]) => {
+      if (!active) return;
+      setCachedLatest(latestSnap);
+      setCachedCommentary(commentarySnap);
+      setSnapshotLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [yellowFilter]);
+
+  useEffect(() => {
+    // 避开首屏最前 500ms 图片/核心榜单并发高峰后，主动在后台拉取/保鲜「最新入库」与「影视解说」
+    const t = window.setTimeout(() => setBgWarmReady(true), 500);
+    return () => window.clearTimeout(t);
+  }, []);
+
   // 折叠下方楼层按需懒加载：首屏只发 3 个核心请求（电影、剧集、平台热播），
-  // 滚到对应楼层附近再触发网络请求，显著降低首屏并发与代理压力。
+  // 滚到对应楼层附近或短暂空闲后触发网络请求，显著降低首屏并发与代理压力。
   const { ref: latestRef, inView: latestInView } = useInView<HTMLDivElement>(true, 40);
   const { ref: commentaryRef, inView: commentaryInView } = useInView<HTMLDivElement>(true, 40);
   const { ref: animeRef, inView: animeInView } = useInView<HTMLDivElement>(true, 40);
   const { ref: varietyRef, inView: varietyInView } = useInView<HTMLDivElement>(true, 40);
+  const { ref: sportsRef, inView: sportsInView } = useInView<HTMLDivElement>(true, 40);
   const { ref: topRatedRef, inView: topRatedInView } = useInView<HTMLDivElement>(true, 40);
 
   // 首屏核心数据并行拉取 + 长缓存
@@ -163,6 +215,13 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     staleTime: 10 * 60_000,
   });
 
+  const sportsQuery = useQuery({
+    queryKey: ['portal-sports'],
+    queryFn: ({ signal }) => api.doubanDiscover({ category: '体育', sort: 'U', range: '0,10', start: 0 }, signal),
+    enabled: sportsInView,
+    staleTime: 10 * 60_000,
+  });
+
   const topRatedQuery = useQuery({
     queryKey: ['portal-top-rated'],
     queryFn: ({ signal }) => api.doubanDiscover({ category: '电影', sort: 'S', range: '8,10', start: 0 }, signal),
@@ -170,24 +229,60 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     staleTime: 10 * 60_000,
   });
 
+  const latestTrigger = latestInView || bgWarmReady;
+  const latestShouldRefresh =
+    !cachedLatest ||
+    Date.now() - cachedLatest.savedAt > 60_000 ||
+    cachedLatest.sourceKeySig !== sourceKeySig;
+
   const latestQuery = useQuery({
     queryKey: ['portal-latest', sourceKeySig, yellowFilter],
-    queryFn: ({ signal }) => api.latest(activeSources, 1, yellowFilter, signal, 'latest'),
-    enabled: activeSources.length > 0 && latestInView,
+    queryFn: async ({ signal }) => {
+      const res = await api.latest(activeSources.slice(0, 8), 1, yellowFilter, signal, 'latest');
+      if (res.items.length > 0) {
+        void setPortalLatestSnapshot('latest', yellowFilter, res, sourceKeySig);
+      }
+      return res;
+    },
+    enabled: snapshotLoaded && activeSources.length > 0 && latestTrigger && latestShouldRefresh,
     staleTime: 3 * 60_000,
+    placeholderData: (prev) => prev,
   });
 
   const allSourceKeySig = activeSources
-    .slice(0, 16)
+    .slice(0, 12)
     .map((s) => s.key)
     .join(',');
 
+  const commentaryTrigger = commentaryInView || bgWarmReady;
+  const commentaryShouldRefresh =
+    !cachedCommentary ||
+    Date.now() - cachedCommentary.savedAt > 60_000 ||
+    cachedCommentary.sourceKeySig !== allSourceKeySig;
+
   const commentaryQuery = useQuery({
     queryKey: ['portal-commentary', allSourceKeySig, yellowFilter],
-    queryFn: ({ signal }) => api.latest(activeSources.slice(0, 16), 1, yellowFilter, signal, 'commentary'),
-    enabled: activeSources.length > 0 && commentaryInView,
+    queryFn: async ({ signal }) => {
+      const res = await api.latest(activeSources.slice(0, 12), 1, yellowFilter, signal, 'commentary');
+      if (res.items.length > 0) {
+        void setPortalLatestSnapshot('commentary', yellowFilter, res, allSourceKeySig);
+      }
+      return res;
+    },
+    enabled: snapshotLoaded && activeSources.length > 0 && commentaryTrigger && commentaryShouldRefresh,
     staleTime: 5 * 60_000,
+    placeholderData: (prev) => prev,
   });
+
+  const latestDisplayItems = useMemo(() => {
+    if (latestQuery.data?.items?.length) return latestQuery.data.items;
+    return cachedLatest?.items ?? [];
+  }, [latestQuery.data, cachedLatest]);
+
+  const commentaryDisplayItems = useMemo(() => {
+    if (commentaryQuery.data?.items?.length) return commentaryQuery.data.items;
+    return cachedCommentary?.items ?? [];
+  }, [commentaryQuery.data, cachedCommentary]);
 
   const [activePlatform, setActivePlatform] = useState<VideoPlatform>('腾讯视频');
   const [platformKind, setPlatformKind] = useState<'tv' | 'movie'>('tv');
@@ -195,7 +290,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
   const platformHotQuery = useQuery({
     queryKey: ['portal-platform-hot', activePlatform, platformKind],
     queryFn: ({ signal }) =>
-      api.platformHot({ platform: activePlatform, kind: platformKind, sort: 'U', start: 0, count: 16 }, signal),
+      api.platformHot({ platform: activePlatform, kind: platformKind, sort: 'U', start: 0, count: 24 }, signal),
     staleTime: 10 * 60_000,
   });
 
@@ -341,7 +436,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
               </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 2xl:grid-cols-8 gap-3.5">
-              {recentHistory.map((h) => {
+              {visibleHistory.map((h) => {
                 const progress =
                   h.duration && h.duration > 0 ? Math.min(100, Math.round((h.playbackPosition / h.duration) * 100)) : 0;
                 const watchHref = `/watch?source=${encodeURIComponent(h.sourceKey)}&id=${encodeURIComponent(h.vodId)}&index=${h.episodeIndex}&title=${encodeURIComponent(h.title)}`;
@@ -473,12 +568,14 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           </div>
 
           {platformHotQuery.isLoading ? (
-            <RailSkeleton count={8} />
+            <RailSkeleton count={portalCols * 2} />
           ) : platformHotQuery.data?.items?.length ? (
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
-              {platformHotQuery.data.items.slice(0, 16).map((item) => (
-                <DoubanCard key={`${activePlatform}-${platformKind}-${item.id}`} item={item} onClick={() => onPickTitle(item.title)} />
-              ))}
+              {platformHotQuery.data.items
+                .slice(0, computeFullRowCount(platformHotQuery.data.items.length, portalCols, 2))
+                .map((item) => (
+                  <DoubanCard key={`${activePlatform}-${platformKind}-${item.id}`} item={item} onClick={() => onPickTitle(item.title)} />
+                ))}
             </div>
           ) : (
             <p className="text-xs text-faint py-4">
@@ -487,20 +584,20 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           )}
         </section>
 
-        {/* 4. 楼层：最新入库（来自活跃点播源，滚动到视口再懒加载） */}
+        {/* 4. 楼层：最新入库（支持本地缓存秒开 + 后台静默更新） */}
         {activeSources.length > 0 && (
           <div ref={latestRef}>
             <section aria-label="最新入库">
               <RailHeader
                 title="最新入库"
-                subtitle="主力资源站刚刚更新"
+                subtitle={latestDisplayItems.length > 0 && latestQuery.isFetching ? '主力资源站刚刚更新 · 后台保鲜中' : '主力资源站刚刚更新'}
                 onMore={() => onOpenDiscover('__latest__')}
               />
-              {!latestInView || latestQuery.isLoading ? (
-              <RailSkeleton count={8} />
-            ) : latestQuery.data?.items?.length ? (
+              {latestDisplayItems.length > 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
-                {latestQuery.data.items.slice(0, 16).map((item) => (
+                {latestDisplayItems
+                  .slice(0, computeFullRowCount(latestDisplayItems.length, portalCols, 2))
+                  .map((item) => (
                   <div
                     key={`${item.title}-${item.year}`}
                     role="button"
@@ -552,25 +649,27 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   </div>
                 ))}
               </div>
+            ) : !latestTrigger || latestQuery.isLoading ? (
+              <RailSkeleton count={portalCols * 2} />
             ) : null}
             </section>
           </div>
         )}
 
-        {/* 4.5 楼层：影视解说（聚合现有源的电影/影视解说分类，滚动到视口再懒加载） */}
-        {activeSources.length > 0 && (!commentaryInView || commentaryQuery.isLoading || (commentaryQuery.data?.items?.length ?? 0) > 0) && (
+        {/* 4.5 楼层：影视解说（支持本地缓存秒开 + 后台静默更新） */}
+        {activeSources.length > 0 && (commentaryDisplayItems.length > 0 || !commentaryTrigger || commentaryQuery.isLoading) && (
           <div ref={commentaryRef}>
             <section aria-label="影视解说">
               <RailHeader
                 title="影视解说"
-                subtitle="几分钟速看高分电影与热剧 · 点击直接秒播"
+                subtitle={commentaryDisplayItems.length > 0 && commentaryQuery.isFetching ? '几分钟速看高分电影与热剧 · 后台保鲜中' : '几分钟速看高分电影与热剧 · 点击直接秒播'}
                 onMore={() => onOpenDiscover('__commentary__')}
               />
-              {!commentaryInView || commentaryQuery.isLoading ? (
-              <RailSkeleton count={8} />
-            ) : commentaryQuery.data?.items?.length ? (
+              {commentaryDisplayItems.length > 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
-                {commentaryQuery.data.items.slice(0, 16).map((item) => {
+                {commentaryDisplayItems
+                  .slice(0, computeFullRowCount(commentaryDisplayItems.length, portalCols, 2))
+                  .map((item) => {
                   const watchHref = `/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&index=0&title=${encodeURIComponent(item.title)}`;
                   return (
                     <Link
@@ -627,6 +726,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   );
                 })}
               </div>
+            ) : !commentaryTrigger || commentaryQuery.isLoading ? (
+              <RailSkeleton count={portalCols * 2} />
             ) : null}
             </section>
           </div>
@@ -636,7 +737,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
         <DoubanRail
           title="热播电影"
           subtitle="近期院线与流媒体热门"
-          items={(moviesQuery.data?.items ?? []).slice(0, 16)}
+          items={moviesQuery.data?.items ?? []}
+          cols={portalCols}
           loading={moviesQuery.isLoading}
           onPick={onPickTitle}
           onMore={() => onOpenDiscover('电影')}
@@ -646,7 +748,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
         <DoubanRail
           title="热播剧集"
           subtitle="国产剧 · 美剧 · 韩剧 · 日剧"
-          items={(tvQuery.data?.items ?? []).slice(0, 16)}
+          items={tvQuery.data?.items ?? []}
+          cols={portalCols}
           loading={tvQuery.isLoading}
           onPick={onPickTitle}
           onMore={() => onOpenDiscover('电视剧')}
@@ -657,7 +760,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           <DoubanRail
             title="热门动漫"
             subtitle="新番连载与经典动画"
-            items={(animeQuery.data?.items ?? []).slice(0, 16)}
+            items={animeQuery.data?.items ?? []}
+            cols={portalCols}
             loading={!animeInView || animeQuery.isLoading}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover('动漫')}
@@ -669,10 +773,24 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           <DoubanRail
             title="热门综艺"
             subtitle="真人秀 · 脱口秀 · 晚会"
-            items={(varietyQuery.data?.items ?? []).slice(0, 16)}
+            items={varietyQuery.data?.items ?? []}
+            cols={portalCols}
             loading={!varietyInView || varietyQuery.isLoading}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover('综艺')}
+          />
+        </div>
+
+        {/* 8.5 楼层：体育精选（滚动懒加载） */}
+        <div ref={sportsRef}>
+          <DoubanRail
+            title="体育精选"
+            subtitle="体育题材影视 · 赛事纪录片 · 热血竞技"
+            items={sportsQuery.data?.items ?? []}
+            cols={portalCols}
+            loading={!sportsInView || sportsQuery.isLoading}
+            onPick={onPickTitle}
+            onMore={() => onOpenDiscover('体育')}
           />
         </div>
 
@@ -681,7 +799,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           <DoubanRail
             title="豆瓣高分佳片"
             subtitle="8.0 分以上口碑精选"
-            items={(topRatedQuery.data?.items ?? []).slice(0, 16)}
+            items={topRatedQuery.data?.items ?? []}
+            cols={portalCols}
             loading={!topRatedInView || topRatedQuery.isLoading}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover('电影')}
@@ -693,6 +812,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           <CustomCategoryRail
             key={cat.id}
             cat={cat}
+            cols={portalCols}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover(cat.type === 'tv' ? '电视剧' : '电影', cat.id)}
           />
@@ -704,10 +824,12 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
 
 function CustomCategoryRail({
   cat,
+  cols,
   onPick,
   onMore,
 }: {
   cat: DoubanCategory;
+  cols: number;
   onPick: (title: string) => void;
   onMore: () => void;
 }) {
@@ -729,7 +851,7 @@ function CustomCategoryRail({
             },
             signal
           )
-        : api.douban(cat.type, cat.tag, 0, 18, signal),
+        : api.douban(cat.type, cat.tag, 0, 24, signal),
     enabled: inView,
     staleTime: 8 * 60_000,
   });
@@ -743,7 +865,8 @@ function CustomCategoryRail({
       <DoubanRail
         title={cat.name}
         subtitle={subtitle}
-        items={(query.data?.items ?? []).slice(0, 16)}
+        items={query.data?.items ?? []}
+        cols={cols}
         loading={!inView || query.isLoading}
         onPick={onPick}
         onMore={onMore}
@@ -1139,6 +1262,8 @@ function DoubanRail({
   title,
   subtitle,
   items,
+  cols = 8,
+  maxRows = 2,
   loading,
   onPick,
   onMore,
@@ -1146,18 +1271,21 @@ function DoubanRail({
   title: string;
   subtitle?: string;
   items: DoubanItem[];
+  cols?: number;
+  maxRows?: number;
   loading: boolean;
   onPick: (title: string) => void;
   onMore: () => void;
 }) {
+  const visibleItems = items.slice(0, computeFullRowCount(items.length, cols, maxRows));
   return (
     <section aria-label={title}>
       <RailHeader title={title} subtitle={subtitle} onMore={onMore} />
       {loading ? (
-        <RailSkeleton count={8} />
-      ) : items.length > 0 ? (
+        <RailSkeleton count={cols * maxRows} />
+      ) : visibleItems.length > 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 2xl:grid-cols-8 gap-3.5">
-          {items.map((item) => (
+          {visibleItems.map((item) => (
             <DoubanCard key={item.id} item={item} onClick={() => onPick(item.title)} />
           ))}
         </div>

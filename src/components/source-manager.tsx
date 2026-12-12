@@ -1239,7 +1239,7 @@ function HomePanel() {
         />
         <ToggleRow
           label="成人内容过滤"
-          description="过滤“伦理片”等分类的结果"
+          description="过滤“伦理片”等成人内容；开启时搜索默认不看且隐藏成人源筛选栏，关闭后恢复显示"
           checked={store.yellowFilter}
           onChange={(v) => store.updateSettings({ yellowFilter: v })}
         />

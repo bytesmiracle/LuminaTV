@@ -9,6 +9,7 @@ import {
   enforceSmartCacheQuota,
   prewarmMusicChart,
   prewarmMusicMv,
+  prewarmPortalLatestFeeds,
   prewarmShortsCategory,
   prewarmVodSourceHealth,
   prewarmWatchingHistory,
@@ -123,18 +124,25 @@ export function IdlePrefetcher() {
       });
 
       // 4. 首页各频道豆瓣片单（与 portal-home.tsx 共用完全一致的 queryKey）
-      const doubanJobs: Array<{ key: unknown[]; type: 'movie' | 'tv'; tag: string }> = [
-        { key: ['portal-movies'], type: 'movie', tag: '热门' },
-        { key: ['portal-tv'], type: 'tv', tag: '热门' },
-        { key: ['portal-anime'], type: 'tv', tag: '日本动画' },
-        { key: ['portal-variety'], type: 'tv', tag: '综艺' },
-        { key: ['portal-top-rated'], type: 'movie', tag: '豆瓣高分' },
+      const doubanJobs: Array<{ key: unknown[]; category: string; sort?: 'U' | 'S'; range?: string }> = [
+        { key: ['portal-movies'], category: '电影' },
+        { key: ['portal-tv'], category: '电视剧' },
+        { key: ['portal-anime'], category: '动漫' },
+        { key: ['portal-variety'], category: '综艺' },
+        { key: ['portal-sports'], category: '体育' },
+        { key: ['portal-top-rated'], category: '电影', sort: 'S', range: '8,10' },
       ];
       for (const job of doubanJobs) {
         tasks.push(async () => {
           await queryClient.prefetchQuery({
             queryKey: job.key,
-            queryFn: () => api.douban(job.type, job.tag, 0, 16),
+            queryFn: () =>
+              api.doubanDiscover({
+                category: job.category,
+                sort: job.sort ?? 'U',
+                range: job.range ?? '0,10',
+                start: 0,
+              }),
             staleTime: PREFETCH_STALE_MS,
           });
         });
@@ -145,11 +153,16 @@ export function IdlePrefetcher() {
         tasks.push(async () => {
           await queryClient.prefetchQuery({
             queryKey: ['portal-platform-hot', platform, 'tv'],
-            queryFn: () => api.platformHot({ platform, kind: 'tv', count: 12 }),
+            queryFn: () => api.platformHot({ platform, kind: 'tv', count: 24 }),
             staleTime: PREFETCH_STALE_MS,
           });
         });
       }
+
+      // 5b. 首页「最新入库」与「影视解说」后台静默保鲜（写入 IndexedDB 供下次秒开）
+      tasks.push(async () => {
+        await prewarmPortalLatestFeeds({ signal: abortCtrl.signal });
+      });
 
       // 6. 电视直播大厅频道列表预热 + 闲置自动预先测活前 60 个未测频道（进入直播页直接看见绿点）
       tasks.push(async () => {

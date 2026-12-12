@@ -2,7 +2,8 @@ import { api } from './client-api';
 import { db, type MediaCacheEntry } from './db';
 import { parseM3u8Playlist } from './m3u8-parse';
 import { isAdultSourceConfig } from './adult-filter';
-import { LIVE_PROBE_TTL_MS, resolveSource, useAppStore } from './store';
+import { sortFastVodSources, type LatestAggregateResult } from './latest-aggregate';
+import { LIVE_PROBE_TTL_MS, isInDisabledSubscription, isSourceDisabled, resolveSource, useAppStore } from './store';
 import type { MusicMvItem, ShortFeedItem, SourceConfig, SourceSearchOutcome } from './types';
 import type { MusicTrack } from './music-providers';
 import {
@@ -88,6 +89,113 @@ export function buildMusicChartCacheKey(type: string, hasLx = false): string {
 
 export function buildMusicMvCacheKey(mode: string, area: string): string {
   return `music:mv:${mode}:${area}`;
+}
+
+export type PortalLatestFeedMode = 'latest' | 'commentary' | 'sports';
+
+export function buildPortalLatestSnapshotKey(mode: PortalLatestFeedMode, filterAdult: boolean): string {
+  return mode === 'sports'
+    ? `portal:feed:v2:sports:${filterAdult ? 'safe' : 'all'}`
+    : `portal:feed:v1:${mode}:${filterAdult ? 'safe' : 'all'}`;
+}
+
+export interface PortalLatestSnapshot {
+  items: LatestAggregateResult['items'];
+  hasMore: boolean;
+  sourceKeySig: string;
+  savedAt: number;
+}
+
+const PORTAL_SNAPSHOT_FRESH_MS = 3 * 60 * 1000;
+const PORTAL_SNAPSHOT_DISK_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** 从当前启用的点播源中筛出非成人/未禁用源，并按健康测速延迟优先排序 */
+export function selectFastActiveVodSources(): SourceConfig[] {
+  const store = useAppStore.getState();
+  const seen = new Set<string>();
+  const eligible = store.selectedKeys
+    .filter(
+      (key) =>
+        !isSourceDisabled(store, key) &&
+        !isInDisabledSubscription(store, key)
+    )
+    .map((key) => resolveSource(store, key))
+    .filter((s): s is SourceConfig => {
+      if (!s || seen.has(s.key)) return false;
+      if (store.yellowFilter && (s.isAdult || isAdultSourceConfig(s))) return false;
+      if (!store.adultSourcesEnabled && isAdultSourceConfig(s)) return false;
+      seen.add(s.key);
+      return true;
+    });
+  return sortFastVodSources(eligible, store.sourceHealth);
+}
+
+/** 读取本地固化的最新入库 / 影视解说 / 体育赛事首屏快照，用于页面刷新后 0ms 立即展示 */
+export async function getPortalLatestSnapshot(
+  mode: PortalLatestFeedMode,
+  filterAdult: boolean
+): Promise<(PortalLatestSnapshot & { needsBackgroundRefresh: boolean }) | null> {
+  const hit = await getSmartCache<PortalLatestSnapshot>(buildPortalLatestSnapshotKey(mode, filterAdult));
+  if (!hit?.data?.items?.length) return null;
+  const age = Date.now() - (hit.data.savedAt || hit.createdAt || 0);
+  return {
+    ...hit.data,
+    needsBackgroundRefresh: hit.stale || age > PORTAL_SNAPSHOT_FRESH_MS,
+  };
+}
+
+/** 将最新入库 / 影视解说 / 体育赛事首屏聚合结果持久化到本地 IndexedDB */
+export async function setPortalLatestSnapshot(
+  mode: PortalLatestFeedMode,
+  filterAdult: boolean,
+  data: LatestAggregateResult,
+  sourceKeySig = ''
+): Promise<void> {
+  if (!data.items?.length) return;
+  const settings = loadCacheSettings();
+  await setSmartCache(
+    buildPortalLatestSnapshotKey(mode, filterAdult),
+    {
+      items: data.items.slice(0, 60),
+      hasMore: data.hasMore,
+      sourceKeySig,
+      savedAt: Date.now(),
+    } satisfies PortalLatestSnapshot,
+    {
+      kind: 'portal-feed',
+      category: `portal-${mode}`,
+      priority: 8,
+      ttlMs: Math.max(settings.metadataTtlMs, PORTAL_SNAPSHOT_DISK_TTL_MS),
+    }
+  );
+}
+
+/** 闲置后台静默保鲜首页「最新入库」与「影视解说」 */
+export async function prewarmPortalLatestFeeds(opts?: { signal?: AbortSignal; force?: boolean }): Promise<number> {
+  const settings = loadCacheSettings();
+  if (!settings.enabled) return 0;
+  const store = useAppStore.getState();
+  const sources = selectFastActiveVodSources();
+  if (sources.length === 0) return 0;
+
+  let updated = 0;
+  for (const mode of ['latest', 'commentary'] as const) {
+    if (opts?.signal?.aborted) break;
+    const snap = await getPortalLatestSnapshot(mode, store.yellowFilter);
+    if (!opts?.force && snap && !snap.needsBackgroundRefresh) continue;
+    try {
+      const slice = mode === 'commentary' ? sources.slice(0, 12) : sources.slice(0, 8);
+      const res = await api.latest(slice, 1, store.yellowFilter, opts?.signal, mode);
+      if (res.items.length > 0) {
+        const sig = slice.map((s) => s.key).join(',');
+        await setPortalLatestSnapshot(mode, store.yellowFilter, res, sig);
+        updated += res.items.length;
+      }
+    } catch {
+      /* 空闲保鲜失败静默跳过 */
+    }
+  }
+  return updated;
 }
 
 /**

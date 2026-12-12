@@ -1,36 +1,46 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
-import { cmsRequestHeaders, filterAdultResults, normalizeTitle } from '@/lib/cms-parser';
+import { cmsRequestHeaders } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { isAdultSourceConfig } from '@/lib/adult-filter';
-import type { SearchResultItem, SourceConfig } from '@/lib/types';
+import {
+  aggregateLatestBatches,
+  pickSportsCategoryIds,
+  raceFastBatches,
+  type CmsCategoryNode,
+  type LatestAggregateResult,
+  type LatestRawItem,
+  type LatestVideoItem,
+} from '@/lib/latest-aggregate';
+import type { SourceConfig } from '@/lib/types';
+
+export type { LatestVideoItem };
 
 export const runtime = 'nodejs';
 
 /** 单次拉取最多并发的主力源数量：兼顾覆盖面与首屏响应速度 */
-const MAX_LATEST_SOURCES = 10;
-/** 解说模式最多探测的源数量（控制冷启动探测耗时） */
-const MAX_COMMENTARY_PROBE_SOURCES = 16;
-const LATEST_CACHE_TTL = 3 * 60 * 1000;
+const MAX_LATEST_SOURCES = 8;
+/** 解说模式最多探测的源数量 */
+const MAX_COMMENTARY_PROBE_SOURCES = 12;
+/** 体育赛事模式最多探测的源数量（包含体育分类的采集站分布更分散） */
+const MAX_SPORTS_PROBE_SOURCES = 24;
+const DISCOVER_TIMEOUT_MS = 2600;
+const FETCH_TIMEOUT_MS = 3800;
+const LATEST_FRESH_TTL = 3 * 60 * 1000;
+const LATEST_STALE_TTL = 2 * 60 * 60 * 1000;
 const COMMENTARY_CLASS_CACHE_TTL = 60 * 60 * 1000;
+const COMMENTARY_FAIL_CACHE_TTL = 5 * 60 * 1000;
 const COMMENTARY_CLASS_RE = /影视解说|电影解说|剧集解说|短片解说|解说/;
 
-export interface LatestVideoItem {
-  id: string;
-  sourceKey: string;
-  vodId: string;
-  title: string;
-  cover: string;
-  remarks?: string;
-  typeName?: string;
-  year?: string;
-  area?: string;
-  updatedAt: number;
-  updatedText?: string;
-  sourceName: string;
-  sourceCount: number;
+type LatestMode = 'latest' | 'commentary' | 'sports';
+
+interface LatestSWRRecord {
+  result: LatestAggregateResult;
+  freshUntil: number;
 }
+
+const inFlightSWR = new Map<string, Promise<void>>();
 
 function parseVodTime(raw: unknown): { ts: number; text?: string } {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
@@ -47,45 +57,54 @@ function parseVodTime(raw: unknown): { ts: number; text?: string } {
 }
 
 /**
- * 动态探测采集站的「影视解说 / 电影解说」分类 ID（缓存 1 小时，零硬编码）。
- * 返回 null 表示该源不含解说分类。
+ * 动态探测采集站的特定聚合分类 ID 列表（解说返回单个；体育返回全部子分类 ID 列表以防父分类漏掉篮球/足球赛事）。
+ * 成功缓存 1 小时，失败负缓存 5 分钟。
  */
-async function discoverCommentaryTypeId(
+async function discoverSpecialTypeIds(
   source: SourceConfig,
+  mode: 'commentary' | 'sports',
   signal?: AbortSignal
-): Promise<string | null> {
-  if (!/^https?:\/\//.test(source.url || '')) return null;
+): Promise<string[]> {
+  if (!/^https?:\/\//.test(source.url || '')) return [];
   const base = source.url.replace(/\/+$/, '');
-  const cacheKey = `commentary-tid:${base}`;
-  const cached = getCache<{ tid: string | null }>(cacheKey);
-  if (cached) return cached.tid;
+  const cacheKey = `${mode}-tids-v2:${base}`;
+  const cached = getCache<{ tids: string[] }>(cacheKey);
+  if (cached) return cached.tids;
 
   const verdict = await checkUpstreamAllowed(source.url);
-  if (!verdict.ok) return null;
+  if (!verdict.ok) {
+    setCache(cacheKey, { tids: [] }, COMMENTARY_FAIL_CACHE_TTL);
+    return [];
+  }
 
   try {
     const sep = base.includes('?') ? '&' : '?';
     const res = await fetchUpstream(`${base}${sep}ac=list`, {
-      timeoutMs: 3500,
+      timeoutMs: DISCOVER_TIMEOUT_MS,
       headers: cmsRequestHeaders(),
       signal,
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { class?: Array<{ type_id?: string | number; type_name?: string }> };
+    if (!res.ok) {
+      setCache(cacheKey, { tids: [] }, COMMENTARY_FAIL_CACHE_TTL);
+      return [];
+    }
+    const data = (await res.json()) as { class?: CmsCategoryNode[] };
     const classes = Array.isArray(data?.class) ? data.class : [];
-    // 优先匹配「影视解说」「电影解说」，排除「预告解说」作为次选
-    const primary = classes.find(
-      (c) => typeof c.type_name === 'string' && /影视解说|电影解说/.test(c.type_name)
-    );
-    const fallback = classes.find(
-      (c) => typeof c.type_name === 'string' && COMMENTARY_CLASS_RE.test(c.type_name)
-    );
-    const matched = primary || fallback;
-    const tid = matched?.type_id !== undefined ? String(matched.type_id) : null;
-    setCache(cacheKey, { tid }, COMMENTARY_CLASS_CACHE_TTL);
-    return tid;
+
+    let tids: string[];
+    if (mode === 'sports') {
+      tids = pickSportsCategoryIds(classes, 4);
+    } else {
+      const primary = classes.find((c) => typeof c.type_name === 'string' && /影视解说|电影解说/.test(c.type_name));
+      const fallback = classes.find((c) => typeof c.type_name === 'string' && COMMENTARY_CLASS_RE.test(c.type_name));
+      const matched = primary || fallback;
+      tids = matched?.type_id !== undefined ? [String(matched.type_id)] : [];
+    }
+    setCache(cacheKey, { tids }, COMMENTARY_CLASS_CACHE_TTL);
+    return tids;
   } catch {
-    return null;
+    setCache(cacheKey, { tids: [] }, COMMENTARY_FAIL_CACHE_TTL);
+    return [];
   }
 }
 
@@ -94,7 +113,7 @@ async function fetchSourceLatest(
   page: number,
   signal?: AbortSignal,
   typeId?: string
-): Promise<Array<SearchResultItem & { updatedAt: number; updatedText?: string }>> {
+): Promise<LatestRawItem[]> {
   if (!/^https?:\/\//.test(source.url || '')) return [];
   const verdict = await checkUpstreamAllowed(source.url);
   if (!verdict.ok) return [];
@@ -104,7 +123,7 @@ async function fetchSourceLatest(
   const apiUrl = `${base}${sep}ac=videolist&pg=${page}${typeId ? `&t=${encodeURIComponent(typeId)}` : ''}`;
   try {
     const res = await fetchUpstream(apiUrl, {
-      timeoutMs: 6000,
+      timeoutMs: FETCH_TIMEOUT_MS,
       headers: cmsRequestHeaders(),
       signal,
     });
@@ -135,23 +154,80 @@ async function fetchSourceLatest(
   }
 }
 
+function storeLatestCache(cacheKey: string, result: LatestAggregateResult): void {
+  if (result.items.length === 0) return;
+  const record: LatestSWRRecord = {
+    result,
+    freshUntil: Date.now() + LATEST_FRESH_TTL,
+  };
+  setCache(cacheKey, record, LATEST_STALE_TTL);
+}
+
+async function computeLatestWithFastDeadline(
+  cacheKey: string,
+  activeSources: SourceConfig[],
+  mode: LatestMode,
+  filterAdult: boolean,
+  page: number,
+  clientSignal?: AbortSignal
+): Promise<LatestAggregateResult> {
+  const upstreamCtrl = new AbortController();
+  const capTimer = setTimeout(() => upstreamCtrl.abort(), 7500);
+  const onClientAbort = () => upstreamCtrl.abort();
+  clientSignal?.addEventListener('abort', onClientAbort, { once: true });
+
+  const isSpecial = mode === 'commentary' || mode === 'sports';
+  const tasks: Array<() => Promise<LatestRawItem[]>> = isSpecial
+    ? activeSources.map((source) => async () => {
+        // 流水线执行：每个源探到目标分类 ID（体育含篮球/足球全部子分类）后立即并发拉取片单
+        const tids = await discoverSpecialTypeIds(source, mode, upstreamCtrl.signal);
+        if (tids.length === 0) return [];
+        if (tids.length === 1) {
+          return fetchSourceLatest(source, page, upstreamCtrl.signal, tids[0]);
+        }
+        const subBatches = await Promise.all(
+          tids.map((tid) => fetchSourceLatest(source, page, upstreamCtrl.signal, tid))
+        );
+        return subBatches.flat();
+      })
+    : activeSources.map((source) => () => fetchSourceLatest(source, page, upstreamCtrl.signal));
+
+  const fastBatches = await raceFastBatches(tasks, {
+    minReady: isSpecial ? 2 : 3,
+    softDeadlineMs: isSpecial ? 1800 : 1500,
+    hardDeadlineMs: isSpecial ? 4200 : 3600,
+    onAllSettled: (fullBatches) => {
+      clearTimeout(capTimer);
+      const fullResult = aggregateLatestBatches(fullBatches, filterAdult, page);
+      storeLatestCache(cacheKey, fullResult);
+    },
+  });
+
+  // 先行返回首批聚合结果，放开 clientSignal 中断绑定让未完的慢源在后台继续更新缓存
+  clientSignal?.removeEventListener('abort', onClientAbort);
+
+  const initialResult = aggregateLatestBatches(fastBatches, filterAdult, page);
+  storeLatestCache(cacheKey, initialResult);
+  return initialResult;
+}
+
 /**
- * 采集站「最新入库」聚合接口：
- * 直接从已启用的主力采集站拉取 ac=videolist（原生按 vod_time 最新入库倒序），
- * 成人过滤 + 同名去重 + 按入库时间倒序，确保每部均为刚出片源、点开即可播。
+ * 采集站「最新入库 / 影视解说」聚合接口：
+ * - 支持服务端 Stale-While-Revalidate：过期缓存 0ms 秒回，同时后台去重静默刷新；
+ * - 解说模式按单源流水线探测并立即拉流，配合竞速软截止避免单源拖死整页。
  */
 export async function POST(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
-  let body: { sources?: SourceConfig[]; page?: number; filterAdult?: boolean; mode?: 'latest' | 'commentary' };
+  let body: { sources?: SourceConfig[]; page?: number; filterAdult?: boolean; mode?: LatestMode };
   try {
     body = (await req.json()) as typeof body;
   } catch {
     return jsonError('请求体格式错误', 400);
   }
 
-  const mode = body.mode === 'commentary' ? 'commentary' : 'latest';
+  const mode: LatestMode = body.mode === 'commentary' ? 'commentary' : body.mode === 'sports' ? 'sports' : 'latest';
   const filterAdult = body.filterAdult !== false;
   const page = Math.min(20, Math.max(1, Math.floor(Number(body.page) || 1)));
   const rawSources = Array.isArray(body.sources) ? body.sources : [];
@@ -159,85 +235,31 @@ export async function POST(req: Request) {
     .filter((s) => s && typeof s.url === 'string' && (!filterAdult || !isAdultSourceConfig(s)));
 
   const activeSources =
-    mode === 'commentary'
-      ? candidateSources.slice(0, MAX_COMMENTARY_PROBE_SOURCES)
-      : candidateSources.slice(0, MAX_LATEST_SOURCES);
+    mode === 'latest'
+      ? candidateSources.slice(0, MAX_LATEST_SOURCES)
+      : mode === 'sports'
+        ? candidateSources.slice(0, MAX_SPORTS_PROBE_SOURCES)
+        : candidateSources.slice(0, MAX_COMMENTARY_PROBE_SOURCES);
 
   if (activeSources.length === 0) {
     return NextResponse.json({ items: [], hasMore: false });
   }
 
-  const cacheKey = `${mode}:${page}:${filterAdult ? 1 : 0}:${activeSources.map((s) => s.key).join(',')}`;
-  const cached = getCache<{ items: LatestVideoItem[]; hasMore: boolean }>(cacheKey);
-  if (cached) return NextResponse.json(cached);
-
-  let batches: Array<Array<SearchResultItem & { updatedAt: number; updatedText?: string }>>;
-  if (mode === 'commentary') {
-    const discovered = await Promise.all(
-      activeSources.map(async (s) => ({
-        source: s,
-        tid: await discoverCommentaryTypeId(s, req.signal),
-      }))
-    );
-    const withCommentary = discovered
-      .filter((d): d is { source: SourceConfig; tid: string } => Boolean(d.tid))
-      .slice(0, MAX_LATEST_SOURCES);
-
-    if (withCommentary.length === 0) {
-      return NextResponse.json({ items: [], hasMore: false });
+  const cacheKey = `v3:${mode}:${page}:${filterAdult ? 1 : 0}:${activeSources.map((s) => s.key).join(',')}`;
+  const cached = getCache<LatestSWRRecord>(cacheKey);
+  if (cached) {
+    if (Date.now() > cached.freshUntil && !inFlightSWR.has(cacheKey)) {
+      const refreshJob = computeLatestWithFastDeadline(cacheKey, activeSources, mode, filterAdult, page)
+        .then(() => undefined)
+        .catch(() => undefined)
+        .finally(() => {
+          inFlightSWR.delete(cacheKey);
+        });
+      inFlightSWR.set(cacheKey, refreshJob);
     }
-    batches = await Promise.all(
-      withCommentary.map(({ source, tid }) => fetchSourceLatest(source, page, req.signal, tid))
-    );
-  } else {
-    batches = await Promise.all(
-      activeSources.map((s) => fetchSourceLatest(s, page, req.signal))
-    );
-  }
-  const all = batches.flat().filter((item) => item.name);
-  const filtered = filterAdultResults(all, filterAdult);
-
-  // 同名聚合去重：保留最新更新时间条目，并统计可播源数
-  const byTitle = new Map<string, LatestVideoItem>();
-  for (const item of filtered) {
-    const key = normalizeTitle(item.name) || item.name;
-    const prev = byTitle.get(key);
-    if (!prev) {
-      byTitle.set(key, {
-        id: `${item.sourceKey}_${item.vodId}`,
-        sourceKey: item.sourceKey,
-        vodId: item.vodId,
-        title: item.name,
-        cover: item.pic || '',
-        remarks: item.remarks,
-        typeName: item.typeName,
-        year: item.year,
-        area: item.area,
-        updatedAt: item.updatedAt,
-        updatedText: item.updatedText,
-        sourceName: item.sourceName,
-        sourceCount: 1,
-      });
-    } else {
-      prev.sourceCount += 1;
-      if (item.updatedAt > prev.updatedAt) {
-        prev.sourceKey = item.sourceKey;
-        prev.vodId = item.vodId;
-        prev.updatedAt = item.updatedAt;
-        prev.updatedText = item.updatedText;
-        if (item.remarks) prev.remarks = item.remarks;
-        if (item.pic) prev.cover = item.pic;
-      } else if (!prev.cover && item.pic) {
-        prev.cover = item.pic;
-      }
-    }
+    return NextResponse.json(cached.result);
   }
 
-  const items = Array.from(byTitle.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-  const result = { items, hasMore: items.length >= 15 && page < 20 };
-  if (items.length > 0) {
-    setCache(cacheKey, result, LATEST_CACHE_TTL);
-  }
-
+  const result = await computeLatestWithFastDeadline(cacheKey, activeSources, mode, filterAdult, page, req.signal);
   return NextResponse.json(result);
 }

@@ -263,13 +263,13 @@ export const api = {
     return request<DoubanResponse & { hasMore: boolean }>(`/api/platform-hot?${sp.toString()}`, { signal });
   },
 
-  /** 采集站最新入库 / 影视解说聚合（按资源站 vod_time 倒序，点开必有可播源） */
+  /** 采集站最新入库 / 影视解说 / 体育赛事聚合（按资源站 vod_time 倒序，点开必有可播源） */
   latest: (
     sources: SourceConfig[],
     page: number,
     filterAdult: boolean,
     signal?: AbortSignal,
-    mode: 'latest' | 'commentary' = 'latest'
+    mode: 'latest' | 'commentary' | 'sports' = 'latest'
   ) =>
     request<{
       items: Array<{

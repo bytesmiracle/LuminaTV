@@ -1,3 +1,4 @@
+import { isAdultContentItem, isAdultTypeName } from './adult-filter';
 import type { SearchResultItem, VideoDetail } from './types';
 
 /**
@@ -150,21 +151,21 @@ export function parseDetailPageHtml(
   };
 }
 
-/** 敏感分类过滤（成人内容过滤，关键词与旧版保持一致） */
-const ADULT_KEYWORDS = [
-  '伦理片', '福利', '倫理片', '福利片', '日本伦理', '日本福利', '日本福利片', '日本伦理片', '擦边短剧', '擦边', '韩国伦理','里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒',
-  'cosplay', '黑丝诱惑', '无码', '日本无码', '有码', '日本有码', 'SWAG',
-  '网红主播', '色情片', '同性片', '福利视频', '无码高清', '有码高清', '91视频', '自拍偷拍', 'mini传媒', '福利片',
-];
-
 export function isAdultContent(typeName: string | undefined): boolean {
-  if (!typeName) return false;
-  return ADULT_KEYWORDS.some((k) => typeName.includes(k));
+  return isAdultTypeName(typeName);
 }
 
-export function filterAdultResults<T extends { typeName?: string }>(items: T[], enabled: boolean): T[] {
+export function filterAdultResults<
+  T extends {
+    isAdult?: boolean;
+    sourceName?: string;
+    sourceUrl?: string;
+    typeName?: string;
+    name?: string;
+  },
+>(items: T[], enabled: boolean): T[] {
   if (!enabled) return items;
-  return items.filter((item) => !isAdultContent(item.typeName));
+  return items.filter((item) => !isAdultContentItem(item));
 }
 
 /**

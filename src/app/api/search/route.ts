@@ -19,7 +19,7 @@ const SEARCH_CACHE_TTL = 60 * 1000;
 /** 缓存键：wd + 成人过滤 + 排序后的源地址集合（直接用完整字符串，避免哈希碰撞串缓存） */
 function searchCacheKey(wd: string, sources: SourceConfig[], filterAdult: boolean): string {
   const urls = sources.map((s) => s.url.replace(/\/+$/, '')).sort().join('|');
-  return `search:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
+  return `search-v2:${wd}\n${filterAdult ? 1 : 0}\n${urls}`;
 }
 
 /**

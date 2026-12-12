@@ -118,9 +118,10 @@ const (
 	wmMouseLeave    = 0x02A3
 	wmExitSizeMove  = 0x0232
 
-	wmAppShowWindow = wmUser + 2
-	wmAppQuit       = wmUser + 3
-	wmAppFullscreen = wmUser + 4
+	wmAppShowWindow       = wmUser + 2
+	wmAppQuit             = wmUser + 3
+	wmAppFullscreen       = wmUser + 4
+	wmAppResetCloseAction = wmUser + 5
 
 	htClient      = 1
 	htCaption     = 2
@@ -218,13 +219,15 @@ type nativeWinApp struct {
 	marqueeHover bool
 	copiedUntil  time.Time
 
-	hoverBtn    int // 0=none, 1=min, 2=max, 3=close
-	tracking    bool
-	trayOwned    bool
-	fullscreen   bool
-	savedStyle  uint32
-	savedRect   winRect
-	quitting    bool
+	hoverBtn        int // 0=none, 1=min, 2=max, 3=close
+	tracking        bool
+	trayOwned       bool
+	fullscreen      bool
+	savedStyle      uint32
+	savedRect       winRect
+	quitting        bool
+	closeDialogOpen bool
+	closeDialogHwnd uintptr
 }
 
 var activeNativeApp *nativeWinApp
@@ -725,6 +728,9 @@ func (a *nativeWinApp) showAndFocus() {
 		_ = a.chromium.Show()
 		a.chromium.Focus()
 	}
+	if a.closeDialogOpen && a.closeDialogHwnd != 0 {
+		procSetForegroundWindow.Call(a.closeDialogHwnd)
+	}
 	procInvalidateRect.Call(a.hwnd, 0, 0)
 }
 
@@ -1020,8 +1026,14 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmAppFullscreen:
 		a.setFullscreen(wParam != 0)
 		return 0
+	case wmAppResetCloseAction:
+		a.cfg.CloseAction = "ask"
+		return 0
 	case wmAppQuit:
 		a.quitting = true
+		if a.closeDialogOpen && a.closeDialogHwnd != 0 {
+			procPostMessageW.Call(a.closeDialogHwnd, wmAppForceCloseDialog, 0, 0)
+		}
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmClose:
@@ -1031,9 +1043,33 @@ func nativeWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procDestroyWindow.Call(hwnd)
 			return 0
 		}
+		if a.closeDialogOpen {
+			if a.closeDialogHwnd != 0 {
+				procSetForegroundWindow.Call(a.closeDialogHwnd)
+			}
+			return 0
+		}
 		action := a.cfg.CloseAction
 		if action == "ask" {
-			action = askCloseAction(a.iniPath)
+			a.hoverBtn = 0
+			procInvalidateRect.Call(hwnd, 0, 0)
+			a.closeDialogOpen = true
+			res := showCloseConfirmDialog(hwnd, a.iconSmall, &a.closeDialogHwnd)
+			a.closeDialogOpen = false
+			out := resolveCloseOutcome(res.Action, res.Checked)
+			if out.PersistAction != "" {
+				persistCloseAction(a.iniPath, out.PersistAction)
+			}
+			if out.InMemoryAction != "" {
+				a.cfg.CloseAction = out.InMemoryAction
+			}
+			action = out.Action
+		}
+		if action == "cancel" {
+			if a.chromium != nil {
+				a.chromium.Focus()
+			}
+			return 0
 		}
 		if action == "tray" {
 			logf("用户选择最小化到托盘继续运行（原生窗口隐藏）")
@@ -1250,7 +1286,8 @@ func runNativeDesktopApp(cfg appConfig, port int, url, iniPath, currentVer, prox
 		},
 		onReset: func() {
 			persistCloseAction(iniPath, "ask")
-			messageBox("已重置为关闭窗口时每次询问。", "光影TV")
+			procPostMessageW.Call(hwnd, wmAppResetCloseAction, 0, 0)
+			messageBox("已重置为关闭窗口时每次询问。", "光影 · LuminaTV")
 		},
 	}
 

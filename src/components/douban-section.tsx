@@ -22,7 +22,15 @@ import {
 } from '@/lib/douban-categories';
 import { DoubanCard } from './video-card';
 import { SmartImage } from './smart-image';
+import { columnsForDiscoverWidth } from '@/lib/grid-fill';
+import { sortFastVodSources } from '@/lib/latest-aggregate';
+import {
+  getPortalLatestSnapshot,
+  setPortalLatestSnapshot,
+  type PortalLatestSnapshot,
+} from '@/lib/smart-cache';
 import { ErrorState } from './states';
+import { useGridColumns } from './use-grid-columns';
 
 const LATEST_CATEGORY = '__latest__';
 const COMMENTARY_CATEGORY = '__commentary__';
@@ -34,6 +42,7 @@ const CATEGORIES = [
   { label: '动漫', value: '动漫' },
   { label: '综艺', value: '综艺' },
   { label: '纪录片', value: '纪录片' },
+  { label: '体育', value: '体育' },
   { label: '平台热播', value: PLATFORM_CATEGORY },
   { label: '最新入库', value: LATEST_CATEGORY },
   { label: '影视解说', value: COMMENTARY_CATEGORY },
@@ -57,6 +66,23 @@ const LATEST_TYPE_FILTERS = [
   { label: '动漫', match: (t: string) => /动漫|动画|番/.test(t) },
   { label: '综艺', match: (t: string) => /综艺|真人秀|脱口秀/.test(t) },
   { label: '纪录片', match: (t: string) => /纪录/.test(t) },
+  { label: '体育', match: (t: string) => /体育|足球|篮球|NBA|赛事|运动/.test(t) },
+];
+
+const SPORTS_TYPE_FILTERS = [
+  { label: '全部', match: () => true },
+  { label: '篮球', match: (t: string, title = '') => /篮球|NBA|CBA|WCBA/i.test(`${t} ${title}`) },
+  { label: 'NBA', match: (t: string, title = '') => /\bNBA\b/i.test(`${t} ${title}`) },
+  { label: 'CBA', match: (t: string, title = '') => /\b(?:CBA|WCBA)\b/i.test(`${t} ${title}`) },
+  { label: '足球', match: (t: string, title = '') => /足球|英超|西甲|欧冠|意甲|德甲|法甲|中超|亚冠/i.test(`${t} ${title}`) },
+  { label: '青少年', match: (t: string, title = '') => /青少年|U1\d|U2\d|少儿|青超|耐高|CHBL|NYBO/i.test(`${t} ${title}`) },
+  {
+    label: '其他赛事',
+    match: (t: string, title = '') =>
+      !/足球|英超|西甲|欧冠|意甲|德甲|法甲|中超|亚冠|篮球|NBA|CBA|WCBA|青少年|U1\d|U2\d|少儿|青超|耐高|CHBL|NYBO/i.test(
+        `${t} ${title}`
+      ),
+  },
 ];
 
 const GENRE_OPTIONS = [
@@ -185,6 +211,7 @@ function DoubanView({
   const [country, setCountry] = useState(initialCustomCategory?.countries ?? '');
   const [sort, setSort] = useState<'U' | 'T' | 'S' | 'R'>(initialCustomCategory?.sort ?? 'U');
   const [scoreRange, setScoreRange] = useState(initialCustomCategory?.scoreRange ?? '0,10');
+  const [sportsTab, setSportsTab] = useState<'discover' | 'matches'>('discover');
   const [savingHomeCat, setSavingHomeCat] = useState(false);
   const [homeCatName, setHomeCatName] = useState('');
 
@@ -212,7 +239,8 @@ function DoubanView({
     enabled:
       category !== LATEST_CATEGORY &&
       category !== COMMENTARY_CATEGORY &&
-      category !== PLATFORM_CATEGORY,
+      category !== PLATFORM_CATEGORY &&
+      !(category === '体育' && sportsTab === 'matches'),
     staleTime: 5 * 60_000,
   });
 
@@ -252,7 +280,10 @@ function DoubanView({
   };
 
   const isSubTab =
-    category === PLATFORM_CATEGORY || category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY;
+    category === PLATFORM_CATEGORY ||
+    category === LATEST_CATEGORY ||
+    category === COMMENTARY_CATEGORY ||
+    (category === '体育' && sportsTab === 'matches');
   const canReset = isSubTab ? subDirty : hasFilters || multiGenre;
 
   const suggestedCatName = useMemo(() => {
@@ -354,12 +385,23 @@ function DoubanView({
         </div>
       )}
 
+      {category === '体育' && (
+        <div className="mb-3 inline-flex items-center gap-1 bg-chip rounded-lg p-0.5 text-xs">
+          <TypeButton active={sportsTab === 'discover'} onClick={() => setSportsTab('discover')}>
+            体育影视（豆瓣）
+          </TypeButton>
+          <TypeButton active={sportsTab === 'matches'} onClick={() => setSportsTab('matches')}>
+            体育赛事回放（采集站）
+          </TypeButton>
+        </div>
+      )}
+
       {category === PLATFORM_CATEGORY ? (
         <PlatformHotView onPick={onPick} resetNonce={resetNonce} onDirtyChange={setSubDirty} />
-      ) : category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY ? (
+      ) : category === LATEST_CATEGORY || category === COMMENTARY_CATEGORY || (category === '体育' && sportsTab === 'matches') ? (
         <LatestSourcesView
           onPick={onPick}
-          mode={category === COMMENTARY_CATEGORY ? 'commentary' : 'latest'}
+          mode={category === COMMENTARY_CATEGORY ? 'commentary' : category === '体育' ? 'sports' : 'latest'}
           resetNonce={resetNonce}
           onDirtyChange={setSubDirty}
         />
@@ -627,12 +669,17 @@ function LatestSourcesView({
   onDirtyChange,
 }: {
   onPick: (title: string) => void;
-  mode?: 'latest' | 'commentary';
+  mode?: 'latest' | 'commentary' | 'sports';
   resetNonce: number;
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const [typeFilter, setTypeFilter] = useState('全部');
   const [qualityFilter, setQualityFilter] = useState<'all' | 'hd' | 'no-cam'>('all');
+
+  useEffect(() => {
+    setTypeFilter('全部');
+    setQualityFilter('all');
+  }, [mode]);
 
   useEffect(() => {
     if (resetNonce === 0) return;
@@ -670,33 +717,50 @@ function LatestSourcesView({
         return true;
       });
     // 优先使用健康且延迟最低的非成人主力源，避免前几位是成人源或慢源导致最新入库为空
-    return list.sort((a, b) => {
-      const ha = sourceHealth[a.key];
-      const hb = sourceHealth[b.key];
-      const scoreA = ha?.ok ? ha.ms || 1000 : ha ? 90_000 : 10_000;
-      const scoreB = hb?.ok ? hb.ms || 1000 : hb ? 90_000 : 10_000;
-      return scoreA - scoreB;
-    });
+    return sortFastVodSources(list, sourceHealth);
   }, [selectedKeys, customAPIs, envSources, sourceHealth, subscriptions, yellowFilter]);
 
+  const sourceLimit = mode === 'latest' ? 8 : mode === 'sports' ? 24 : 12;
   const sourceKeySig = activeSources
-    .slice(0, mode === 'commentary' ? 24 : 10)
+    .slice(0, sourceLimit)
     .map((s) => s.key)
     .join(',');
 
+  const [cachedSnap, setCachedSnap] = useState<(PortalLatestSnapshot & { needsBackgroundRefresh: boolean }) | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getPortalLatestSnapshot(mode, yellowFilter).then((snap) => {
+      if (active) setCachedSnap(snap);
+    });
+    return () => {
+      active = false;
+    };
+  }, [mode, yellowFilter]);
+
   const query = useInfiniteQuery({
     queryKey: ['latest-sources', mode, sourceKeySig, yellowFilter],
-    queryFn: ({ pageParam, signal }) => api.latest(activeSources, pageParam, yellowFilter, signal, mode),
+    queryFn: async ({ pageParam, signal }) => {
+      const slice = activeSources.slice(0, sourceLimit);
+      const res = await api.latest(slice, pageParam, yellowFilter, signal, mode);
+      if (pageParam === 1 && res.items.length > 0) {
+        void setPortalLatestSnapshot(mode, yellowFilter, res, sourceKeySig);
+      }
+      return res;
+    },
     initialPageParam: 1,
     getNextPageParam: (lastPage, allPages) => (lastPage.hasMore ? allPages.length + 1 : undefined),
     enabled: activeSources.length > 0,
     staleTime: 3 * 60_000,
+    placeholderData: (prev) => prev,
   });
 
   const allItems = useMemo(() => {
+    const pages = query.data?.pages;
+    if (!pages?.length) return cachedSnap?.items ?? [];
     const seen = new Set<string>();
     const list = [];
-    for (const page of query.data?.pages ?? []) {
+    for (const page of pages) {
       for (const item of page.items) {
         if (seen.has(item.title)) continue;
         seen.add(item.title);
@@ -704,15 +768,16 @@ function LatestSourcesView({
       }
     }
     return list;
-  }, [query.data]);
+  }, [query.data, cachedSnap]);
 
   const items = useMemo(() => {
+    const filterList = mode === 'sports' ? SPORTS_TYPE_FILTERS : LATEST_TYPE_FILTERS;
     const matcher =
       mode === 'commentary'
         ? () => true
-        : (LATEST_TYPE_FILTERS.find((f) => f.label === typeFilter)?.match ?? (() => true));
+        : (filterList.find((f) => f.label === typeFilter)?.match ?? (() => true));
     return allItems.filter((item) => {
-      if (!matcher(item.typeName || '')) return false;
+      if (!matcher(item.typeName || '', item.title)) return false;
       const r = item.remarks || '';
       if (qualityFilter === 'no-cam') return !CAM_RE.test(r);
       if (qualityFilter === 'hd') return !CAM_RE.test(r) && HD_RE.test(r);
@@ -728,21 +793,25 @@ function LatestSourcesView({
     );
   }
 
+  const activeFilters = mode === 'sports' ? SPORTS_TYPE_FILTERS : LATEST_TYPE_FILTERS;
+
   return (
     <div>
       <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 space-y-2 text-xs">
-        {mode === 'latest' ? (
+        {mode === 'latest' || mode === 'sports' ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1">
-              <span className="text-faint mr-1 shrink-0">分类：</span>
-              {LATEST_TYPE_FILTERS.map((f) => (
+              <span className="text-faint mr-1 shrink-0">{mode === 'sports' ? '赛事：' : '分类：'}</span>
+              {activeFilters.map((f) => (
                 <FilterTag key={f.label} active={typeFilter === f.label} onClick={() => setTypeFilter(f.label)}>
                   {f.label}
                 </FilterTag>
               ))}
             </div>
             <span className="text-[11px] text-faint">
-              按采集站实时入库时间倒序 · 已聚合前 {Math.min(activeSources.length, 10)} 个主力源
+              {mode === 'sports'
+                ? '自动聚合已启用源的「体育赛事 / 足球 / 篮球」分类 · 点击直接播放'
+                : `按采集站实时入库时间倒序 · 已聚合前 ${Math.min(activeSources.length, 8)} 个主力源`}
             </span>
           </div>
         ) : (
@@ -767,22 +836,32 @@ function LatestSourcesView({
         </div>
       </div>
 
-      {query.isError ? (
+      {query.isError && allItems.length === 0 ? (
         <ErrorState
-          message={mode === 'commentary' ? '影视解说拉取失败，请稍后重试' : '采集站最新入库拉取失败，请稍后重试'}
+          message={
+            mode === 'commentary'
+              ? '影视解说拉取失败，请稍后重试'
+              : mode === 'sports'
+                ? '体育赛事拉取失败，请稍后重试'
+                : '采集站最新入库拉取失败，请稍后重试'
+          }
           onRetry={() => void query.refetch()}
         />
-      ) : query.isLoading ? (
+      ) : query.isLoading && allItems.length === 0 ? (
         <GridSkeleton />
       ) : items.length === 0 ? (
         <p className="text-center text-sm text-faint py-10">
-          {mode === 'commentary' ? '当前已启用的点播源暂未包含影视解说分类' : '当前分类暂无最新入库影片'}
+          {mode === 'commentary'
+            ? '当前已启用的点播源暂未包含影视解说分类'
+            : mode === 'sports'
+              ? '当前已启用的点播源暂未包含体育赛事分类，可切换「体育影视（豆瓣）」观看'
+              : '当前分类暂无最新入库影片'}
         </p>
       ) : (
         <>
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
             {items.map((item) =>
-              mode === 'commentary' && item.sourceKey && item.vodId ? (
+              (mode === 'commentary' || mode === 'sports') && item.sourceKey && item.vodId ? (
                 <Link
                   key={item.id}
                   href={`/watch?source=${encodeURIComponent(item.sourceKey)}&id=${encodeURIComponent(item.vodId)}&index=0&title=${encodeURIComponent(item.title)}`}
@@ -813,11 +892,11 @@ function LatestSourcesView({
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-faint text-xs">
-                        影视解说
+                        {mode === 'sports' ? '体育赛事' : '影视解说'}
                       </div>
                     )}
                     <span className="absolute top-1.5 left-1.5 tag bg-accent/90 text-on-accent font-medium">
-                      解说
+                      {mode === 'sports' ? '赛事' : '解说'}
                     </span>
                     {item.remarks && (
                       <span className="absolute top-1.5 right-1.5 max-w-[65%] truncate tag bg-black/75 text-white font-medium">
@@ -1040,9 +1119,10 @@ function HotListView({ onPick }: { onPick: (title: string) => void }) {
 }
 
 function GridSkeleton() {
+  const cols = useGridColumns(columnsForDiscoverWidth, 8);
   return (
     <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5">
-      {Array.from({ length: 16 }).map((_, i) => (
+      {Array.from({ length: cols * 2 }).map((_, i) => (
         <div key={i}>
           <div className="aspect-[2/3] rounded-lg bg-chip animate-pulse" />
           <div className="h-3 mt-2 rounded bg-chip animate-pulse" />

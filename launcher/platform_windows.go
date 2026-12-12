@@ -92,9 +92,24 @@ func acquireSingleInstance() bool {
 }
 
 func messageBox(text, title string) {
-	t, _ := syscall.UTF16PtrFromString(title)
-	b, _ := syscall.UTF16PtrFromString(text)
-	procMessageBoxW.Call(0, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), 0x40|0x40000)
+	if title == "" {
+		title = "光影 · LuminaTV"
+	}
+	res := showDarkDialog(darkDialogSpec{
+		title:        title,
+		heading:      title,
+		body:         text,
+		primaryLabel: "知道了",
+		primaryValue: "ok",
+		cancelValue:  "ok",
+		allowCancel:  true,
+		badgeGlyph:   "i",
+	})
+	if res.Action == "" {
+		t, _ := syscall.UTF16PtrFromString(title)
+		b, _ := syscall.UTF16PtrFromString(text)
+		procMessageBoxW.Call(0, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), 0x40|0x40000)
+	}
 }
 
 // ---------- 防孤儿：任务对象 ----------

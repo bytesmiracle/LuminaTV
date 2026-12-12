@@ -121,30 +121,35 @@ func getScreenSize() (int, int) {
 }
 
 func confirmYesNo(text, title string) bool {
-	t, _ := syscall.UTF16PtrFromString(title)
-	b, _ := syscall.UTF16PtrFromString(text)
-	r, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), mbYesNo|mbIconQuestion|mbTopMost)
-	return r == idYes
+	if title == "" {
+		title = "光影 · LuminaTV"
+	}
+	res := showDarkDialog(darkDialogSpec{
+		title:          title,
+		heading:        title,
+		body:           text,
+		primaryLabel:   "确定",
+		primaryValue:   "yes",
+		secondaryLabel: "取消",
+		secondaryValue: "no",
+		cancelValue:    "no",
+		allowCancel:    true,
+		badgeGlyph:     "?",
+	})
+	return res.Action == "yes"
 }
 
-// askCloseAction 返回 "tray" 或 "exit"，并在用户选择记住时写回 ini
+// askCloseAction 返回 "tray" 或 "exit"，并在用户勾选“记住选择”时写回 ini
 func askCloseAction(iniPath string) string {
-	text := "关闭窗口后希望如何处理？\n\n" +
-		"• [是] 最小化到系统托盘（后台继续运行，局域网设备随时可看）\n" +
-		"• [否] 直接退出并停止服务\n" +
-		"• [取消] 最小化到托盘，并记住为默认选项"
-	t, _ := syscall.UTF16PtrFromString("光影TV (LuminaTV)")
-	b, _ := syscall.UTF16PtrFromString(text)
-	r, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), mbYesNoCancel|mbIconQuestion|mbTopMost)
-	switch r {
-	case idNo:
-		return "exit"
-	case idCancel:
-		persistCloseAction(iniPath, "tray")
-		return "tray"
-	default:
-		return "tray"
+	res := showCloseConfirmDialog(0, loadBrandTrayIcon(), nil)
+	out := resolveCloseOutcome(res.Action, res.Checked)
+	if out.PersistAction != "" {
+		persistCloseAction(iniPath, out.PersistAction)
 	}
+	if out.ShouldExit {
+		return "exit"
+	}
+	return "tray"
 }
 
 func openExternalURL(u string) {
