@@ -11,6 +11,11 @@ export default function GlobalError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  const errMsg = (error?.message || '').trim().slice(0, 220);
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const chromeMatch = /Chrome\/([\d.]+)/.exec(ua);
+  const webviewVer = chromeMatch ? `WebView Chromium ${chromeMatch[1]}` : '';
+
   return (
     <html lang="zh-CN">
       <body
@@ -29,23 +34,44 @@ export default function GlobalError({
           padding: 16,
         }}
       >
-        <p style={{ margin: 0, fontSize: 14 }}>应用发生严重错误，请刷新页面重试。</p>
-        <button
-          onClick={reset}
-          style={{
-            padding: '6px 16px',
-            borderRadius: 6,
-            border: '1px solid #2a3441',
-            background: '#151b26',
-            color: '#c9d1d9',
-            cursor: 'pointer',
-          }}
-        >
-          刷新
-        </button>
-        {/* digest 用于线上日志定位，不含敏感信息，展示无妨 */}
-        {error.digest && (
-          <p style={{ margin: 0, fontSize: 11, color: '#7a8ca6' }}>错误编号：{error.digest}</p>
+        <p style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>应用发生严重错误，请刷新页面重试。</p>
+        <div style={{ display: 'flex', gap: 10 }}>
+          <button
+            onClick={reset}
+            style={{
+              padding: '7px 18px',
+              borderRadius: 6,
+              border: '1px solid #f59e0b',
+              background: '#f59e0b',
+              color: '#0b101a',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            重试
+          </button>
+          <button
+            onClick={() => {
+              if (typeof window !== 'undefined') window.location.reload();
+            }}
+            style={{
+              padding: '7px 18px',
+              borderRadius: 6,
+              border: '1px solid #2a3441',
+              background: '#151b26',
+              color: '#c9d1d9',
+              cursor: 'pointer',
+            }}
+          >
+            刷新页面
+          </button>
+        </div>
+        {(errMsg || webviewVer || error.digest) && (
+          <div style={{ maxWidth: 520, fontSize: 11, color: '#7a8ca6', lineHeight: 1.5, wordBreak: 'break-word' }}>
+            {errMsg && <p style={{ margin: '4px 0 0' }}>详情：{errMsg}</p>}
+            {webviewVer && <p style={{ margin: '2px 0 0' }}>内核：{webviewVer}</p>}
+            {error.digest && <p style={{ margin: '2px 0 0' }}>错误编号：{error.digest}</p>}
+          </div>
         )}
       </body>
     </html>

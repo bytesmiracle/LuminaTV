@@ -148,7 +148,7 @@ export function createThrottledStorage(): ThrottledStorage {
       const previous = snapshot?.state ?? {};
       for (const key of new Set([...Object.keys(previous), ...Object.keys(next.state)])) {
         if (JSON.stringify(previous[key]) === JSON.stringify(next.state[key])) continue;
-        if (Object.hasOwn(next.state, key)) {
+        if (Object.prototype.hasOwnProperty.call(next.state, key)) {
           changes.set(key, next.state[key]);
           removed.delete(key);
         } else {

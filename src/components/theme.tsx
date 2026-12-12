@@ -28,7 +28,31 @@ export function useTheme(): ThemeContextValue {
 }
 
 function systemPrefersDark(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    );
+  } catch {
+    return true;
+  }
+}
+
+function safeReadTheme(): ThemeChoice {
+  try {
+    return (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function safeWriteTheme(choice: ThemeChoice): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, choice);
+  } catch {
+    /* 忽略受限 WebView 的存储异常 */
+  }
 }
 
 function apply(choice: ThemeChoice): 'light' | 'dark' {
@@ -44,23 +68,36 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [resolved, setResolved] = useState<'light' | 'dark'>('dark');
 
   useEffect(() => {
-    const stored = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
+    const stored = safeReadTheme();
     setThemeState(stored);
     setResolved(apply(stored));
 
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    let media: MediaQueryList | null = null;
+    try {
+      media = window.matchMedia('(prefers-color-scheme: dark)');
+    } catch {
+      return;
+    }
     const onChange = () => {
-      const current = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
+      const current = safeReadTheme();
       if (current === 'system') {
         setResolved(apply('system'));
       }
     };
-    media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
+    // 兼容 Android TV / 旧版 WebView（Chromium < 80 仅支持 addListener，调用 addEventListener 会直接抛 TypeError）
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', onChange);
+      return () => media?.removeEventListener('change', onChange);
+    }
+    if (typeof media.addListener === 'function') {
+      media.addListener(onChange);
+      return () => media?.removeListener(onChange);
+    }
   }, []);
 
   const setTheme = useCallback((t: ThemeChoice) => {
-    localStorage.setItem(STORAGE_KEY, t);
+    safeWriteTheme(t);
     setThemeState(t);
     setResolved(apply(t));
   }, []);

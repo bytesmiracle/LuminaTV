@@ -38,5 +38,13 @@
     "tailwindcss": "^3.4.15",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
-  }
+  },
+  "browserslist": [
+    "chrome >= 74",
+    "and_chr >= 74",
+    "safari >= 13.1",
+    "ios_saf >= 13.1",
+    "firefox >= 78",
+    "edge >= 79"
+  ]
 }
