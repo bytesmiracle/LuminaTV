@@ -17,6 +17,7 @@ import { EmptyState, LoadingState } from '@/components/states';
 import { enqueueBatchDownloads, enqueueDownload } from '@/components/download-manager';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
+import { useTvMode } from '@/components/tv-shell';
 import { useMiniPlayerStore } from '@/lib/mini-player';
 import { useLiveProbe, type ProbeResult } from '@/components/use-live-probe';
 import {
@@ -88,6 +89,8 @@ function formatShortProbeBadge(r: ProbeResult | undefined): {
  */
 export default function ShortsPage() {
   const store = useAppStore();
+  const tvActive = useTvMode();
+  const tvBackPressRef = useRef(0);
   const { toast } = useToast();
   const { results: probeResults, progress: probeProgress, probe: probeShorts, cancel: cancelProbe, isProbing } = useLiveProbe();
 
@@ -760,8 +763,29 @@ export default function ShortsPage() {
       const lower = key.toLowerCase();
 
       if (key === 'Escape') {
+        if (tvActive && document.fullscreenElement) return;
         e.preventDefault();
         e.stopPropagation();
+        if (tvActive) {
+          if (episodeDrawerOpen) {
+            setEpisodeDrawerOpen(false);
+            return;
+          }
+          if (sourceDrawerOpen) {
+            setSourceDrawerOpen(false);
+            return;
+          }
+          const now = Date.now();
+          if (now - tvBackPressRef.current < 2500) {
+            tvBackPressRef.current = 0;
+            setActiveIndex(null);
+            setRestoredShort(null);
+          } else {
+            tvBackPressRef.current = now;
+            toast('再按一次返回键退出短剧播放', 'info');
+          }
+          return;
+        }
         minimizeToMiniPlayer();
       } else if (e.altKey && key === 'ArrowLeft') {
         e.preventDefault();
@@ -782,15 +806,23 @@ export default function ShortsPage() {
       } else if (key === 'ArrowLeft') {
         e.preventDefault();
         e.stopPropagation();
-        const v = videoRef.current;
-        if (v) v.currentTime = Math.max(0, (v.currentTime || 0) - 5);
+        if (tvActive && !document.fullscreenElement && currentEpisodes && currentEpisodes.length > 1) {
+          setEpisodeIndex((ep) => Math.max(0, ep - 1));
+        } else {
+          const v = videoRef.current;
+          if (v) v.currentTime = Math.max(0, (v.currentTime || 0) - 5);
+        }
       } else if (key === 'ArrowRight') {
         e.preventDefault();
         e.stopPropagation();
-        const v = videoRef.current;
-        if (v) {
-          const cap = Number.isFinite(v.duration) ? v.duration : (v.currentTime || 0) + 5;
-          v.currentTime = Math.min(cap, (v.currentTime || 0) + 5);
+        if (tvActive && !document.fullscreenElement && currentEpisodes && currentEpisodes.length > 1) {
+          setEpisodeIndex((ep) => Math.min(currentEpisodes.length - 1, ep + 1));
+        } else {
+          const v = videoRef.current;
+          if (v) {
+            const cap = Number.isFinite(v.duration) ? v.duration : (v.currentTime || 0) + 5;
+            v.currentTime = Math.min(cap, (v.currentTime || 0) + 5);
+          }
         }
       } else if (key === 'ArrowDown' || lower === 'j') {
         e.preventDefault();
@@ -800,6 +832,15 @@ export default function ShortsPage() {
         e.preventDefault();
         e.stopPropagation();
         goPrev();
+      } else if (tvActive && key === 'Enter' && !(target?.closest('button'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        const v = videoRef.current;
+        if (!document.fullscreenElement && v?.requestFullscreen) {
+          void v.requestFullscreen().catch(() => togglePlayPause());
+        } else {
+          togglePlayPause();
+        }
       } else if (key === ' ' || e.code === 'Space') {
         e.preventDefault();
         e.stopPropagation();
@@ -828,7 +869,7 @@ export default function ShortsPage() {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [current, currentEpisodes, goNext, goPrev, minimizeToMiniPlayer, togglePlayPause]);
+  }, [current, currentEpisodes, goNext, goPrev, minimizeToMiniPlayer, togglePlayPause, tvActive, episodeDrawerOpen, sourceDrawerOpen, toast]);
 
   // 挂载弹窗内当前视频流（支持多集短剧切换 + HLS 多线程预取 / MP4 Range 并发加速 + 自动代理兜底 + 多源故障自动切换）
   const activeDramaId = current?.id ?? '';
@@ -1188,6 +1229,7 @@ export default function ShortsPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {!tvActive && (
               <div className="relative w-44 sm:w-52">
                 <input
                   type="text"
@@ -1207,16 +1249,33 @@ export default function ShortsPage() {
                   </button>
                 )}
               </div>
+              )}
+
+              {tvActive && (
+                <button
+                  type="button"
+                  data-tv-focus="1"
+                  onClick={() => window.dispatchEvent(new CustomEvent('lumina:open-tv-search', { detail: { scope: 'vod' } }))}
+                  className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+                >
+                  遥控搜片
+                </button>
+              )}
 
               <button
                 type="button"
+                data-tv-focus="1"
                 onClick={() => void loadFeed(page >= 6 ? 1 : page + 1, false, { forceNetwork: true })}
-                className="btn-ghost btn-sm text-xs border border-line/70"
+                className={cn(
+                  'btn-ghost border border-line/70',
+                  tvActive ? 'px-4 py-2 text-sm' : 'btn-sm text-xs'
+                )}
                 title="翻页拉取下一批全新内容"
               >
                 换一批
               </button>
 
+              {!tvActive && (
               <button
                 type="button"
                 onClick={() => setFeedBoxOpen((v) => !v)}
@@ -1227,6 +1286,7 @@ export default function ShortsPage() {
               >
                 自定义源
               </button>
+              )}
             </div>
           </div>
 
@@ -1518,7 +1578,10 @@ export default function ShortsPage() {
             else if (end - start > 50) goPrev();
           }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) minimizeToMiniPlayer();
+            if (e.target === e.currentTarget) {
+              if (tvActive) closeModalCompletely();
+              else minimizeToMiniPlayer();
+            }
           }}
         >
           <div className="relative h-[84vh] max-h-[800px] w-full max-w-[520px] flex items-center justify-center gap-3">
@@ -1578,14 +1641,16 @@ export default function ShortsPage() {
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <PlaybackAccelBadge state={accelState} compact onOpenChange={setAccelOpen} />
-                  <button
-                    type="button"
-                    onClick={minimizeToMiniPlayer}
-                    className="px-2.5 py-1 rounded-full bg-black/50 hover:bg-black/80 text-white/90 text-[11px] transition-colors"
-                    title="缩小为可拖拽悬浮小窗 (Esc)"
-                  >
-                    悬浮小窗
-                  </button>
+                  {!tvActive && (
+                    <button
+                      type="button"
+                      onClick={minimizeToMiniPlayer}
+                      className="px-2.5 py-1 rounded-full bg-black/50 hover:bg-black/80 text-white/90 text-[11px] transition-colors"
+                      title="缩小为可拖拽悬浮小窗 (Esc)"
+                    >
+                      悬浮小窗
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeModalCompletely}
@@ -2012,6 +2077,14 @@ export default function ShortsPage() {
           </div>
 
           {/* 底部键盘快捷键提示条 */}
+          {tvActive ? (
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 mt-2.5 text-xs text-white/75">
+              <span><kbd className="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono">OK / Enter</kbd> 进入全屏 / 暂停</span>
+              <span><kbd className="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono">↑ ↓</kbd> 上/下一部</span>
+              <span><kbd className="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono">← →</kbd> {currentEpisodes && currentEpisodes.length > 1 ? '小窗切集 / 全屏快进退' : '快退/快进5s'}</span>
+              <span><kbd className="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono">返回 / Esc</kbd> 退全屏 / 双按退出</span>
+            </div>
+          ) : (
           <div className="hidden sm:flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-2.5 text-[11px] text-white/60">
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">Space</kbd> 暂停/播放</span>
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">← →</kbd> 快退/进5s</span>
@@ -2026,6 +2099,7 @@ export default function ShortsPage() {
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">F</kbd> 全屏</span>
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">Esc</kbd> 悬浮小窗</span>
           </div>
+          )}
         </div>
         );
       })()}

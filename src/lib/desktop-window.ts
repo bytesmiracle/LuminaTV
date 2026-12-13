@@ -26,8 +26,13 @@ function getWin(): LuminaDesktopWindow | undefined {
   return typeof window !== 'undefined' ? (window as LuminaDesktopWindow) : undefined;
 }
 
-/** 是否运行在 LuminaTV 原生桌面 WebView2 宿主中 */
+function isTvDomActive(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.tv === '1';
+}
+
+/** 是否运行在 LuminaTV 原生桌面 WebView2 宿主中（TV 大屏模式下强制单屏全屏播放，不弹桌面多窗） */
 export function isDesktopApp(): boolean {
+  if (isTvDomActive()) return false;
   const w = getWin();
   return Boolean(w?.__luminaDesktop && typeof w.chrome?.webview?.postMessage === 'function');
 }
@@ -83,8 +88,9 @@ export interface OpenPlayerWindowOptions {
   topmost?: boolean;
 }
 
-/** 打开或复用独立 OS 播放器窗口（桌面端走原生独立 HWND；普通浏览器回退 popup 弹窗） */
+/** 打开或复用独立 OS 播放器窗口（桌面端走原生独立 HWND；TV 模式下禁用，改走单屏全屏播放） */
 export function openPlayerWindow(opts: OpenPlayerWindowOptions): boolean {
+  if (isTvDomActive()) return false;
   if (
     postDesktopMessage({
       type: 'open_popup',

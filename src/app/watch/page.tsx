@@ -38,6 +38,7 @@ import {
 } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
 import { WindowControls } from '@/components/window-controls';
+import { useTvMode } from '@/components/tv-shell';
 import { useAuth } from '@/components/auth';
 import { isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
 import { useMiniPlayerStore } from '@/lib/mini-player';
@@ -116,6 +117,61 @@ function WatchContent() {
   const [miniWindowMode, setMiniWindowMode] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const tvActive = useTvMode();
+  const tvBackPressRef = useRef(0);
+  const [tvOsd, setTvOsd] = useState('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [tvBarVisible, setTvBarVisible] = useState(true);
+  const tvOsdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tvBarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showTvOsd = useCallback((msg: string) => {
+    setTvOsd(msg);
+    if (tvOsdTimerRef.current) clearTimeout(tvOsdTimerRef.current);
+    tvOsdTimerRef.current = setTimeout(() => setTvOsd(''), 2400);
+  }, []);
+
+  const pokeTvBar = useCallback((autoHideMs = 4500) => {
+    setTvBarVisible(true);
+    if (tvBarTimerRef.current) clearTimeout(tvBarTimerRef.current);
+    if (autoHideMs > 0) {
+      tvBarTimerRef.current = setTimeout(() => {
+        if (document.fullscreenElement) {
+          const bar = document.querySelector<HTMLElement>('[data-tv-watch-bar="1"]');
+          if (!bar?.contains(document.activeElement)) {
+            setTvBarVisible(false);
+          }
+        }
+      }, autoHideMs);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFs = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setIsFullscreen(fs);
+      if (fs) {
+        setTvBarVisible(false);
+        (document.activeElement as HTMLElement | null)?.blur();
+      } else {
+        setTvBarVisible(true);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  useEffect(() => {
+    if (tvActive) {
+      setSidebarOpen(false);
+      // 刚进入 TV 播放页时清空残留焦点，保证初始处于「纯观影态」
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
+    return () => {
+      if (tvOsdTimerRef.current) clearTimeout(tvOsdTimerRef.current);
+      if (tvBarTimerRef.current) clearTimeout(tvBarTimerRef.current);
+    };
+  }, [tvActive]);
   const [miniHover, setMiniHover] = useState(true);
   const miniHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [failoverState, setFailoverState] = useState<{ status: 'idle' | 'switching' | 'exhausted'; reason?: string }>({
@@ -652,9 +708,161 @@ function WatchContent() {
     [markKey, toast]
   );
 
-  // 键盘快捷键：Esc 缩小到悬浮小窗（未打开子弹窗时）、Alt+←/→ 切集
+  // 键盘快捷键：TV 模式走捕获阶段 3 状态互斥机（纯观影态 / 底部遥控栏态 / 右侧抽屉态），彻底隔离冲突
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const inInput =
+        activeEl &&
+        (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+
+      if (tvActive && !inInput && !switchOpen && !skipPanelOpen) {
+        const barEl = document.querySelector<HTMLElement>('[data-tv-watch-bar="1"]');
+        const asideEl = document.querySelector<HTMLElement>('[data-tv-watch-aside="1"]');
+        const inSidebar = Boolean(asideEl && activeEl && asideEl.contains(activeEl));
+        const inBottomBar = Boolean(barEl && activeEl && barEl.contains(activeEl));
+
+        // ── 状态 C：右侧选集 / 换源抽屉已打开 ──
+        if (sidebarOpen) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setSidebarOpen(false);
+            (document.activeElement as HTMLElement | null)?.blur();
+            return;
+          }
+          if (!inSidebar && (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+            const firstItem = asideEl?.querySelector<HTMLElement>('button:not([disabled])');
+            if (firstItem) {
+              e.preventDefault();
+              e.stopPropagation();
+              firstItem.focus();
+            }
+          }
+          return;
+        }
+
+        // ── 状态 B：底部遥控菜单栏已聚焦 ──
+        if (inBottomBar && barEl) {
+          const btns = Array.from(barEl.querySelectorAll<HTMLElement>('button[data-tv-focus="1"]:not([disabled])'));
+          const idx = btns.indexOf(activeEl as HTMLElement);
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            const prev = btns[(idx - 1 + btns.length) % btns.length];
+            prev?.focus();
+            pokeTvBar();
+            return;
+          }
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            e.stopPropagation();
+            const next = btns[(idx + 1) % btns.length];
+            next?.focus();
+            pokeTvBar();
+            return;
+          }
+          if (e.key === 'ArrowUp' || e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            (document.activeElement as HTMLElement | null)?.blur();
+            if (document.fullscreenElement) setTvBarVisible(false);
+            return;
+          }
+          if (e.key === 'Enter') {
+            e.stopPropagation();
+            return;
+          }
+          return;
+        }
+
+        // ── 状态 A：纯观影态（画面焦点） ──
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          setTvBarVisible(true);
+          setTimeout(() => {
+            const b = document.querySelector<HTMLElement>('[data-tv-watch-bar="1"] button[data-tv-focus="1"]');
+            b?.focus();
+          }, 20);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          setRightTab('episodes');
+          setSidebarOpen(true);
+          showTvOsd('选集列表 · 按返回收起');
+          setTimeout(() => {
+            const aside = document.querySelector<HTMLElement>('[data-tv-watch-aside="1"]');
+            const btn = aside?.querySelector<HTMLElement>('button:not([disabled])');
+            btn?.focus();
+          }, 40);
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const apiRef = playerApiRef.current;
+          if (apiRef) {
+            e.preventDefault();
+            e.stopPropagation();
+            const delta = e.key === 'ArrowRight' ? 15 : -15;
+            const cur = apiRef.getCurrentTime();
+            const dur = apiRef.getDuration();
+            const target = Math.max(0, dur > 0 ? Math.min(dur - 1, cur + delta) : cur + delta);
+            apiRef.seek(target);
+            showTvOsd(`${delta > 0 ? '快进 15 秒' : '快退 15 秒'} · ${formatTime(target)}${dur > 0 ? ` / ${formatTime(dur)}` : ''}`);
+          }
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!document.fullscreenElement && typeof document.documentElement.requestFullscreen === 'function') {
+            void document.documentElement
+              .requestFullscreen()
+              .then(() => showTvOsd('已进入全屏 · OK 暂停/继续 · ↓ 菜单 · 返回退出全屏'))
+              .catch(() => {
+                const pausedNow = playerApiRef.current?.togglePlay();
+                showTvOsd(pausedNow ? '已暂停 · 按 OK 继续' : '继续播放');
+              });
+          } else {
+            const pausedNow = playerApiRef.current?.togglePlay();
+            showTvOsd(pausedNow ? '已暂停 · 按 OK 继续' : '继续播放');
+          }
+          return;
+        }
+        if (e.key === ' ' || e.code === 'Space') {
+          e.preventDefault();
+          e.stopPropagation();
+          const pausedNow = playerApiRef.current?.togglePlay();
+          showTvOsd(pausedNow ? '已暂停' : '继续播放');
+          return;
+        }
+        if (e.key === 'f' || e.key === 'F') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (document.fullscreenElement) {
+            void document.exitFullscreen().catch(() => {});
+          } else {
+            void document.documentElement.requestFullscreen?.().catch(() => {});
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          if (document.fullscreenElement) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const now = Date.now();
+          if (now - tvBackPressRef.current < 2500) {
+            closeAndStop();
+          } else {
+            tvBackPressRef.current = now;
+            toast('再按一次返回键退出播放', 'info');
+          }
+          return;
+        }
+      }
+
       if (e.key === 'Escape' && !switchOpen && !skipPanelOpen) {
         if (document.fullscreenElement) return;
         e.preventDefault();
@@ -670,9 +878,9 @@ function WatchContent() {
         goEpisode(currentIndex + 1);
       }
     };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, [currentIndex, episodes.length, goEpisode, minimizeToFloat, switchOpen, skipPanelOpen]);
+    document.addEventListener('keydown', handler, true);
+    return () => document.removeEventListener('keydown', handler, true);
+  }, [currentIndex, episodes.length, goEpisode, minimizeToFloat, switchOpen, skipPanelOpen, tvActive, sidebarOpen, closeAndStop, toast, showTvOsd, pokeTvBar]);
 
   const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
 
@@ -735,21 +943,29 @@ function WatchContent() {
       aria-label={`正在播放 ${videoTitle}`}
       className={cn(
         'outline-none focus:outline-none',
-        standaloneWin
+        standaloneWin || tvActive
           ? 'fixed inset-0 z-50 flex flex-col bg-black overflow-hidden'
           : 'fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-black/82 backdrop-blur-md animate-fade-in'
       )}
       onClick={(e) => {
-        if (!standaloneWin && e.target === e.currentTarget) {
+        if (!standaloneWin && !tvActive && e.target === e.currentTarget) {
           minimizeToFloat();
         }
       }}
     >
+      {tvActive && tvOsd && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed top-7 left-1/2 -translate-x-1/2 z-[70] px-5 py-2.5 rounded-2xl bg-black/80 border border-accent/60 text-white text-base font-semibold shadow-2xl backdrop-blur-md"
+        >
+          {tvOsd}
+        </div>
+      )}
       {/* 居中点播剧场大窗 / 桌面端无头独立窗口（支持大窗 ↔ 置顶小窗无缝切换） */}
       <div
         className={cn(
           'flex flex-col bg-surface overflow-hidden overscroll-contain',
-          standaloneWin
+          standaloneWin || tvActive
             ? 'w-full h-full rounded-none border-0'
             : 'w-full max-w-[1320px] max-h-[94vh] rounded-2xl border border-line/80 shadow-2xl'
         )}
@@ -769,7 +985,7 @@ function WatchContent() {
           className={cn(
             'shrink-0 flex items-center justify-between gap-2 px-4 py-2.5 border-b border-line bg-surface-raised select-none',
             standaloneWin && 'cursor-grab active:cursor-grabbing',
-            miniWindowMode && 'hidden'
+            (miniWindowMode || tvActive) && 'hidden'
           )}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -915,7 +1131,7 @@ function WatchContent() {
             'flex-1 min-h-0',
             miniWindowMode
               ? 'flex flex-col overflow-hidden bg-black'
-              : standaloneWin
+              : standaloneWin || tvActive
                 ? 'flex flex-row overflow-hidden bg-black'
                 : 'grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_350px] overflow-y-auto lg:overflow-hidden scrollbar-thin'
           )}
@@ -924,7 +1140,7 @@ function WatchContent() {
           <div
             className={cn(
               'flex flex-col min-w-0',
-              miniWindowMode || standaloneWin
+              miniWindowMode || standaloneWin || tvActive
                 ? 'flex-1 min-h-0 h-full overflow-hidden bg-black'
                 : 'bg-black/20 lg:overflow-y-auto scrollbar-thin'
             )}
@@ -936,7 +1152,7 @@ function WatchContent() {
               onMouseLeave={miniWindowMode ? () => setMiniHover(false) : undefined}
               className={cn(
                 'relative w-full bg-black overflow-hidden',
-                miniWindowMode || standaloneWin ? 'flex-1 min-h-0' : 'aspect-video shrink-0'
+                miniWindowMode || standaloneWin || tvActive ? 'flex-1 min-h-0' : 'aspect-video shrink-0'
               )}
             >
               {miniWindowMode && (
@@ -1124,7 +1340,92 @@ function WatchContent() {
               )}
             </div>
 
-            {/* 播放器下方精简控制栏 */}
+            {/* 播放器下方精简控制栏：TV 模式显示专属遥控器快捷条，PC 模式保留完整功能条 */}
+            {tvActive ? (
+              <div
+                data-tv-watch-bar="1"
+                className={cn(
+                  'shrink-0 px-5 py-2.5 border-t border-white/10 bg-black/90 flex flex-wrap items-center justify-between gap-3 transition-all',
+                  isFullscreen && !tvBarVisible && 'hidden',
+                  isFullscreen && tvBarVisible && 'fixed bottom-0 inset-x-0 z-[65] backdrop-blur-md bg-black/85'
+                )}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-accent shrink-0" />
+                  <span className="text-sm font-semibold text-white truncate max-w-[300px]">{videoTitle}</span>
+                  {source?.name && (
+                    <span className="text-xs px-2 py-0.5 rounded bg-white/10 text-white/75 shrink-0">
+                      {source.name}
+                    </span>
+                  )}
+                  {episodes.length > 1 && (
+                    <span className="text-xs text-accent shrink-0 tabular-nums">
+                      第 {currentIndex + 1}/{episodes.length} 集
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => {
+                      const pausedNow = playerApiRef.current?.togglePlay();
+                      showTvOsd(pausedNow ? '已暂停' : '继续播放');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium"
+                  >
+                    暂停/播放
+                  </button>
+                  <button
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => {
+                      if (document.fullscreenElement) {
+                        void document.exitFullscreen().catch(() => {});
+                      } else {
+                        void document.documentElement.requestFullscreen?.().catch(() => {});
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-accent text-on-accent text-xs font-semibold"
+                  >
+                    {isFullscreen ? '退出全屏' : '进入全屏'}
+                  </button>
+                  <button
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => {
+                      setRightTab('episodes');
+                      setSidebarOpen((v) => (rightTab === 'episodes' ? !v : true));
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium"
+                  >
+                    选集
+                  </button>
+                  <button
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => {
+                      setRightTab('sources');
+                      setSidebarOpen((v) => (rightTab === 'sources' ? !v : true));
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium"
+                  >
+                    换源
+                  </button>
+                  <button
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={closeAndStop}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-danger-solid text-white text-xs font-medium"
+                  >
+                    退出播放
+                  </button>
+                </div>
+                <span className="hidden lg:inline text-xs text-white/60">
+                  OK 全屏/暂停 · ←/→ ±15s · ↓ 选底部按钮 · ↑ 选集 · 返回退出
+                </span>
+              </div>
+            ) : (
             <div className={cn('shrink-0 px-4 py-2.5 border-t border-line/60 bg-surface-raised/60 flex flex-wrap items-center gap-2.5', miniWindowMode && 'hidden')}>
               <button
                 type="button"
@@ -1197,6 +1498,7 @@ function WatchContent() {
                 空格 暂停 · ←/→ 5s · F 全屏 · Alt+←/→ 切集 · Esc 缩为小窗
               </span>
             </div>
+            )}
 
             <div className="px-4">
               <SkipMarkPanel
@@ -1223,12 +1525,13 @@ function WatchContent() {
 
           {/* 右侧侧边控制栏：选集 / 换源 / 简介 */}
           <aside
+            data-tv-watch-aside="1"
             className={cn(
               'border-line bg-surface-raised/60 flex flex-col overflow-hidden',
-              standaloneWin
-                ? 'w-[285px] shrink-0 border-l h-full'
+              standaloneWin || tvActive
+                ? 'w-[300px] shrink-0 border-l h-full'
                 : 'lg:border-l border-t lg:border-t-0 min-h-[320px] lg:min-h-0 lg:h-full',
-              (miniWindowMode || (standaloneWin && !sidebarOpen)) && 'hidden'
+              (miniWindowMode || ((standaloneWin || tvActive) && !sidebarOpen)) && 'hidden'
             )}
           >
             {/* 三栏分段切换头 */}

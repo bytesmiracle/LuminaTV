@@ -27,6 +27,7 @@ import {
   type MusicTrack,
 } from '@/lib/music-providers';
 import { useMusicStore, type MusicQuality } from '@/lib/music-store';
+import { useTvMode } from '@/components/tv-shell';
 import { cn, formatTime } from '@/lib/utils';
 
 type ChartTab =
@@ -192,6 +193,16 @@ export default function MusicPage() {
   const activeLxScriptId = useMusicStore((s) => s.activeLxScriptId);
   const lxPriority = useMusicStore((s) => s.lxPriority);
   const playTrack = useMusicStore((s) => s.playTrack);
+  const setPlaying = useMusicStore((s) => s.setPlaying);
+  const playNext = useMusicStore((s) => s.playNext);
+  const playPrev = useMusicStore((s) => s.playPrev);
+  const tvActive = useTvMode();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const q = new URLSearchParams(window.location.search).get('q') || '';
+    if (q) setActiveQuery(q);
+  }, []);
   const toggleFavorite = useMusicStore((s) => s.toggleFavorite);
   const setQuality = useMusicStore((s) => s.setQuality);
   const setCustomMusicApi = useMusicStore((s) => s.setCustomMusicApi);
@@ -554,7 +565,107 @@ export default function MusicPage() {
   }, [openMvPlayer]);
 
   useBodyScrollLock(Boolean(activeMv));
-  useFocusTrap(Boolean(activeMv), mvPanelRef, { onEscape: minimizeMvToFloating });
+  useFocusTrap(Boolean(activeMv), mvPanelRef, {
+    onEscape: () => {
+      if (tvActive) {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+          return;
+        }
+        setActiveMv(null);
+        return;
+      }
+      minimizeMvToFloating();
+    },
+  });
+
+  // TV 模式：打开 MV 时聚焦到播放容器而非顶部按钮，确保 OK 进全屏、←/→ 快进退、↑/↓ 切 MV 立即生效
+  useEffect(() => {
+    if (!tvActive || !activeMv) return;
+    const t = setTimeout(() => {
+      mvPanelRef.current?.focus();
+    }, 60);
+    return () => clearTimeout(t);
+  }, [tvActive, activeMv?.id]);
+
+  // TV 模式：高清 MV 遥控器播放控制（捕获阶段，与空间导航零冲突）
+  useEffect(() => {
+    if (!tvActive || !activeMv) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const onBtn = Boolean(target?.closest('button, a'));
+      const vid = mvVideoRef.current;
+
+      if (e.key === 'Escape' || e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        } else {
+          setActiveMv(null);
+        }
+        return;
+      }
+
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        } else {
+          void (mvPanelRef.current || vid)?.requestFullscreen?.().catch(() => {});
+        }
+        return;
+      }
+
+      if (e.key === ' ' || e.key === 'Spacebar') {
+        if (!onBtn && vid) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (vid.paused) void vid.play().catch(() => {});
+          else vid.pause();
+        }
+        return;
+      }
+
+      if (e.key === 'Enter' && !onBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!document.fullscreenElement) {
+          void (mvPanelRef.current || vid)?.requestFullscreen?.().catch(() => {});
+        } else if (vid) {
+          if (vid.paused) void vid.play().catch(() => {});
+          else vid.pause();
+        }
+        return;
+      }
+
+      if (!onBtn && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && vid) {
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = e.key === 'ArrowLeft' ? -10 : 10;
+        const maxDur = Number.isFinite(vid.duration) ? vid.duration : Infinity;
+        vid.currentTime = Math.max(0, Math.min(maxDur, vid.currentTime + delta));
+        return;
+      }
+
+      if (!onBtn && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && mvItems.length > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        const curIdx = mvItems.findIndex((m) => m.id === activeMv.id);
+        const delta = e.key === 'ArrowUp' ? -1 : 1;
+        const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + mvItems.length) % mvItems.length;
+        const nextItem = mvItems[nextIdx];
+        if (nextItem) void openMvPlayer(nextItem);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [tvActive, activeMv, mvItems, openMvPlayer]);
 
   const loadChart = useCallback(async (tab: ChartTab) => {
     if (tab === 'mv') {
@@ -811,6 +922,416 @@ export default function MusicPage() {
     !activeQuery && activeTab !== 'radio' && activeTab !== 'artists' && activeTab !== 'mv'
       ? tracks.slice(0, 5)
       : [];
+
+  if (tvActive) {
+    const tvTabs: ChartTab[] = ['douyin', 'hot', 'new', 'classic', 'west', 'jpkr', 'bilibili', 'mv', 'radio', 'favorites'];
+    let activeLyricIdx = -1;
+    for (let i = 0; i < lyrics.length; i++) {
+      if (lyrics[i].time <= currentTime + 0.25) activeLyricIdx = i;
+      else break;
+    }
+    const visibleLyrics =
+      lyrics.length > 0
+        ? lyrics.slice(Math.max(0, activeLyricIdx - 2), Math.max(0, activeLyricIdx - 2) + 7)
+        : [];
+    const tvCover = currentTrack
+      ? resolvedCover || currentTrack.coverUrl
+        ? `/api/music/pic?url=${encodeURIComponent(resolvedCover || currentTrack.coverUrl || '')}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}`
+        : ''
+      : '';
+
+    return (
+      <div className="h-screen overflow-hidden flex flex-col bg-surface px-6 py-5 gap-4">
+        <Header showSearch={false} />
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {tvTabs.map((t) => {
+              const active = activeTab === t;
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  data-tv-focus="1"
+                  onClick={() => {
+                    setActiveQuery('');
+                    setActiveTab(t);
+                  }}
+                  className={cn(
+                    'px-4 py-2 rounded-xl text-sm font-medium transition-all',
+                    active ? 'bg-accent text-on-accent font-semibold shadow-md' : 'bg-chip text-muted hover:text-content'
+                  )}
+                >
+                  {CHART_META[t].label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-tv-focus="1"
+              onClick={() => window.dispatchEvent(new CustomEvent('lumina:open-tv-search', { detail: { scope: 'music' } }))}
+              className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+            >
+              {activeTab === 'mv' ? '遥控搜 MV' : '遥控搜歌'}
+            </button>
+            {activeTab !== 'mv' && tracks.length > 0 && (
+              <button
+                type="button"
+                data-tv-focus="1"
+                onClick={() => playTrack(tracks[0], tracks)}
+                className="btn-primary px-5 py-2 text-sm font-semibold"
+              >
+                播放全部 ({tracks.length})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {activeTab === 'mv' ? (
+          <div className="flex-1 flex flex-col min-h-0 gap-3 overflow-hidden">
+            {/* MV 模式与地区筛选条 */}
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {MV_MODES.map((m) => {
+                  const active = mvMode === m.id && !activeQuery;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-tv-focus="1"
+                      onClick={() => {
+                        setActiveQuery('');
+                        setMvMode(m.id);
+                      }}
+                      className={cn(
+                        'px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all',
+                        active ? 'bg-accent text-on-accent font-semibold' : 'bg-chip text-muted hover:text-content'
+                      )}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {MV_AREAS.map((area) => {
+                  const active = mvArea === area && !activeQuery;
+                  return (
+                    <button
+                      key={area}
+                      type="button"
+                      data-tv-focus="1"
+                      onClick={() => {
+                        setActiveQuery('');
+                        setMvArea(area);
+                      }}
+                      className={cn(
+                        'px-3 py-1 rounded-lg text-xs transition-all',
+                        active ? 'bg-accent text-on-accent font-semibold' : 'bg-chip/80 text-muted hover:text-content'
+                      )}
+                    >
+                      {area}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* MV 大屏海报网格 */}
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+              {mvLoading && mvItems.length === 0 ? (
+                <LoadingState label="正在加载高清 MV..." />
+              ) : mvItems.length === 0 ? (
+                <EmptyState title="暂无高清 MV" description="请切换上方分类或地区查看" />
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 pb-4">
+                    {mvItems.map((mv) => (
+                      <button
+                        key={mv.id}
+                        type="button"
+                        data-tv-focus="1"
+                        onClick={() => void openMvPlayer(mv)}
+                        className="card group text-left rounded-2xl overflow-hidden bg-surface-raised/60 border border-line/70 flex flex-col"
+                      >
+                        <div className="relative aspect-video w-full bg-chip overflow-hidden">
+                          {mv.coverUrl && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={`/api/music/pic?url=${encodeURIComponent(mv.coverUrl)}`}
+                              alt={mv.name}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+                          {mv.durationMs > 0 && (
+                            <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[11px] text-white tabular-nums">
+                              {formatMvDuration(mv.durationMs)}
+                            </span>
+                          )}
+                          {mv.playCount > 0 && (
+                            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-[11px] text-white/90 tabular-nums">
+                              ▶ {formatPlayCount(mv.playCount)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-3 min-w-0">
+                          <div className="text-sm font-semibold text-content truncate">{mv.name}</div>
+                          <div className="text-xs text-faint truncate mt-0.5">{mv.artist}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                  {mvHasMore && (
+                    <div className="flex justify-center pb-6">
+                      <button
+                        type="button"
+                        data-tv-focus="1"
+                        disabled={mvLoadingMore}
+                        onClick={() =>
+                          void loadMvs({
+                            mode: activeQuery ? 'search' : mvMode,
+                            area: mvArea,
+                            q: activeQuery || undefined,
+                            offset: mvOffset,
+                            append: true,
+                          })
+                        }
+                        className="px-6 py-2.5 rounded-xl bg-chip hover:bg-chip-hover text-sm text-content font-medium disabled:opacity-50"
+                      >
+                        {mvLoadingMore ? '加载中…' : '加载更多 MV'}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-0 overflow-hidden">
+          {/* 左侧：100% 铺满视口高度的大行距歌单 */}
+          <div className="lg:col-span-7 h-full min-h-0 bg-surface-raised/50 border border-line/70 rounded-2xl p-4 overflow-y-auto space-y-1.5">
+            {loading && tracks.length === 0 ? (
+              <LoadingState />
+            ) : tracks.length === 0 ? (
+              <EmptyState title="当前榜单暂无可播歌曲" description="按方向键切换上方其他音乐榜单" />
+            ) : (
+              tracks.map((t, idx) => {
+                const isCur = currentTrack?.id === t.id && currentTrack?.source === t.source;
+                return (
+                  <button
+                    key={`${t.source}:${t.id}:${idx}`}
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => playTrack(t, tracks)}
+                    className={cn(
+                      'w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl text-left transition-all',
+                      isCur
+                        ? 'bg-accent text-on-accent font-semibold shadow-md'
+                        : 'bg-surface/60 hover:bg-chip text-content'
+                    )}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <span className={cn('w-7 text-center text-sm tabular-nums shrink-0', isCur ? 'text-on-accent' : 'text-faint')}>
+                        {isCur && playing ? '▶' : idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-base font-medium truncate">{t.name}</div>
+                        <div className={cn('text-xs truncate mt-0.5', isCur ? 'text-on-accent/80' : 'text-faint')}>
+                          {t.artist}{t.album ? ` · ${t.album}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <span className={cn('text-xs shrink-0', isCur ? 'text-on-accent/90' : 'text-faint')}>
+                      {MUSIC_PLATFORM_LABELS[t.source] || t.source}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {/* 右侧：客厅大屏封面 + 同步大号歌词 + 遥控播控 */}
+          <div className="lg:col-span-5 bg-surface-raised/60 border border-line/70 rounded-2xl p-6 flex flex-col items-center justify-between gap-5">
+            {currentTrack ? (
+              <>
+                <div className="flex flex-col items-center text-center gap-3 w-full">
+                  <div className="w-40 h-40 rounded-2xl bg-chip border border-line/70 overflow-hidden shadow-2xl flex items-center justify-center">
+                    {tvCover ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={tvCover} alt={currentTrack.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-5xl text-accent">♪</span>
+                    )}
+                  </div>
+                  <div className="w-full">
+                    <h2 className="text-xl font-bold text-content truncate">{currentTrack.name}</h2>
+                    <p className="text-sm text-faint truncate mt-1">{currentTrack.artist}</p>
+                  </div>
+                </div>
+
+                {/* 大号同步滚动歌词 */}
+                <div className="w-full flex-1 flex flex-col items-center justify-center gap-2 py-2 min-h-[180px] text-center">
+                  {visibleLyrics.length > 0 ? (
+                    visibleLyrics.map((line, i) => {
+                      const realIdx = Math.max(0, activeLyricIdx - 2) + i;
+                      const isCurLine = realIdx === activeLyricIdx;
+                      return (
+                        <p
+                          key={`${line.time}-${i}`}
+                          className={cn(
+                            'transition-all duration-200 px-2',
+                            isCurLine
+                              ? 'text-xl font-bold text-accent scale-105'
+                              : 'text-sm text-faint/80'
+                          )}
+                        >
+                          {line.text}
+                        </p>
+                      );
+                    })
+                  ) : (
+                    <p className="text-sm text-faint">纯音乐或暂无同步歌词</p>
+                  )}
+                </div>
+
+                {/* 进度条 + 遥控大播控按钮 */}
+                <div className="w-full space-y-3">
+                  <div className="flex items-center gap-3 text-xs text-faint tabular-nums">
+                    <span>{formatTime(currentTime)}</span>
+                    <div className="flex-1 h-1.5 rounded-full bg-chip overflow-hidden">
+                      <div
+                        className="h-full bg-accent transition-all"
+                        style={{ width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%` }}
+                      />
+                    </div>
+                    <span>{formatTime(duration)}</span>
+                  </div>
+                  <div className="flex items-center justify-center gap-4">
+                    <button
+                      type="button"
+                      data-tv-focus="1"
+                      onClick={playPrev}
+                      className="px-5 py-2.5 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+                    >
+                      上一首
+                    </button>
+                    <button
+                      type="button"
+                      data-tv-focus="1"
+                      onClick={() => setPlaying(!playing)}
+                      className="px-7 py-2.5 rounded-xl bg-accent text-on-accent text-base font-bold shadow-lg"
+                    >
+                      {playing ? '暂停' : '播放'}
+                    </button>
+                    <button
+                      type="button"
+                      data-tv-focus="1"
+                      onClick={playNext}
+                      className="px-5 py-2.5 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+                    >
+                      下一首
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 text-faint">
+                <span className="text-5xl text-accent/60">♪</span>
+                <p className="text-base text-content font-medium">选择左侧任意歌曲开始播放</p>
+                <p className="text-xs">支持客厅大屏同步歌词与连续播控</p>
+              </div>
+            )}
+          </div>
+        </div>
+        )}
+
+        {/* TV 模式：全屏高清 MV 影院（无悬浮小窗） */}
+        {activeMv && (
+          <div
+            ref={mvPanelRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`正在播放 MV：${activeMv.name}`}
+            className="fixed inset-0 z-50 bg-black flex flex-col outline-none"
+          >
+            <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-3 bg-gradient-to-b from-black/90 to-black/40 border-b border-white/10">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-white truncate">{activeMv.name}</h3>
+                <p className="text-xs text-white/70 truncate">
+                  {activeMv.artist}
+                  {activeMv.playCount > 0 ? ` · ${formatPlayCount(activeMv.playCount)} 次播放` : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {activeMv.qualities.map((q) => (
+                  <button
+                    key={q.br}
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => {
+                      mvInitialTimeRef.current = mvVideoRef.current?.currentTime || 0;
+                      setActiveMvBr(q.br);
+                    }}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg text-xs font-medium',
+                      activeMvBr === q.br
+                        ? 'bg-accent text-on-accent font-semibold'
+                        : 'bg-white/10 text-white/80 hover:bg-white/20'
+                    )}
+                  >
+                    {q.br}P
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  data-tv-focus="1"
+                  onClick={() => setActiveMv(null)}
+                  className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium"
+                >
+                  退出 MV
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 flex items-center justify-center bg-black">
+              {mvDetailLoading || activeMv.qualities.length === 0 ? (
+                <LoadingState label="正在解析高清 MV 视频流..." />
+              ) : (
+                <video
+                  ref={mvVideoRef}
+                  key={`${activeMv.id}-${activeMvBr}`}
+                  src={`/api/music/mv?stream=1&id=${encodeURIComponent(activeMv.id)}&br=${encodeURIComponent(activeMvBr)}`}
+                  poster={activeMv.coverUrl ? `/api/music/pic?url=${encodeURIComponent(activeMv.coverUrl)}` : undefined}
+                  controls
+                  autoPlay
+                  playsInline
+                  onTimeUpdate={(e) => {
+                    mvCurrentTimeRef.current = e.currentTarget.currentTime || 0;
+                  }}
+                  onLoadedMetadata={(e) => {
+                    const target = mvInitialTimeRef.current;
+                    if (target > 1 && Number.isFinite(e.currentTarget.duration) && target < e.currentTarget.duration - 1) {
+                      e.currentTarget.currentTime = target;
+                    }
+                    mvInitialTimeRef.current = 0;
+                  }}
+                  className="w-full h-full object-contain"
+                />
+              )}
+            </div>
+
+            <div className="shrink-0 px-6 py-2 bg-black/80 text-center text-xs text-white/60">
+              OK 全屏/暂停 · ←/→ 快退/快进 10s · ↑/↓ 切换上/下首 MV · F 全屏 · 返回键退出
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-surface">

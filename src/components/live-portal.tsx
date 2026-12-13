@@ -27,6 +27,7 @@ import {
 import { useLiveProbe, type ProbeResult } from './use-live-probe';
 import type { LiveChannelItem } from './live-channel-list';
 import { ProxyHint } from './proxy-hint';
+import { useTvMode } from './tv-shell';
 
 type LiveTab = LiveRegion | 'sports' | 'fav' | 'recent' | 'all';
 
@@ -74,6 +75,7 @@ export function LivePortal({
   const clearRecent = useAppStore((s) => s.clearLiveRecent);
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const tvActive = useTvMode();
 
   const { results: probeResults, progress, probe, cancel, clear, isProbing, hint } = useLiveProbe();
   const autoCancelledRef = useRef(false);
@@ -308,6 +310,196 @@ export function LivePortal({
     { id: 'recent', label: '🕒 最近观看', count: counts.recent },
     { id: 'all', label: '全部频道', count: counts.all },
   ];
+
+  const urlQuery = searchParams.get('q') || '';
+  useEffect(() => {
+    if (urlQuery) {
+      setRawKeyword(urlQuery);
+      setKeyword(urlQuery);
+    }
+  }, [urlQuery]);
+
+  if (tvActive) {
+    return (
+      <div className="w-full px-6 py-6">
+        <div className="flex items-center justify-between gap-4 mb-5">
+          <div>
+            <h1 className="text-2xl font-bold text-content">
+              电视直播大厅{keyword ? ` · 搜索「${keyword}」` : ''}
+            </h1>
+            <p className="text-sm text-faint mt-0.5">方向键选台 · OK 全屏播放 · 播放中按 ↑↓ 直接换台</p>
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              data-tv-focus="1"
+              onClick={() => window.dispatchEvent(new CustomEvent('lumina:open-tv-search', { detail: { scope: 'live' } }))}
+              className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+            >
+              遥控搜台
+            </button>
+            {keyword && (
+              <button
+                type="button"
+                data-tv-focus="1"
+                onClick={() => {
+                  setRawKeyword('');
+                  setKeyword('');
+                  router.replace('/live', { scroll: false });
+                }}
+                className="px-3.5 py-2 rounded-xl bg-chip text-muted text-sm"
+              >
+                清除搜索
+              </button>
+            )}
+            {isProbing && progress && (
+              <span className="text-xs px-3 py-1 rounded-full bg-accent/15 text-accent">
+                后台测速中 {progress.done}/{progress.total}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-start gap-6">
+          <div className="w-52 shrink-0 space-y-2">
+            {regionTabs.map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-tv-focus="1"
+                  onClick={() => switchTab(t.id)}
+                  className={cn(
+                    'w-full flex items-center justify-between gap-2 px-4 py-3 rounded-xl text-base font-medium transition-all text-left',
+                    active
+                      ? 'bg-accent text-on-accent shadow-lg font-semibold'
+                      : 'bg-surface/80 border border-line/60 text-content/85 hover:bg-chip'
+                  )}
+                >
+                  <span className="truncate">{t.label}</span>
+                  <span className={cn('text-xs tabular-nums', active ? 'text-on-accent/80' : 'text-faint')}>
+                    {t.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex-1 min-w-0 space-y-4">
+            {subCategories.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-tv-focus="1"
+                  onClick={() => pickSubCategory('全部')}
+                  className={cn(
+                    'px-3.5 py-1.5 rounded-xl text-sm font-medium',
+                    subCategory === '全部'
+                      ? 'bg-accent text-on-accent font-semibold'
+                      : 'bg-chip text-muted hover:text-content'
+                  )}
+                >
+                  全部 ({tabItems.length})
+                </button>
+                {subCategories.slice(0, 10).map((sc) => (
+                  <button
+                    key={sc.name}
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => pickSubCategory(sc.name)}
+                    className={cn(
+                      'px-3.5 py-1.5 rounded-xl text-sm font-medium',
+                      subCategory === sc.name
+                        ? 'bg-accent text-on-accent font-semibold'
+                        : 'bg-chip text-muted hover:text-content'
+                    )}
+                  >
+                    {sc.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {loading && visibleItems.length === 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {Array.from({ length: 9 }).map((_, i) => (
+                  <div key={i} className="h-24 rounded-2xl bg-chip animate-pulse" />
+                ))}
+              </div>
+            ) : visibleItems.length === 0 ? (
+              <EmptyState title="当前分组暂无频道" description="按方向键切换左侧其他频道大区" />
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {visibleItems.map((item) => {
+                    const ch = item.channel;
+                    const probeRes = probeResults.get(ch.url);
+                    const speed = formatSpeed(probeRes?.kbps);
+                    const logoUrl = resolveChannelLogoUrl(ch);
+                    const dotColor = !probeRes
+                      ? 'bg-faint/40'
+                      : probeRes.ok
+                        ? isSlowSource(probeRes)
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                        : 'bg-rose-500/70';
+                    const isCurrent = ch.url === currentUrl;
+                    return (
+                      <button
+                        key={ch.url}
+                        type="button"
+                        data-tv-focus="1"
+                        onClick={() => onSelect(ch)}
+                        className={cn(
+                          'card p-4 text-left flex items-center gap-3.5 transition-all',
+                          isCurrent && 'border-accent bg-accent/10'
+                        )}
+                      >
+                        <div className="w-12 h-12 rounded-xl bg-chip flex items-center justify-center shrink-0 border border-line/60 overflow-hidden">
+                          {logoUrl ? (
+                            <SmartImage
+                              url={logoUrl}
+                              mode={imageProxyMode}
+                              customProxy={customImageProxy}
+                              alt=""
+                              className="w-full h-full object-contain p-1"
+                            />
+                          ) : (
+                            <span className="text-base font-bold text-accent">{ch.name.slice(0, 2)}</span>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-base font-semibold text-content truncate">{ch.name}</div>
+                          <div className="flex items-center gap-2 mt-1 text-xs text-faint">
+                            <span className={cn('w-2 h-2 rounded-full shrink-0', dotColor)} />
+                            <span className="truncate">{item.subCategory || ch.group || regionLabel(item.region)}</span>
+                            {speed && <span className="text-emerald-400 shrink-0 tabular-nums">{speed}</span>}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {visibleCount < filteredItems.length && (
+                  <div className="pt-2 text-center">
+                    <button
+                      type="button"
+                      data-tv-focus="1"
+                      onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                      className="btn-ghost px-8 py-2.5 text-base"
+                    >
+                      加载更多频道 ({filteredItems.length - visibleCount})
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full px-4 sm:px-6 lg:px-8 py-5 space-y-5">

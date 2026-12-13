@@ -33,6 +33,7 @@ import {
 import { ErrorState } from './states';
 import { useGridColumns } from './use-grid-columns';
 import { DramaRecapView } from './recap-view';
+import { useTvMode } from './tv-shell';
 
 const LATEST_CATEGORY = '__latest__';
 const COMMENTARY_CATEGORY = '__commentary__';
@@ -180,6 +181,7 @@ function DoubanView({
   initialCustomCategory?: DoubanCategory;
 }) {
   const { toast } = useToast();
+  const tvActive = useTvMode();
   const doubanCategories = useAppStore((s) => s.doubanCategories);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const [category, setCategory] = useState(
@@ -329,16 +331,27 @@ function DoubanView({
 
   return (
     <section aria-label="影视分类筛选">
-      {/* 顶部大类切换 + 存为首页栏目 + 清空筛选（全 8 个频道统一显示） */}
+      {/* 顶部大类切换 + 存为首页栏目 + 清空筛选（TV 模式仅保留超大分类切换胶囊，隐藏复杂 PC 工具按钮） */}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="flex flex-wrap items-center gap-1 bg-chip rounded-lg p-0.5">
+        <div className={cn('flex flex-wrap items-center gap-1 bg-chip rounded-xl', tvActive ? 'p-1.5 gap-2' : 'p-0.5 rounded-lg')}>
           {CATEGORIES.map((c) => (
             <TypeButton key={c.value} active={category === c.value} onClick={() => setCategory(c.value)}>
               {c.label}
             </TypeButton>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {tvActive && (
+          <button
+            type="button"
+            data-tv-focus="1"
+            onClick={() => window.dispatchEvent(new CustomEvent('lumina:open-tv-search', { detail: { scope: 'vod' } }))}
+            className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium shrink-0"
+          >
+            遥控搜片
+          </button>
+        )}
+        {!tvActive && (
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {!isSubTab && (
             <button
               type="button"
@@ -374,7 +387,8 @@ function DoubanView({
             </svg>
             清空筛选
           </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {!isSubTab && savingHomeCat && (
@@ -432,7 +446,8 @@ function DoubanView({
         />
       ) : (
         <>
-          {/* 多维组合筛选面板 */}
+          {/* 多维组合筛选面板（TV 遥控模式隐藏复杂多排筛选，直达大海报网格） */}
+          {!tvActive && (
       <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 divide-y divide-line/60 text-xs">
         {/* 类型 */}
         <FilterRow
@@ -522,6 +537,7 @@ function DoubanView({
           </div>
         </div>
       </div>
+          )}
 
       {query.isError ? (
         <ErrorState

@@ -10,6 +10,7 @@ import { GlobalMiniPlayer } from './global-mini-player';
 import { GlobalMusicBar } from './global-music-bar';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
+import { TvShell } from './tv-shell';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
@@ -69,6 +70,7 @@ export function Providers({ children }: { children: ReactNode }) {
             {!suppressGlobalChrome && <IdlePrefetcher />}
             {!suppressGlobalChrome && <GlobalMiniPlayer />}
             {!suppressGlobalChrome && <GlobalMusicBar />}
+            {!suppressGlobalChrome && <TvShell />}
             {children}
           </AuthProvider>
         </ToastProvider>

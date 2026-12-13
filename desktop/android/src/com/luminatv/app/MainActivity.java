@@ -8,6 +8,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
@@ -92,7 +93,11 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         UiModeManager uiMode = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
-        isTvDevice = uiMode != null && uiMode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
+        PackageManager pm = getPackageManager();
+        isTvDevice = (uiMode != null && uiMode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION)
+                || pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                || pm.hasSystemFeature("android.hardware.type.television")
+                || !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0c0c0f")));
@@ -302,8 +307,9 @@ public class MainActivity extends Activity {
                 + "if(window.__luminaAndroidInit) return;"
                 + "window.__luminaAndroidInit=true;"
                 + (isTvDevice
-                ? "var st=document.createElement('style');"
-                + "st.textContent='button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:3px solid #f59e0b !important;outline-offset:2px !important;border-radius:10px !important;}';"
+                ? "window.__luminaTv=true;try{window.dispatchEvent(new Event('popstate'));}catch(_){}"
+                + "var st=document.createElement('style');"
+                + "st.textContent='button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:none !important;box-shadow:inset 0 0 0 2px #f59e0b !important;}';"
                 + "document.head.appendChild(st);"
                 : "")
                 + "document.addEventListener('focusin',function(e){"

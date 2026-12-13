@@ -51,11 +51,14 @@ try {
 
   Push-Location $WebStage
   try {
+    $prevDocker = $env:DOCKER_BUILD
+    $env:DOCKER_BUILD = $null
     $env:LUMINA_ANDROID_EXPORT = "1"
     $env:NEXT_TELEMETRY_DISABLED = "1"
     & npx next build
     if ($LASTEXITCODE -ne 0) { throw "next export build failed" }
   } finally {
+    $env:DOCKER_BUILD = $prevDocker
     $env:LUMINA_ANDROID_EXPORT = $null
     Pop-Location
   }
@@ -146,8 +149,8 @@ $UnalignedApk = Join-Path $Work "unaligned.apk"
   --java $GenDir `
   --min-sdk-version 23 `
   --target-sdk-version 36 `
-  --version-code 126 `
-  --version-name "1.2.6" `
+  --version-code 127 `
+  --version-name "1.2.7" `
   $ResZip
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 

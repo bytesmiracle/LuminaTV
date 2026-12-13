@@ -21,6 +21,8 @@ import { addSearchHistory } from '@/lib/db';
 import { copyToClipboard } from '@/lib/clipboard';
 import { EmptyState, ErrorState, LoadingState } from './states';
 import { useFocusTrap } from './use-focus-trap';
+import { useTvMode } from './tv-shell';
+import { focusElementForTv } from '@/lib/tv-mode';
 import { Icon } from './icon';
 
 /**
@@ -30,6 +32,7 @@ import { Icon } from './icon';
 
 export function DetailModal({ item, onClose }: { item: SearchResultItem | null; onClose: () => void }) {
   const store = useAppStore();
+  const tvActive = useTvMode();
   const router = useRouter();
   const { toast } = useToast();
   const [detail, setDetail] = useState<VideoDetail | null>(null);
@@ -44,6 +47,16 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   useFocusTrap(Boolean(item), panelRef);
 
   useEffect(() => setPosterFailed(false), [item?.pic, store.imageProxyMode, store.customImageProxy]);
+
+  // TV 模式详情加载完毕后自动聚焦第一集按钮，按 OK 立即开播
+  useEffect(() => {
+    if (!tvActive || !item || loading || !detail) return;
+    const t = setTimeout(() => {
+      const firstEp = panelRef.current?.querySelector<HTMLElement>('[data-tv-first-ep="1"]');
+      if (firstEp) focusElementForTv(firstEp);
+    }, 60);
+    return () => clearTimeout(t);
+  }, [tvActive, item, loading, detail]);
 
   // 弹窗打开期间锁定背景滚动
   useEffect(() => {
@@ -252,9 +265,11 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                       </button>
                       <span className="text-sm text-faint">共 {episodes.length} 集</span>
                     </div>
-                    <button className="btn-primary btn-sm" onClick={copyLinks}>
-                      复制链接
-                    </button>
+                    {!tvActive && (
+                      <button className="btn-primary btn-sm" onClick={copyLinks}>
+                        复制链接
+                      </button>
+                    )}
                   </div>
                   <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-7 gap-2 max-h-[40vh] overflow-y-auto scrollbar-thin pr-1">
                     {episodes.map((_, i) => {
@@ -262,6 +277,8 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                       return (
                         <button
                           key={realIndex}
+                          data-tv-focus="1"
+                          data-tv-first-ep={i === 0 ? '1' : undefined}
                           className="btn-ghost btn-sm !px-1 text-center"
                           onClick={() => play(realIndex)}
                         >

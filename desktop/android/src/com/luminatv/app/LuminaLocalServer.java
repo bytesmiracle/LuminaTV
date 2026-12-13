@@ -181,7 +181,7 @@ public final class LuminaLocalServer {
                 st.put("settingsOnlyAuth", true);
                 st.put("proxyActive", true);
                 st.put("standaloneAndroid", true);
-                st.put("version", "1.2.6");
+                st.put("version", "1.2.7");
                 st.put("defaultSources", bundledSources.sources);
                 st.put("defaultLiveSources", bundledSources.liveSources);
                 JSONArray subs = new JSONArray();
@@ -220,11 +220,7 @@ public final class LuminaLocalServer {
                     writeJson(out, 400, "{\"error\":\"无效的订阅地址\"}");
                     return;
                 }
-                String raw = HttpClientHelper.fetchText(
-                        url,
-                        HttpClientHelper.headersOf("Accept", "application/json"),
-                        10_000);
-                SourceCrypto.ParsedSubscription parsed = SourceCrypto.parseSubscriptionText(raw);
+                SourceCrypto.ParsedSubscription parsed = fetchSourceListWithFallback(url);
                 JSONObject res = new JSONObject();
                 if (!parsed.name.isEmpty()) res.put("name", parsed.name);
                 res.put("sources", parsed.sources);
@@ -420,6 +416,46 @@ public final class LuminaLocalServer {
             String msg = err.getMessage() != null ? err.getMessage() : "本地网关处理失败";
             writeJson(out, 502, new JSONObject().put("error", msg).toString());
         }
+    }
+
+    private SourceCrypto.ParsedSubscription fetchSourceListWithFallback(String url) throws Exception {
+        java.util.List<String> candidates = new java.util.ArrayList<>();
+        boolean isDefaultCloud = DEFAULT_CLOUD_SUB.equals(url)
+                || url.contains("bytesmiracle/LuminaTV/main/sources/lumina-sources.json");
+        if (isDefaultCloud) {
+            // 国内直连电视/手机无代理时 raw.githubusercontent.com 常超时，优先走国内可达 CDN 镜像再回落原链与内置源库
+            candidates.add("https://cdn.jsdelivr.net/gh/bytesmiracle/LuminaTV@main/sources/lumina-sources.json");
+            candidates.add("https://gh-proxy.com/" + DEFAULT_CLOUD_SUB);
+            candidates.add(url);
+        } else if (url.startsWith("https://raw.githubusercontent.com/")) {
+            candidates.add(url);
+            candidates.add("https://gh-proxy.com/" + url);
+        } else {
+            candidates.add(url);
+        }
+
+        Exception lastErr = null;
+        int timeoutMs = candidates.size() > 1 ? 4500 : 9000;
+        for (String target : candidates) {
+            try {
+                String raw = HttpClientHelper.fetchText(
+                        target,
+                        HttpClientHelper.headersOf("Accept", "application/json"),
+                        timeoutMs);
+                SourceCrypto.ParsedSubscription parsed = SourceCrypto.parseSubscriptionText(raw);
+                if (parsed.sources.length() > 0 || parsed.liveSources.length() > 0) {
+                    return parsed;
+                }
+            } catch (Exception e) {
+                lastErr = e;
+            }
+        }
+
+        if (isDefaultCloud && (bundledSources.sources.length() > 0 || bundledSources.liveSources.length() > 0)) {
+            return bundledSources;
+        }
+        if (lastErr != null) throw lastErr;
+        throw new IOException("订阅内容为空");
     }
 
     private void serveStaticAsset(String rawPath, OutputStream out) throws IOException {

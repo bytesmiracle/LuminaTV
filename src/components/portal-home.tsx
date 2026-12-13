@@ -376,6 +376,25 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             </button>
           );
         })}
+        <div className="mt-auto pt-3 border-t border-line/60">
+          <button
+            type="button"
+            onClick={() => {
+              useAppStore.getState().updateSettings({ tvMode: 'on' });
+              window.dispatchEvent(new Event('lumina:tv-mode-change'));
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium text-muted hover:text-content hover:bg-hover/80 transition-colors"
+            title="切换为客厅大屏遥控器界面（方向键 + OK 操作）"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Icon name="bolt" className="w-4 h-4 shrink-0 text-accent" />
+              <span className="truncate">进入 TV 模式</span>
+            </span>
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-accent/15 text-accent shrink-0">
+              TV
+            </span>
+          </button>
+        </div>
       </aside>
 
       {/* 右侧全宽流式内容区 */}

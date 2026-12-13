@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { PortalHome } from '@/components/portal-home';
+import { useTvMode } from '@/components/tv-shell';
 import { BRAND } from '@/lib/brand';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
@@ -127,6 +128,7 @@ function HomeContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { toast } = useToast();
+  const tvActive = useTvMode();
   const urlQuery = searchParams.get('s') || '';
   const urlTab = searchParams.get('tab') || '';
   const urlCat = searchParams.get('cat') || '';
@@ -454,7 +456,8 @@ function HomeContent() {
           isPortalHome ? 'max-w-none px-0 py-0' : 'max-w-6xl mx-auto px-4 py-5'
         )}
       >
-        {/* 搜索区：桌面端门户首页由顶栏承载搜索（优酷风首屏直出大剧场），手机端与片库/搜索页保留主搜索框 */}
+        {/* 搜索区：桌面端门户首页由顶栏承载搜索，TV 模式使用遥控搜索弹窗，隐藏原始输入框 */}
+        {!tvActive && (
         <section
           className={cn(
             'flex flex-col items-center',
@@ -558,6 +561,7 @@ function HomeContent() {
             )}
           </div>
         </section>
+        )}
 
         {/* 搜索结果 */}
         {urlQuery && (
@@ -580,7 +584,17 @@ function HomeContent() {
                 )}
               </h2>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {fuzzyGroups.length > 0 && (
+                {tvActive && (
+                  <button
+                    type="button"
+                    data-tv-focus="1"
+                    onClick={() => window.dispatchEvent(new CustomEvent('lumina:open-tv-search', { detail: { scope: 'vod' } }))}
+                    className="px-4 py-2 rounded-xl bg-accent text-on-accent text-sm font-semibold"
+                  >
+                    遥控重新搜片
+                  </button>
+                )}
+                {!tvActive && fuzzyGroups.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setIncludeFuzzy((v) => !v)}
@@ -606,7 +620,7 @@ function HomeContent() {
               </div>
             </div>
 
-            {failures.length > 0 && (
+            {!tvActive && failures.length > 0 && (
               <div className="mb-3 text-xs bg-chip rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
                 <span className="text-faint">{isSearching ? '以下源暂时无响应：' : '部分点播源请求失败：'}</span>
                 {failures.map((f) => (
@@ -618,14 +632,14 @@ function HomeContent() {
               </div>
             )}
 
-            {disabledSources.length > 0 && (
+            {!tvActive && disabledSources.length > 0 && (
               <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
                 {disabledSources.length} 个源因连续超时/失败已暂停参与搜索（临时停用的到期自动恢复，
                 长期停用的需在设置中手动恢复）：{disabledSources.map((key) => sourceName(key)).join('、')}
               </div>
             )}
 
-            {offSubscriptionSources.length > 0 && (
+            {!tvActive && offSubscriptionSources.length > 0 && (
               <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
                 {offSubscriptionSources.length} 个源所属的订阅已停用，未参与本次搜索（在设置 → 数据源订阅中可重新启用）：
                 {offSubscriptionSources.map((key) => sourceName(key)).join('、')}
@@ -636,7 +650,8 @@ function HomeContent() {
               <NoSourceGuide hasSources={customAPIs.length > 0 || envSources.length > 0} />
             ) : scopedGroups.length > 0 ? (
               <>
-                {/* 二次多维过滤面板（与首页多维筛选同款风格） */}
+                {/* 二次多维过滤面板（TV 模式隐藏复杂多排小标签，直接展示大搜索卡片） */}
+                {!tvActive && (
                 <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-3 mb-4 space-y-2.5 text-xs">
                   {availableTypes.length > 1 && (
                     <div className="flex items-start gap-2">
@@ -859,6 +874,7 @@ function HomeContent() {
                     </div>
                   )}
                 </div>
+                )}
 
                 {visibleGroups.length === 0 ? (
                   <EmptyState

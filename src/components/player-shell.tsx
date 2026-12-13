@@ -64,6 +64,8 @@ export interface PlayerSkipApi {
   seek(seconds: number): void;
   /** 暂停播放：记录标记前先定格，避免点击到读取之间视频继续走 */
   pause(): void;
+  /** 切换播放/暂停，返回切换后是否处于暂停态（供 TV 遥控器 OK 键使用） */
+  togglePlay(): boolean;
   /** 当前是否处于暂停状态 */
   isPaused(): boolean;
 }
@@ -921,6 +923,20 @@ export function PlayerShell({
           /* 忽略 */
         }
       },
+      togglePlay: () => {
+        const video = artRef.current?.video;
+        if (!video) return true;
+        try {
+          if (video.paused) {
+            void video.play();
+            return false;
+          }
+          video.pause();
+          return true;
+        } catch {
+          return video.paused;
+        }
+      },
       isPaused: () => artRef.current?.video?.paused ?? true,
     });
 
@@ -1123,6 +1139,8 @@ export function PlayerShell({
 
     // —— 键盘快捷键（旧版 hotkey:false + 自定义逻辑的移植） ——
     const shortcuts = (e: KeyboardEvent) => {
+      // TV 遥控大屏模式下由播放页 TV 状态机统一接管方向键/OK/返回，禁止与音量/5s 快进打架
+      if (typeof document !== 'undefined' && document.documentElement.dataset.tv === '1') return;
       const target = e.target as HTMLElement;
       // 输入框或按钮获得焦点时不劫持按键：否则空格会吞掉按钮的默认激活
       if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest('button')) return;

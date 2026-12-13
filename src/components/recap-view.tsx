@@ -20,6 +20,7 @@ import {
 } from '@/lib/recap-types';
 import { SmartImage } from './smart-image';
 import { ErrorState } from './states';
+import { useTvMode } from './tv-shell';
 
 export function formatRecapPlays(count: number): string {
   if (!Number.isFinite(count) || count <= 0) return '';
@@ -125,12 +126,22 @@ export function DramaRecapView({
   const yellowFilter = useAppStore((s) => s.yellowFilter);
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
+  const tvActive = useTvMode();
 
   const [category, setCategory] = useState<RecapCategoryId>('all');
   const [duration, setDuration] = useState<RecapDurationFilter>('4');
   const [order, setOrder] = useState<RecapSortOrder>('totalrank');
   const [searchInput, setSearchInput] = useState('');
   const [committedQuery, setCommittedQuery] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rq = new URLSearchParams(window.location.search).get('rq') || '';
+    if (rq) {
+      setSearchInput(rq);
+      setCommittedQuery(rq);
+    }
+  }, []);
 
   useEffect(() => {
     if (resetNonce === 0) return;
@@ -187,6 +198,43 @@ export function DramaRecapView({
 
   return (
     <div>
+      {tvActive ? (
+        <div className="bg-surface/70 border border-line rounded-2xl px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-content mr-1">
+              剧集速看{committedQuery ? ` ·「${committedQuery}」` : '：'}
+            </span>
+            {RECAP_CATEGORIES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                data-tv-focus="1"
+                onClick={() => {
+                  setCommittedQuery('');
+                  setSearchInput('');
+                  setCategory(c.id);
+                }}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-xl text-sm transition-colors',
+                  category === c.id && !committedQuery
+                    ? 'bg-accent text-on-accent font-semibold'
+                    : 'bg-chip text-muted hover:text-content'
+                )}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            data-tv-focus="1"
+            onClick={() => window.dispatchEvent(new CustomEvent('lumina:open-tv-search', { detail: { scope: 'recap' } }))}
+            className="px-4 py-1.5 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium shrink-0"
+          >
+            遥控搜剧
+          </button>
+        </div>
+      ) : (
       <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-2.5 mb-4 space-y-2 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -277,6 +325,7 @@ export function DramaRecapView({
           </div>
         </div>
       </div>
+      )}
 
       {query.isError && items.length === 0 ? (
         <ErrorState
@@ -301,7 +350,14 @@ export function DramaRecapView({
         </p>
       ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div
+            className={cn(
+              'grid gap-3',
+              tvActive
+                ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
+                : 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4'
+            )}
+          >
             {items.map((item) => (
               <DramaRecapCard
                 key={item.bvid}

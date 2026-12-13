@@ -48,11 +48,14 @@ export const useMiniPlayerStore = create<MiniPlayerState>((set) => ({
   vod: null,
   live: null,
   activeMode: 'vod',
-  openMiniPlayer: (session) =>
+  openMiniPlayer: (session) => {
+    // TV 遥控大屏模式下严禁出现任何悬浮小窗（点播/直播/短剧/MV 全部单屏全屏播放）
+    if (typeof document !== 'undefined' && document.documentElement.dataset.tv === '1') return;
     set({
       [session.mode]: session,
       activeMode: session.mode,
-    }),
+    });
+  },
   updateMiniTime: (mode, currentTime) =>
     set((s) => {
       const target = s[mode];

@@ -654,22 +654,24 @@ func (a *nativeWinApp) paintTitleBar(hdc uintptr) {
 		}
 	}
 
-	// 右侧最小化 / 最大化 / 关闭按钮
+	// 右侧最小化 / 最大化 / 关闭按钮（矢量精绘，与独立播放器 WindowControls 尺寸/线宽完全一致）
 	zoomed, _, _ := procIsZoomed.Call(a.hwnd)
-	maxGlyph := "□"
-	if zoomed != 0 {
-		maxGlyph = "❐"
-	}
 	btns := []struct {
-		id    int
-		rc    winRect
-		glyph string
+		id int
+		rc winRect
 	}{
-		{1, btnMin, "─"},
-		{2, btnMax, maxGlyph},
-		{3, btnClose, "✕"},
+		{1, btnMin},
+		{2, btnMax},
+		{3, btnClose},
 	}
-	procSelectObject.Call(memDC, titleFont)
+	strokeW := scalePx(1, dpi)
+	if strokeW < 1 {
+		strokeW = 1
+	}
+	iconHalf := scalePx(5, dpi)
+	if iconHalf < 4 {
+		iconHalf = 4
+	}
 	for _, b := range btns {
 		if a.hoverBtn == b.id {
 			hCol := colorRef(30, 41, 59)
@@ -684,11 +686,56 @@ func (a *nativeWinApp) paintTitleBar(hdc uintptr) {
 		if a.hoverBtn == b.id {
 			tCol = colorRef(255, 255, 255)
 		}
-		procSetTextColor.Call(memDC, tCol)
-		if gU16, err := syscall.UTF16FromString(b.glyph); err == nil {
-			bRc := b.rc
-			procDrawTextW.Call(memDC, uintptr(unsafe.Pointer(&gU16[0])), ^uintptr(0), uintptr(unsafe.Pointer(&bRc)), 0x20|0x04|0x01)
+		pen, _, _ := procCreatePen.Call(0, uintptr(strokeW), tCol)
+		oldPen, _, _ := procSelectObject.Call(memDC, pen)
+		cx := int(b.rc.Left+b.rc.Right) / 2
+		cy := int(b.rc.Top+b.rc.Bottom) / 2
+		switch b.id {
+		case 1:
+			// 最小化：水平居中 10px 细线
+			procMoveToEx.Call(memDC, uintptr(cx-iconHalf), uintptr(cy), 0)
+			procLineTo.Call(memDC, uintptr(cx+iconHalf+1), uintptr(cy))
+		case 2:
+			if zoomed != 0 {
+				// 还原：双层错位方框
+				off := scalePx(2, dpi)
+				if off < 2 {
+					off = 2
+				}
+				x1, y1 := cx-iconHalf, cy-iconHalf+off
+				x2, y2 := cx+iconHalf-off, cy+iconHalf
+				procMoveToEx.Call(memDC, uintptr(x1), uintptr(y1), 0)
+				procLineTo.Call(memDC, uintptr(x2), uintptr(y1))
+				procLineTo.Call(memDC, uintptr(x2), uintptr(y2))
+				procLineTo.Call(memDC, uintptr(x1), uintptr(y2))
+				procLineTo.Call(memDC, uintptr(x1), uintptr(y1))
+				// 后层露出的上边与右边
+				bx1, by1 := x1+off, y1-off
+				bx2, by2 := x2+off, y2-off
+				procMoveToEx.Call(memDC, uintptr(bx1), uintptr(y1), 0)
+				procLineTo.Call(memDC, uintptr(bx1), uintptr(by1))
+				procLineTo.Call(memDC, uintptr(bx2), uintptr(by1))
+				procLineTo.Call(memDC, uintptr(bx2), uintptr(by2))
+				procLineTo.Call(memDC, uintptr(x2), uintptr(by2))
+			} else {
+				// 最大化：标准 10x10 空心方框
+				x1, y1 := cx-iconHalf, cy-iconHalf
+				x2, y2 := cx+iconHalf, cy+iconHalf
+				procMoveToEx.Call(memDC, uintptr(x1), uintptr(y1), 0)
+				procLineTo.Call(memDC, uintptr(x2), uintptr(y1))
+				procLineTo.Call(memDC, uintptr(x2), uintptr(y2))
+				procLineTo.Call(memDC, uintptr(x1), uintptr(y2))
+				procLineTo.Call(memDC, uintptr(x1), uintptr(y1))
+			}
+		case 3:
+			// 关闭：标准 10x10 居中对角线 ×
+			procMoveToEx.Call(memDC, uintptr(cx-iconHalf), uintptr(cy-iconHalf), 0)
+			procLineTo.Call(memDC, uintptr(cx+iconHalf+1), uintptr(cy+iconHalf+1))
+			procMoveToEx.Call(memDC, uintptr(cx+iconHalf), uintptr(cy-iconHalf), 0)
+			procLineTo.Call(memDC, uintptr(cx-iconHalf-1), uintptr(cy+iconHalf+1))
 		}
+		procSelectObject.Call(memDC, oldPen)
+		procDeleteObject.Call(pen)
 	}
 
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(titleH), memDC, 0, 0, 0x00CC0020) // SRCCOPY

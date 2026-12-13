@@ -46,6 +46,27 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
     }
     setSettingsOpen(true);
   };
+
+  // 允许 TV 左侧大屏导航栏直接唤出设置 / 观看历史 / 收藏抽屉
+  useEffect(() => {
+    const onSettings = () => {
+      if (settingsOnlyAuth && passwordRequired && !verified) {
+        openLogin(() => setSettingsOpen(true));
+      } else {
+        setSettingsOpen(true);
+      }
+    };
+    const onHistory = () => setHistoryOpen(true);
+    const onWatchlist = () => setWatchlistOpen(true);
+    window.addEventListener('lumina:open-settings', onSettings);
+    window.addEventListener('lumina:open-history', onHistory);
+    window.addEventListener('lumina:open-watchlist', onWatchlist);
+    return () => {
+      window.removeEventListener('lumina:open-settings', onSettings);
+      window.removeEventListener('lumina:open-history', onHistory);
+      window.removeEventListener('lumina:open-watchlist', onWatchlist);
+    };
+  }, [settingsOnlyAuth, passwordRequired, verified, openLogin]);
   /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');

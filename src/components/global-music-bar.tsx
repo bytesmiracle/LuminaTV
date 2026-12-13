@@ -179,6 +179,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       compactMode: state.compactMode,
       savedAt: Date.now(),
     });
+    if (!isDesktopApp()) return;
     if (audioRef.current) {
       audioRef.current.pause();
     }
@@ -294,7 +295,17 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     };
   }, [standalone, popOutMusicWindow]);
 
-  // 桌面版默认自动弹出独立单例音乐窗口（全系统最多 1 个音乐播放器，关闭主界面不中断）
+  // 桌面版默认自动弹出独立单例音乐窗口（TV 模式下不弹 PC 独立窗，改由客厅大屏音乐舞台直接播控）
+  useEffect(() => {
+    const onTvChange = () => {
+      if (typeof document !== 'undefined' && document.documentElement.dataset.tv === '1') {
+        setDelegatedToPopup(false);
+      }
+    };
+    window.addEventListener('lumina:tv-mode-change', onTvChange);
+    return () => window.removeEventListener('lumina:tv-mode-change', onTvChange);
+  }, []);
+
   useEffect(() => {
     if (standalone || delegatedToPopup || !currentTrack || !playing) return;
     if (!isDesktopApp()) return;
@@ -582,6 +593,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   return (
     <div
       ref={boxRef}
+      data-music-float-bar={standalone ? undefined : '1'}
       style={
         standalone
           ? undefined

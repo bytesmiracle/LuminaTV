@@ -46,6 +46,8 @@ export interface AppSettings {
   miniProgressBar: boolean;
   /** 视频播放默认经服务器中转（默认关闭：优先直连，仅直连失败时回退中转） */
   proxyPlayback: boolean;
+  /** 电视遥控器大屏模式（10-foot UI）：auto（Android TV 自动识别）| on | off */
+  tvMode: 'auto' | 'on' | 'off';
   /** 离开播放页转为悬浮小窗时是否继续播放（默认 false：转为小窗并暂停） */
   miniPlayerAutoPlay: boolean;
   /** 跳过片段：按归一化剧名持久化，详见 lib/skip-marks.ts */
@@ -379,6 +381,7 @@ export const useAppStore = create<AppState>()(
       miniProgressBar: true,
       // 视频播放默认直连不经过服务器中转（节省主机带宽）；开启后局域网无代理设备可借主机代理观看
       proxyPlayback: false,
+      tvMode: 'auto',
       // 离开播放页转为悬浮小窗时默认暂停，避免逛首页时突然出声或抢占带宽
       miniPlayerAutoPlay: false,
       skipMarks: {},
@@ -998,6 +1001,7 @@ export const useAppStore = create<AppState>()(
         volumeBoost: s.volumeBoost,
         miniProgressBar: s.miniProgressBar,
         proxyPlayback: s.proxyPlayback,
+        tvMode: s.tvMode,
         miniPlayerAutoPlay: s.miniPlayerAutoPlay,
         skipMarks: s.skipMarks,
         autoSkipSegments: s.autoSkipSegments,

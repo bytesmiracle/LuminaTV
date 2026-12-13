@@ -1250,6 +1250,16 @@ function HomePanel() {
           onChange={(v) => store.updateSettings({ doubanEnabled: v })}
         />
         <SelectRow
+          label="电视遥控模式 (TV)"
+          value={store.tvMode}
+          onChange={(v) => store.updateSettings({ tvMode: v as 'auto' | 'on' | 'off' })}
+          options={[
+            { value: 'auto', label: '自动识别', hint: 'Android TV 自动开启大屏遥控界面' },
+            { value: 'on', label: '始终开启', hint: '适合电视盒子、MuMu 模拟器或客厅大屏' },
+            { value: 'off', label: '关闭', hint: '使用标准桌面/触屏界面' },
+          ]}
+        />
+        <SelectRow
           label="推荐数据源"
           value={store.recommendSource}
           onChange={(v) => store.updateSettings({ recommendSource: v as 'douban' | 'bangumi' | 'hot-list' })}
