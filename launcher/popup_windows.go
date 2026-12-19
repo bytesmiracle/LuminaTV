@@ -208,6 +208,12 @@ func nativePopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
 	case wmMoving:
+		// Let Windows carry video across the seam, including negative coordinates.
+		// Pinning every intermediate rectangle to one monitor prevents crossing.
+		const smCMonitors = 80
+		if count, _, _ := procGetSystemMetrics.Call(smCMonitors); count > 1 && pw.id != "music" {
+			return 0
+		}
 		// 实时拖拽钳位在显示器工作区内：禁止拖出屏幕可见范围或覆盖 Windows 任务栏
 		if lParam != 0 {
 			rc := (*winRect)(unsafe.Pointer(lParam))
@@ -332,8 +338,12 @@ func (a *nativeWinApp) drainPopupCmds() {
 }
 
 func (a *nativeWinApp) monitorWorkRect() winRect {
+	return workRectForWindow(a.hwnd)
+}
+
+func workRectForWindow(hwnd uintptr) winRect {
 	const monitorDefaultToNearest = 2
-	hMon, _, _ := procMonitorFromWindow.Call(a.hwnd, monitorDefaultToNearest)
+	hMon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
 	var mi monitorInfo
 	mi.CbSize = uint32(unsafe.Sizeof(mi))
 	if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
@@ -519,7 +529,7 @@ func (a *nativeWinApp) applyPopupSize(pw *nativePopupWin, reqW, reqH int, topmos
 	if pw == nil || pw.hwnd == 0 {
 		return
 	}
-	work := a.monitorWorkRect()
+	work := workRectForWindow(pw.hwnd)
 	winW := clampInt(reqW, 300, int(work.Right-work.Left)-24)
 	winH := clampInt(reqH, 48, int(work.Bottom-work.Top)-24)
 
@@ -596,8 +606,11 @@ func (a *nativeWinApp) dragPopup(id string) {
 	pw := popupByID[normalizePopupTypeID(id)]
 	popupMu.Unlock()
 	if pw != nil && pw.hwnd != 0 {
+		var pt winPoint
+		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		pos := uintptr(uint16(pt.X)) | uintptr(uint16(pt.Y))<<16
 		procReleaseCapture.Call()
-		procSendMessageW.Call(pw.hwnd, wmNcLButtonDown, htCaption, 0)
+		procSendMessageW.Call(pw.hwnd, wmNcLButtonDown, htCaption, pos)
 	}
 }
 
