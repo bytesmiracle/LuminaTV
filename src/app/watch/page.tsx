@@ -5,6 +5,8 @@ import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
+import { episodeList, episodeNavigation } from '@/lib/episode-list';
+import { EpisodeFilters } from '@/components/episode-filters';
 import { api } from '@/lib/client-api';
 // 播放器（artplayer + hls.js）按需加载：拆出独立 chunk，不占首屏 First Load JS
 const PlayerShell = dynamic(() => import('@/components/player-shell').then((m) => m.PlayerShell), {
@@ -284,7 +286,7 @@ function WatchContent() {
 
   const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data]);
   const episodeTitles = useMemo(
-    () => (detailQuery.data as { episodeTitles?: string[] } | undefined)?.episodeTitles ?? [],
+    () => detailQuery.data?.episodeTitles ?? [],
     [detailQuery.data]
   );
   const videoInfo = detailQuery.data?.videoInfo;
@@ -307,6 +309,20 @@ function WatchContent() {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
     return indexParam;
   }, [episodes, indexParam]);
+
+  const groupKey = JSON.stringify([sourceKey, vodId, source?.url]);
+  const [filter, setFilter] = useState(() => ({
+    key: groupKey,
+    group: searchParams.get('episodeGroup') || '全部',
+  }));
+  const list = useMemo(
+    () => episodeList(isBiliRecap ? undefined : episodeTitles, episodes.length, videoInfo?.typeName),
+    [isBiliRecap, episodeTitles, episodes.length, videoInfo?.typeName]
+  );
+  const { indices, selected, prev, next } = episodeNavigation(
+    list, !batchMode && filter.key === groupKey ? filter.group : '全部', currentIndex
+  );
+  const currentLabel = list.named ? list.labels[currentIndex] : undefined;
 
   const skipMarkFallback = `${sourceKey}:${vodId || currentUrl}`;
   const markKey = useMemo(
@@ -475,7 +491,7 @@ function WatchContent() {
   latestWatchRef.current = {
     url: currentUrl,
     title: videoTitle,
-    episodeLabel: episodes.length > 1 ? `第 ${currentIndex + 1} 集` : undefined,
+    episodeLabel: currentLabel || (episodes.length > 1 ? `第 ${currentIndex + 1} 集` : undefined),
     proxyPlayback: store.proxyPlayback,
     watchHref: typeof window !== 'undefined' ? `/watch${window.location.search}` : '/watch',
   };
@@ -676,10 +692,10 @@ function WatchContent() {
 
   const handleEnded = useCallback(() => {
     if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
-    if (store.autoplayNext && currentIndex < episodes.length - 1) {
-      autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
+    if (store.autoplayNext && next >= 0) {
+      autoNextTimer.current = setTimeout(() => goEpisode(next), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
+  }, [store.autoplayNext, currentIndex, next, goEpisode, sourceKey, vodId]);
 
   const handleRecordSegment = useCallback(
     (raw: SkipSegment) => {
@@ -870,19 +886,19 @@ function WatchContent() {
         return;
       }
       if (!e.altKey) return;
-      if (e.key === 'ArrowLeft' && currentIndex > 0) {
+      if (e.key === 'ArrowLeft' && prev >= 0) {
         e.preventDefault();
-        goEpisode(currentIndex - 1);
-      } else if (e.key === 'ArrowRight' && currentIndex < episodes.length - 1) {
+        goEpisode(prev);
+      } else if (e.key === 'ArrowRight' && next >= 0) {
         e.preventDefault();
-        goEpisode(currentIndex + 1);
+        goEpisode(next);
       }
     };
     document.addEventListener('keydown', handler, true);
     return () => document.removeEventListener('keydown', handler, true);
-  }, [currentIndex, episodes.length, goEpisode, minimizeToFloat, switchOpen, skipPanelOpen, tvActive, sidebarOpen, closeAndStop, toast, showTvOsd, pokeTvBar]);
+  }, [prev, next, goEpisode, minimizeToFloat, switchOpen, skipPanelOpen, tvActive, sidebarOpen, closeAndStop, toast, showTvOsd, pokeTvBar]);
 
-  const orderedEpisodes = reversed ? [...episodes].map((_, i) => episodes.length - 1 - i) : episodes.map((_, i) => i);
+  const orderedEpisodes = reversed ? [...indices].reverse() : indices;
 
   if (!canView) {
     return (
@@ -999,8 +1015,8 @@ function WatchContent() {
               </span>
             )}
             {episodes.length > 0 && (
-              <span className="inline-flex tag bg-accent/15 text-accent shrink-0 tabular-nums">
-                {episodes.length > 1 ? `第 ${currentIndex + 1}/${episodes.length} 集` : '正片'}
+              <span title={currentLabel} className="tag bg-accent/15 text-accent max-w-[32vw] truncate tabular-nums">
+                {currentLabel || (episodes.length > 1 ? `第 ${currentIndex + 1}/${episodes.length} 集` : '正片')}
               </span>
             )}
           </div>
@@ -1010,8 +1026,8 @@ function WatchContent() {
               <>
                 <button
                   type="button"
-                  disabled={currentIndex <= 0}
-                  onClick={() => goEpisode(currentIndex - 1)}
+                  disabled={prev < 0}
+                  onClick={() => goEpisode(prev)}
                   className="inline-flex btn-ghost btn-sm text-[11px] sm:text-xs !px-2 disabled:opacity-40"
                   title="上一集（Alt+←）"
                 >
@@ -1019,8 +1035,8 @@ function WatchContent() {
                 </button>
                 <button
                   type="button"
-                  disabled={currentIndex >= episodes.length - 1}
-                  onClick={() => goEpisode(currentIndex + 1)}
+                  disabled={next < 0}
+                  onClick={() => goEpisode(next)}
                   className="inline-flex btn-ghost btn-sm text-[11px] sm:text-xs !px-2 disabled:opacity-40"
                   title="下一集（Alt+→）"
                 >
@@ -1239,16 +1255,16 @@ function WatchContent() {
                       });
                     }}
                     episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
-                    nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
-                    nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
+                    nextUrl={next >= 0 ? episodes[next] : undefined}
+                    nextEpisodeKey={next >= 0 ? `${sourceKey}:${vodId}:${next}` : undefined}
                     getRestorePosition={getRestorePosition}
                     onTimeUpdate={handleProgress}
                     onPause={handleProgress}
                     onEnded={handleEnded}
-                    hasPrevEpisode={currentIndex > 0}
-                    hasNextEpisode={episodes.length > 0 && currentIndex < episodes.length - 1}
-                    onPrevEpisode={() => goEpisode(currentIndex - 1)}
-                    onNextEpisode={() => goEpisode(currentIndex + 1)}
+                    hasPrevEpisode={prev >= 0}
+                    hasNextEpisode={episodes.length > 0 && next >= 0}
+                    onPrevEpisode={() => goEpisode(prev)}
+                    onNextEpisode={() => goEpisode(next)}
                     onQuality={(height) => {
                       if (!sourceKey || !vodId) return;
                       useAppStore.getState().setQuality({
@@ -1360,7 +1376,7 @@ function WatchContent() {
                   )}
                   {episodes.length > 1 && (
                     <span className="text-xs text-accent shrink-0 tabular-nums">
-                      第 {currentIndex + 1}/{episodes.length} 集
+                      {currentLabel || `第 ${currentIndex + 1}/${episodes.length} 集`}
                     </span>
                   )}
                 </div>
@@ -1582,7 +1598,7 @@ function WatchContent() {
                 <div className="flex flex-col h-full min-h-0">
                   <div className="shrink-0 flex items-center justify-between gap-2 mb-2.5">
                     <span className="text-xs text-muted truncate">
-                      当前：{episodes.length > 1 ? `第 ${currentIndex + 1} 集` : '正片'}
+                      当前：{currentLabel || (episodes.length > 1 ? `第 ${currentIndex + 1} 集` : '正片')}
                     </span>
                     <div className="flex items-center gap-1 shrink-0">
                       {episodes.length > 0 && (
@@ -1690,8 +1706,18 @@ function WatchContent() {
                       })}
                     </div>
                   ) : (
-                    <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin pr-1">
-                      <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-1.5">
+                    <div className="flex flex-col flex-1 min-h-0">
+                      {!batchMode && (
+                        <EpisodeFilters
+                          filters={list.filters}
+                          selected={selected}
+                          onSelect={(group) => setFilter({ key: groupKey, group })}
+                        />
+                      )}
+                      <div key={selected} className={cn(
+                        'grid gap-1.5 min-h-0 overflow-y-auto scrollbar-thin pr-1',
+                        list.named ? 'grid-cols-1' : 'grid-cols-5 sm:grid-cols-8 lg:grid-cols-5'
+                      )}>
                         {orderedEpisodes.map((realIndex) => {
                           const epUrl = episodes[realIndex];
                           const dlStatus = epUrl ? downloadStatuses[epUrl] : undefined;
@@ -1700,6 +1726,8 @@ function WatchContent() {
                             <EpisodeButton
                               key={realIndex}
                               index={realIndex}
+                              label={list.named ? list.labels[realIndex] : undefined}
+                              group={list.filters.length && selected === '全部' ? list.groups[realIndex] : undefined}
                               active={batchMode ? selectedInBatch : realIndex === currentIndex}
                               dlStatus={dlStatus}
                               onClick={() => {
@@ -1850,11 +1878,15 @@ function WatchContent() {
 /** 集数按钮：激活时自动滚动进可视区，并展示该集下载状态角标（#976） */
 function EpisodeButton({
   index,
+  label,
+  group,
   active,
   dlStatus,
   onClick,
 }: {
   index: number;
+  label?: string;
+  group?: string;
   active: boolean;
   dlStatus?: DownloadStatus;
   onClick: () => void;
@@ -1878,11 +1910,18 @@ function EpisodeButton({
     <button
       ref={ref}
       type="button"
-      title={badge ? `第 ${index + 1} 集（${badge.title}）` : undefined}
-      className={cn('relative btn btn-sm !px-1 tabular-nums', active ? 'episode-active' : 'btn-ghost')}
+      title={badge ? `${label || `第 ${index + 1} 集`}（${badge.title}）` : label}
+      aria-pressed={active}
+      className={cn(
+        'relative tabular-nums',
+        label ? 'flex items-center gap-2 rounded-lg pl-2 pr-3 py-2 text-left text-xs' : 'btn btn-sm !px-1',
+        active ? 'episode-active' : label ? 'bg-chip hover:bg-chip-hover' : 'btn-ghost'
+      )}
       onClick={onClick}
     >
-      {index + 1}
+      <span className={label ? 'opacity-70' : undefined}>{index + 1}</span>
+      {label && <span className="flex-1 min-w-0 break-words">{label}</span>}
+      {group && <span className="shrink-0 opacity-75">{group}</span>}
       {badge && (
         <span className={cn('absolute top-0.5 right-1 text-[9px] font-bold leading-none', badge.cls)}>
           {badge.text}

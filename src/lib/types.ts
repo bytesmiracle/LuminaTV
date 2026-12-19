@@ -45,6 +45,8 @@ export interface VideoInfo {
 }
 
 export interface VideoDetail {
+  /** 与 episodes 同下标。无标题的条目保留空字符串。 */
+  episodeTitles?: string[];
   episodes: string[];
   videoInfo: VideoInfo;
 }
