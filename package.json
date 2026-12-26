@@ -40,10 +40,10 @@
     "vitest": "^2.1.8"
   },
   "browserslist": [
-    "chrome >= 74",
-    "and_chr >= 74",
-    "safari >= 13.1",
-    "ios_saf >= 13.1",
+    "chrome >= 66",
+    "and_chr >= 66",
+    "safari >= 13",
+    "ios_saf >= 13",
     "firefox >= 78",
     "edge >= 79"
   ]

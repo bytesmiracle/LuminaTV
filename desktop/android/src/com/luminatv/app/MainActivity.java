@@ -18,10 +18,12 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
@@ -31,7 +33,10 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -77,6 +82,7 @@ public class MainActivity extends Activity {
     private FrameLayout rootContainer;
     private WebView webView;
     private View customFullscreenView;
+    private View diagOverlay;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private LuminaLocalServer localServer;
     private int localPort = 28619;
@@ -85,6 +91,8 @@ public class MainActivity extends Activity {
     private boolean isTvDevice = false;
     private long lastBackPressMs = 0L;
     private String currentServerUrl = "";
+    private volatile String lastFatalJsError = "";
+    private Runnable bootWatchdogRunnable;
     private ExecutorService scanPool;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -153,6 +161,19 @@ public class MainActivity extends Activity {
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
+            public boolean onConsoleMessage(ConsoleMessage cm) {
+                if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    String msg = cm.message();
+                    if (msg != null && (msg.contains("SyntaxError") || msg.contains("ReferenceError") || msg.contains("TypeError"))) {
+                        if (lastFatalJsError.isEmpty()) {
+                            lastFatalJsError = msg + " (" + cm.sourceId() + ":" + cm.lineNumber() + ")";
+                        }
+                    }
+                }
+                return super.onConsoleMessage(cm);
+            }
+
+            @Override
             public void onShowCustomView(View view, CustomViewCallback callback) {
                 if (customFullscreenView != null) {
                     callback.onCustomViewHidden();
@@ -198,6 +219,9 @@ public class MainActivity extends Activity {
                 super.onPageFinished(view, url);
                 if (!inHub) {
                     injectTvAndTouchEnhancements();
+                    scheduleBootWatchdog();
+                } else {
+                    hideDiagOverlay();
                 }
             }
 
@@ -248,6 +272,112 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "下载失败：" + ex.getMessage(), Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private void hideDiagOverlay() {
+        if (bootWatchdogRunnable != null) {
+            webView.removeCallbacks(bootWatchdogRunnable);
+            bootWatchdogRunnable = null;
+        }
+        if (diagOverlay != null) {
+            rootContainer.removeView(diagOverlay);
+            diagOverlay = null;
+        }
+    }
+
+    private void scheduleBootWatchdog() {
+        if (bootWatchdogRunnable != null) {
+            webView.removeCallbacks(bootWatchdogRunnable);
+        }
+        bootWatchdogRunnable = () -> {
+            if (inHub || webView == null) return;
+            webView.evaluateJavascript(
+                    "(function(){try{var t=(document.body&&document.body.innerText||'').trim();return t.length>0?'OK':'BLANK';}catch(e){return 'ERR:'+e;}})()",
+                    value -> {
+                        if (inHub) return;
+                        boolean ok = value != null && value.contains("OK");
+                        if (!ok) {
+                            showDiagOverlay(lastFatalJsError);
+                        } else {
+                            hideDiagOverlay();
+                        }
+                    }
+            );
+        };
+        webView.postDelayed(bootWatchdogRunnable, 6500);
+    }
+
+    private void showDiagOverlay(String jsErr) {
+        hideDiagOverlay();
+        String ua = "";
+        try { ua = webView.getSettings().getUserAgentString(); } catch (Exception ignored) {}
+        String chromeVer = "未知";
+        if (ua != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/([0-9.]+)").matcher(ua);
+            if (m.find()) chromeVer = m.group(1);
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Color.parseColor("#0e0e13"));
+        int pad = (int) (32 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad, pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("光影 LuminaTV — 页面未能正常渲染");
+        title.setTextColor(Color.parseColor("#f59e0b"));
+        title.setTextSize(20);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+
+        TextView info = new TextView(this);
+        StringBuilder sb = new StringBuilder();
+        sb.append("\n当前设备：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+                .append("（Android ").append(Build.VERSION.RELEASE).append("）")
+                .append("\n系统 WebView 内核：Chrome/").append(chromeVer);
+        if (jsErr != null && !jsErr.isEmpty()) {
+            sb.append("\n错误详情：").append(jsErr.length() > 180 ? jsErr.substring(0, 180) + "…" : jsErr);
+        }
+        sb.append("\n\n常见原因：部分老电视/小米盒子内置的系统 WebView 版本过旧（低于 Chrome 66）。")
+                .append("\n建议通过 U 盘升级设备上的「Android System WebView」后重启本应用，或先尝试重新加载。");
+        info.setText(sb.toString());
+        info.setTextColor(Color.parseColor("#d4d4d8"));
+        info.setTextSize(14);
+        info.setGravity(Gravity.CENTER);
+        box.addView(info);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ap.topMargin = pad;
+        box.addView(actions, ap);
+
+        Button retryBtn = new Button(this);
+        retryBtn.setText("重新加载");
+        retryBtn.setFocusable(true);
+        retryBtn.setOnClickListener(v -> {
+            lastFatalJsError = "";
+            hideDiagOverlay();
+            webView.reload();
+        });
+        actions.addView(retryBtn);
+
+        Button hubBtn = new Button(this);
+        hubBtn.setText("切换局域网服务");
+        hubBtn.setFocusable(true);
+        hubBtn.setOnClickListener(v -> {
+            hideDiagOverlay();
+            openHub("");
+        });
+        actions.addView(hubBtn);
+
+        diagOverlay = box;
+        rootContainer.addView(box, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        retryBtn.requestFocus();
     }
 
     private void openHub(String errorMessage) {

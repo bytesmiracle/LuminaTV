@@ -30,6 +30,21 @@ const nextConfig: NextConfig = {
   },
   // 采集站/豆瓣等上游地址在运行时由用户配置，构建期无法枚举，关闭图片优化改用 <img>
   images: { unoptimized: true },
+  // 强制转译第三方客户端依赖中的 ES2020/2021/2022 语法（?. / ?? / ??= / #private），
+  // 避免小米盒子等老旧 Android TV WebView（Chromium 66~84）在解析阶段 SyntaxError 黑屏
+  transpilePackages: [
+    '@tanstack/react-query',
+    '@tanstack/query-core',
+    '@tanstack/react-virtual',
+    '@tanstack/virtual-core',
+    'dexie',
+    'dexie-react-hooks',
+    'zustand',
+    'hls.js',
+    'artplayer',
+    'mpegts.js',
+    'mux.js',
+  ],
 };
 
 export default nextConfig;
