@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { episodeList, episodeNavigation } from '@/lib/episode-list';
+import { EpisodeFilters } from '@/components/episode-filters';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, VideoDetail } from '@/lib/types';
 import { buildWatchUrl } from '@/lib/utils';
@@ -38,6 +40,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   const [detail, setDetail] = useState<VideoDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [group, setGroup] = useState('全部');
   const [reversed, setReversed] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -69,6 +72,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   }, [item]);
 
   useEffect(() => {
+    setGroup('全部');
     if (!item) {
       setDetail(null);
       setError('');
@@ -112,7 +116,9 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
 
   if (!item) return null;
 
-  const episodes = detail ? (reversed ? [...detail.episodes].reverse() : detail.episodes) : [];
+  const list = episodeList(detail?.episodeTitles, detail?.episodes.length ?? 0, detail?.videoInfo.typeName);
+  const { indices, selected } = episodeNavigation(list, group, 0);
+  const episodes = reversed ? [...indices].reverse() : indices;
   const info = detail?.videoInfo;
 
   const play = (index: number) => {
@@ -124,7 +130,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
       index,
       title: item.name,
       sourceUrl: item.sourceUrl,
-    });
+    }) + (selected === '全部' ? '' : '&episodeGroup=' + encodeURIComponent(selected));
     // 若点播悬浮小窗正在播放，选新源/新集直接在该小窗里无缝切换
     const curVod = useMiniPlayerStore.getState().vod;
     if (curVod && !curVod.mvId && !curVod.shortsId) {
@@ -133,7 +139,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
         watchHref,
         url: detail.episodes[index],
         title: item.name,
-        episodeLabel: detail.episodes.length > 1 ? `第${index + 1}集` : undefined,
+        episodeLabel: list.named ? list.labels[index] : detail.episodes.length > 1 ? `第${index + 1}集` : undefined,
         currentTime: 0,
         proxyPlayback: store.proxyPlayback,
         autoPlayOnSwitch: true,
@@ -271,18 +277,24 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                       </button>
                     )}
                   </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-7 gap-2 max-h-[40vh] overflow-y-auto scrollbar-thin pr-1">
-                    {episodes.map((_, i) => {
-                      const realIndex = reversed ? detail.episodes.length - 1 - i : i;
+                  <EpisodeFilters filters={list.filters} selected={selected} onSelect={setGroup} />
+                  <div key={selected} className={cn(
+                    'grid gap-2 max-h-[40vh] overflow-y-auto scrollbar-thin pr-1',
+                    list.named ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-4 sm:grid-cols-5 md:grid-cols-7'
+                  )}>
+                    {episodes.map((realIndex, i) => {
                       return (
                         <button
                           key={realIndex}
                           data-tv-focus="1"
                           data-tv-first-ep={i === 0 ? '1' : undefined}
-                          className="btn-ghost btn-sm !px-1 text-center"
+                          title={list.names[realIndex]}
+                          className={list.named
+                            ? 'bg-chip hover:bg-chip-hover rounded-lg p-2 text-sm text-left break-words'
+                            : 'btn-ghost btn-sm !px-1 text-center'}
                           onClick={() => play(realIndex)}
                         >
-                          {realIndex + 1}
+                          {list.named ? list.labels[realIndex] : realIndex + 1}
                         </button>
                       );
                     })}

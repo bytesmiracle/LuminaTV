@@ -91,6 +91,13 @@ describe('extractM3u8FromText', () => {
 });
 
 describe('parseDetail', () => {
+  it('同一线路内过滤无效地址，保留空标题位置', () => {
+    const vod_play_url = '跳转$https://cdn/share$$$第一期上$https://cdn/a.m3u8#无效$bad#$https://cdn/b.m3u8';
+    const detail = parseDetail({ list: [{ vod_play_url }] }, source);
+    expect(detail.episodes).toEqual(['https://cdn/a.m3u8', 'https://cdn/b.m3u8']);
+    expect(detail.episodeTitles).toEqual(['第一期上', '']);
+  });
+
   it('解析详情并提取分集', () => {
     const data = {
       list: [{
