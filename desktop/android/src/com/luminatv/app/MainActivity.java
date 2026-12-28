@@ -26,6 +26,7 @@ import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -76,6 +77,7 @@ public class MainActivity extends Activity {
     private static final String KEY_SERVERS = "saved_servers_v1";
     private static final String KEY_LAST_URL = "last_server_url";
     private static final String KEY_MODE = "launch_mode_v1";
+    private static final String KEY_LAST_VER_CODE = "last_apk_ver_code";
     private static final String MODE_STANDALONE = "standalone";
     private static final String MODE_LAN = "lan";
 
@@ -123,6 +125,18 @@ public class MainActivity extends Activity {
 
         configureWebView();
 
+        // 覆盖升级 APK 时自动清理旧版 WebView 磁盘缓存与历史，杜绝旧 index.html 引用旧 chunk 哈希导致 ChunkLoadError
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        try {
+            int curVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+            int prevVer = prefs.getInt(KEY_LAST_VER_CODE, -1);
+            if (prevVer != curVer) {
+                webView.clearCache(true);
+                webView.clearHistory();
+                prefs.edit().putInt(KEY_LAST_VER_CODE, curVer).apply();
+            }
+        } catch (Exception ignored) {}
+
         try {
             localServer = new LuminaLocalServer(this);
             localPort = localServer.start();
@@ -131,7 +145,6 @@ public class MainActivity extends Activity {
         }
 
         // 默认进入单机独立运行模式；若用户主动切换并保存过局域网服务模式则直连上次地址
-        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         String savedMode = prefs.getString(KEY_MODE, MODE_STANDALONE);
         String lastUrl = prefs.getString(KEY_LAST_URL, "");
         if (MODE_LAN.equals(savedMode) && lastUrl != null && lastUrl.startsWith("http")) {
@@ -152,7 +165,8 @@ public class MainActivity extends Activity {
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
         ws.setAllowFileAccess(true);
-        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // 本地网关资源均在内存中（<1ms），禁用磁盘缓存避免升级后残留旧 chunk 哈希
+        ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -234,6 +248,35 @@ public class MainActivity extends Activity {
                             : "无法连接到服务器";
                     openHub("无法连接到 " + currentServerUrl + "（" + err + "），请检查同一 Wi-Fi 或切换可用服务器");
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // 低内存电视盒子杀掉 WebView 渲染进程时自动重建恢复，避免整应用直接闪退
+                runOnUiThread(() -> {
+                    try {
+                        hideDiagOverlay();
+                        if (webView != null) {
+                            rootContainer.removeView(webView);
+                            webView.destroy();
+                        }
+                        webView = new WebView(MainActivity.this);
+                        webView.setBackgroundColor(Color.parseColor("#0c0c0f"));
+                        rootContainer.addView(webView, new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                        ));
+                        configureWebView();
+                        if (standaloneMode) {
+                            startStandaloneMode();
+                        } else if (currentServerUrl != null && currentServerUrl.startsWith("http")) {
+                            webView.loadUrl(currentServerUrl);
+                        } else {
+                            startStandaloneMode();
+                        }
+                    } catch (Exception ignored) {}
+                });
+                return true;
             }
         });
 
@@ -331,16 +374,22 @@ public class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER);
         box.addView(title);
 
+        String appVer = "未知";
+        try {
+            appVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception ignored) {}
+
         TextView info = new TextView(this);
         StringBuilder sb = new StringBuilder();
-        sb.append("\n当前设备：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+        sb.append("\n应用版本：LuminaTV v").append(appVer)
+                .append("\n当前设备：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append("（Android ").append(Build.VERSION.RELEASE).append("）")
                 .append("\n系统 WebView 内核：Chrome/").append(chromeVer);
         if (jsErr != null && !jsErr.isEmpty()) {
             sb.append("\n错误详情：").append(jsErr.length() > 180 ? jsErr.substring(0, 180) + "…" : jsErr);
         }
-        sb.append("\n\n常见原因：部分老电视/小米盒子内置的系统 WebView 版本过旧（低于 Chrome 66）。")
-                .append("\n建议通过 U 盘升级设备上的「Android System WebView」后重启本应用，或先尝试重新加载。");
+        sb.append("\n\n排查建议：1）请先确认已升级到最新版 LuminaTV APK；")
+                .append("\n2）若仍无法显示，可能是老电视/盒子内置的 Android System WebView 过旧，建议 U 盘升级 WebView 后重启应用。");
         info.setText(sb.toString());
         info.setTextColor(Color.parseColor("#d4d4d8"));
         info.setTextSize(14);
@@ -451,8 +500,24 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        // 老旧电视 WebView（Chromium 66~83）常把遥控器 OK 键（DPAD_CENTER）识别为 Unidentified 而非 Enter，统一转为 ENTER
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER && !inHub && diagOverlay == null) {
+            KeyEvent mapped = new KeyEvent(
+                    event.getDownTime(),
+                    event.getEventTime(),
+                    event.getAction(),
+                    KeyEvent.KEYCODE_ENTER,
+                    event.getRepeatCount(),
+                    event.getMetaState(),
+                    event.getDeviceId(),
+                    event.getScanCode(),
+                    event.getFlags(),
+                    event.getSource()
+            );
+            return super.dispatchKeyEvent(mapped);
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            int code = event.getKeyCode();
             // TV 遥控器 MENU 键：一键切回服务器选择/扫描页
             if (code == KeyEvent.KEYCODE_MENU) {
                 if (inHub) return true;
@@ -488,11 +553,34 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (diagOverlay != null) {
+            hideDiagOverlay();
+            return;
+        }
         if (customFullscreenView != null) {
             webView.evaluateJavascript("document.fullscreenElement && document.exitFullscreen();", null);
             return;
         }
-        if (!inHub && webView.canGoBack()) {
+        // TV 模式下优先把返回键作为 Escape 派发给前端（关闭详情弹窗、搜片键盘、直播/短剧/点播抽屉等），仅在前端未消费时才回退或退出
+        if (!inHub && webView != null) {
+            webView.evaluateJavascript(
+                    "(function(){try{if(document.fullscreenElement){document.exitFullscreen();return 'HANDLED';}"
+                            + "var ev=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,which:27,bubbles:true,cancelable:true});"
+                            + "var target=document.activeElement||document.body||window;"
+                            + "target.dispatchEvent(ev);"
+                            + "return ev.defaultPrevented?'HANDLED':'PASS';}catch(e){return 'PASS';}})()",
+                    res -> {
+                        if (res != null && res.contains("HANDLED")) return;
+                        runOnUiThread(this::handleNativeBackFallback);
+                    }
+            );
+            return;
+        }
+        handleNativeBackFallback();
+    }
+
+    private void handleNativeBackFallback() {
+        if (!inHub && webView != null && webView.canGoBack()) {
             webView.goBack();
             return;
         }

@@ -1,5 +1,7 @@
 package com.luminatv.app;
 
+import android.os.Build;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -9,6 +11,8 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -16,6 +20,12 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 /**
  * 轻量 HTTP 客户端与 TTL 内存缓存工具（纯 JDK + minSdk 23 安全实现）。
@@ -27,6 +37,33 @@ public final class HttpClientHelper {
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private HttpClientHelper() {}
+
+    private static volatile SSLSocketFactory legacySslFactory;
+
+    /**
+     * Android 6.0/7.1 老旧电视盒子内置的 Let's Encrypt 根证书（DST Root CA X3）已于 2021 年过期，
+     * 导致绝大多数 HTTPS 采集站/直播源握手失败；仅在 Android <= 7.1 时启用兼容 SSLSocketFactory。
+     */
+    private static void applyLegacyTlsIfNeeded(HttpURLConnection conn) {
+        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.N_MR1 || !(conn instanceof HttpsURLConnection)) {
+            return;
+        }
+        try {
+            if (legacySslFactory == null) {
+                TrustManager[] tm = new TrustManager[]{
+                        new X509TrustManager() {
+                            @Override public void checkClientTrusted(X509Certificate[] c, String a) {}
+                            @Override public void checkServerTrusted(X509Certificate[] c, String a) {}
+                            @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                        }
+                };
+                SSLContext sc = SSLContext.getInstance("TLS");
+                sc.init(null, tm, new SecureRandom());
+                legacySslFactory = sc.getSocketFactory();
+            }
+            ((HttpsURLConnection) conn).setSSLSocketFactory(legacySslFactory);
+        } catch (Exception ignored) {}
+    }
 
     public static final class HttpResult {
         public final int status;
@@ -129,6 +166,7 @@ public final class HttpClientHelper {
         for (int hop = 0; hop <= 5; hop++) {
             URL url = new URL(current);
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            applyLegacyTlsIfNeeded(conn);
             boolean streamReturned = false;
             try {
                 conn.setInstanceFollowRedirects(false);

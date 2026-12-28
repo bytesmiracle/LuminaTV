@@ -200,7 +200,10 @@ html[data-tv='1'] .card:focus::after,
 html[data-tv='1'] .card:focus-visible::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   border-radius: inherit;
   border: 2.5px solid rgb(var(--c-accent));
   box-shadow: inset 0 0 12px rgb(var(--c-accent) / 0.25);
@@ -211,5 +214,46 @@ html[data-tv='1'] .card:focus-visible::after {
 html[data-tv='1'] .grid.xl\:grid-cols-7 {
   grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
   gap: 1rem !important;
+}
+
+/* 老旧 Android TV WebView（Chromium 66~87）不支持 CSS aspect-ratio，回退经典 padding-top 撑开海报与视频比例 */
+@supports not (aspect-ratio: 1 / 1) {
+  .aspect-\[2\/3\] {
+    position: relative;
+    height: 0 !important;
+    padding-top: 150% !important;
+  }
+  .aspect-\[2\/3\] > img,
+  .aspect-\[2\/3\] > div:first-child {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .aspect-video {
+    position: relative;
+    height: 0 !important;
+    padding-top: 56.25% !important;
+  }
+  .aspect-video > img,
+  .aspect-video > video,
+  .aspect-video > iframe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .aspect-\[9\/16\] {
+    position: relative;
+    height: 0 !important;
+    padding-top: 177.78% !important;
+  }
+  .aspect-square {
+    position: relative;
+    height: 0 !important;
+    padding-top: 100% !important;
+  }
 }
 

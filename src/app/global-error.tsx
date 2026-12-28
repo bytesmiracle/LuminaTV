@@ -1,5 +1,7 @@
 'use client';
 
+import { LUMINA_APP_VERSION } from '@/lib/app-version';
+
 /**
  * 根布局级错误兜底：layout 本身崩溃时启用，必须自带 <html>/<body>。
  * 此时主题脚本等均已失效，用内联样式保证基本可读。
@@ -66,13 +68,17 @@ export default function GlobalError({
             刷新页面
           </button>
         </div>
-        {(errMsg || webviewVer || error.digest) && (
-          <div style={{ maxWidth: 520, fontSize: 11, color: '#7a8ca6', lineHeight: 1.5, wordBreak: 'break-word' }}>
-            {errMsg && <p style={{ margin: '4px 0 0' }}>详情：{errMsg}</p>}
-            {webviewVer && <p style={{ margin: '2px 0 0' }}>内核：{webviewVer}</p>}
-            {error.digest && <p style={{ margin: '2px 0 0' }}>错误编号：{error.digest}</p>}
-          </div>
-        )}
+        <div style={{ maxWidth: 560, fontSize: 12, color: '#94a3b8', lineHeight: 1.6, wordBreak: 'break-word' }}>
+          <p style={{ margin: '6px 0 0', color: '#e2e8f0' }}>
+            当前版本：LuminaTV v{LUMINA_APP_VERSION}
+            {webviewVer ? ` · 内核：${webviewVer}` : ''}
+          </p>
+          {errMsg && <p style={{ margin: '4px 0 0' }}>详情：{errMsg}</p>}
+          {error.digest && <p style={{ margin: '2px 0 0' }}>错误编号：{error.digest}</p>}
+          <p style={{ margin: '8px 0 0', color: '#f59e0b' }}>
+            提示：请先前往 GitHub Releases 升级到最新版 LuminaTV 后重试；如仍报错，请将本页截图反馈。
+          </p>
+        </div>
       </body>
     </html>
   );

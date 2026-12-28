@@ -181,7 +181,7 @@ public final class LuminaLocalServer {
                 st.put("settingsOnlyAuth", true);
                 st.put("proxyActive", true);
                 st.put("standaloneAndroid", true);
-                st.put("version", "1.2.8");
+                st.put("version", "1.2.9");
                 st.put("defaultSources", bundledSources.sources);
                 st.put("defaultLiveSources", bundledSources.liveSources);
                 JSONArray subs = new JSONArray();
@@ -203,6 +203,11 @@ public final class LuminaLocalServer {
 
             if ("/api/updater".equals(path)) {
                 writeJson(out, 200, ExtraMediaApiHandler.handleUpdater());
+                return;
+            }
+
+            if ("/api/system/idle".equals(path)) {
+                writeJson(out, 200, "{\"idle\":true}");
                 return;
             }
 
