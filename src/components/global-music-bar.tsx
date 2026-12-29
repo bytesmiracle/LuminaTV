@@ -186,7 +186,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     setDelegatedToPopup(true);
     lastBroadcastTrackKeyRef.current = `${state.currentTrack.source}:${state.currentTrack.id}`;
     const width = state.compactMode ? 430 : 580;
-    const height = state.compactMode ? 52 : state.lyricsOpen ? 420 : 108;
+    const height = state.compactMode ? 52 : state.lyricsOpen ? 420 : 92;
     openPlayerWindow({
       id: 'music',
       url: '/player-pop?mode=music',
@@ -245,7 +245,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   useEffect(() => {
     if (!standalone || !currentTrack) return;
     const width = compactMode ? 430 : 580;
-    const height = compactMode ? 52 : lyricsOpen ? 420 : 108;
+    const height = compactMode ? 52 : lyricsOpen ? 420 : 92;
     resizePlayerWindow({
       id: 'music',
       width,
@@ -603,7 +603,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       }
       className={cn(
         standalone
-          ? 'w-full h-screen flex flex-col justify-end bg-[#0b0e14] select-none overflow-hidden'
+          ? 'w-full h-screen flex flex-col justify-end bg-surface-raised select-none overflow-hidden'
           : compactMode
             ? 'fixed z-[58] w-[min(420px,calc(100vw-24px))]'
             : 'fixed z-[58] w-[min(580px,calc(100vw-24px))]'
@@ -761,7 +761,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
           title="按住空白处可拖动，双击或点右侧按钮恢复完整音乐条"
           className={cn(
             'relative overflow-hidden border border-line/80 bg-surface-raised/95 backdrop-blur-md cursor-grab active:cursor-grabbing select-none touch-none',
-            standalone ? 'h-[52px] rounded-none border-0 flex items-center' : 'rounded-full shadow-[0_14px_36px_-10px_rgba(0,0,0,0.75)]'
+            standalone ? 'h-full rounded-none border-0 flex items-center' : 'rounded-full shadow-[0_14px_36px_-10px_rgba(0,0,0,0.75)]'
           )}
         >
           <div className="w-full px-2.5 py-2 flex items-center gap-2 min-w-0">
@@ -878,7 +878,11 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
         <div
           className={cn(
             'border border-line/80 bg-surface-raised/95 backdrop-blur-md overflow-hidden',
-            standalone ? 'rounded-none border-0 shrink-0' : 'rounded-2xl shadow-[0_18px_45px_-12px_rgba(0,0,0,0.75)]'
+            standalone
+              ? lyricsOpen
+                ? 'rounded-none border-0 shrink-0'
+                : 'rounded-none border-0 flex-1 flex flex-col justify-center'
+              : 'rounded-2xl shadow-[0_18px_45px_-12px_rgba(0,0,0,0.75)]'
           )}
         >
           <div

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Header } from '@/components/header';
 import { MV_RESTORE_EVENT } from '@/components/global-mini-player';
 import { EmptyState, LoadingState } from '@/components/states';
@@ -27,6 +27,7 @@ import {
   type MusicTrack,
 } from '@/lib/music-providers';
 import { useMusicStore, type MusicQuality } from '@/lib/music-store';
+import { DEFAULT_PODCAST_FEEDS, type PodcastFeedItem } from '@/lib/podcast';
 import { useTvMode } from '@/components/tv-shell';
 import { cn, formatTime } from '@/lib/utils';
 
@@ -41,6 +42,7 @@ type ChartTab =
   | 'audius'
   | 'artists'
   | 'mv'
+  | 'podcast'
   | 'radio'
   | 'favorites';
 
@@ -99,6 +101,7 @@ const CHART_META: Record<ChartTab, { label: string; desc: string; gradient: stri
   audius: { label: 'Audius', desc: '全球去中心化独立音乐 · 电音 / Lo-Fi / 原声无限制畅听与下载', gradient: 'from-purple-500/25 via-indigo-500/10 to-transparent' },
   artists: { label: '歌手 · 专辑', desc: '点击任意歌手查看 TA 的全部高清专辑与热门单曲', gradient: 'from-amber-500/25 via-rose-500/10 to-transparent' },
   mv: { label: '高清 MV', desc: '全网热门与最新官方高清 MV · 支持 1080P 蓝光在线观看与下载', gradient: 'from-violet-500/25 via-fuchsia-500/10 to-transparent' },
+  podcast: { label: '中文播客', desc: '精选公开中文播客 RSS · 支持科技/商业/文化/故事节目与自定义 RSS 订阅', gradient: 'from-amber-500/25 via-emerald-500/10 to-transparent' },
   radio: { label: '24/7 电台', desc: '国内高速直连电台 · 流行 / 老歌 / 粤语 / 轻音乐', gradient: 'from-emerald-500/25 via-teal-500/10 to-transparent' },
   favorites: { label: '我喜欢的音乐', desc: '保存在本机的个人红心收藏歌单', gradient: 'from-rose-500/25 via-amber-500/10 to-transparent' },
 };
@@ -114,6 +117,7 @@ const DISCOVER_TABS: ChartTab[] = [
   'audius',
   'artists',
   'mv',
+  'podcast',
   'radio',
 ];
 
@@ -212,6 +216,16 @@ export default function MusicPage() {
   const setLxPriority = useMusicStore((s) => s.setLxPriority);
   const updateLxScriptSources = useMusicStore((s) => s.updateLxScriptSources);
   const setLyricsOpen = useMusicStore((s) => s.setLyricsOpen);
+  const customPodcastFeeds = useMusicStore((s) => s.customPodcastFeeds);
+  const addPodcastFeed = useMusicStore((s) => s.addPodcastFeed);
+  const removePodcastFeed = useMusicStore((s) => s.removePodcastFeed);
+
+  const [activePodcastId, setActivePodcastId] = useState<string>(DEFAULT_PODCAST_FEEDS[0].id);
+  const [podcastUrlDraft, setPodcastUrlDraft] = useState('');
+  const allPodcastFeeds: PodcastFeedItem[] = useMemo(
+    () => [...customPodcastFeeds, ...DEFAULT_PODCAST_FEEDS],
+    [customPodcastFeeds]
+  );
 
   const [query, setQuery] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
@@ -692,6 +706,30 @@ export default function MusicPage() {
       setTracks(CURATED_RADIO_STATIONS);
       return;
     }
+    if (tab === 'podcast') {
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
+      setLoading(true);
+      try {
+        const chosen = allPodcastFeeds.find((f) => f.id === activePodcastId) ?? DEFAULT_PODCAST_FEEDS[0];
+        const isPreset = DEFAULT_PODCAST_FEEDS.some((f) => f.id === chosen.id);
+        const sp = isPreset
+          ? new URLSearchParams({ id: chosen.id })
+          : new URLSearchParams({ url: chosen.url });
+        const res = await fetch(`/api/music/podcast?${sp.toString()}`, { signal: ctrl.signal });
+        const data = (await res.json()) as { tracks?: MusicTrack[]; error?: string };
+        if (!res.ok) throw new Error(data.error || '播客加载失败');
+        if (!ctrl.signal.aborted) setTracks(data.tracks ?? []);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        toast(err instanceof Error ? err.message : '播客加载失败', 'error');
+        setTracks([]);
+      } finally {
+        if (!ctrl.signal.aborted) setLoading(false);
+      }
+      return;
+    }
     listAbortRef.current?.abort();
     const ctrl = new AbortController();
     listAbortRef.current = ctrl;
@@ -734,7 +772,7 @@ export default function MusicPage() {
     } finally {
       if (!ctrl.signal.aborted) setLoading(false);
     }
-  }, [openArtist, selectedArtist, loadMvs, mvMode, mvArea, audiusGenre]);
+  }, [openArtist, selectedArtist, loadMvs, mvMode, mvArea, audiusGenre, activePodcastId, allPodcastFeeds, toast]);
 
   const runSearch = useCallback(
     async (kw: string, src: 'all' | Exclude<MusicPlatform, 'radio'>) => {
@@ -919,12 +957,12 @@ export default function MusicPage() {
           ? `/api/music/pic?url=${encodeURIComponent(artistAlbums[0].coverUrl)}`
           : buildCoverProxy(heroTrack);
   const featuredTop =
-    !activeQuery && activeTab !== 'radio' && activeTab !== 'artists' && activeTab !== 'mv'
+    !activeQuery && activeTab !== 'radio' && activeTab !== 'podcast' && activeTab !== 'artists' && activeTab !== 'mv'
       ? tracks.slice(0, 5)
       : [];
 
   if (tvActive) {
-    const tvTabs: ChartTab[] = ['douyin', 'hot', 'new', 'classic', 'west', 'jpkr', 'bilibili', 'mv', 'radio', 'favorites'];
+    const tvTabs: ChartTab[] = ['douyin', 'hot', 'new', 'classic', 'west', 'jpkr', 'bilibili', 'mv', 'podcast', 'radio', 'favorites'];
     let activeLyricIdx = -1;
     for (let i = 0; i < lyrics.length; i++) {
       if (lyrics[i].time <= currentTime + 0.25) activeLyricIdx = i;
@@ -1377,6 +1415,11 @@ export default function MusicPage() {
                       {tab === 'mv' && (
                         <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
                           1080P
+                        </span>
+                      )}
+                      {tab === 'podcast' && (
+                        <span className={cn('text-[10px] px-1.5 py-0.5 rounded', active ? 'bg-black/20' : 'bg-chip text-faint')}>
+                          RSS
                         </span>
                       )}
                       {tab === 'radio' && (
@@ -2038,6 +2081,86 @@ export default function MusicPage() {
                   );
                 })}
               </div>
+            </section>
+          )}
+
+          {/* 播客节目选择器与自定义 RSS 订阅 */}
+          {activeTab === 'podcast' && !activeQuery && (
+            <section className="rounded-2xl border border-line/70 bg-surface-raised/60 p-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {allPodcastFeeds.map((feed) => {
+                  const active = activePodcastId === feed.id;
+                  const isCustom = customPodcastFeeds.some((c) => c.id === feed.id);
+                  return (
+                    <div key={feed.id} className="inline-flex items-center">
+                      <button
+                        type="button"
+                        onClick={() => setActivePodcastId(feed.id)}
+                        className={cn(
+                          'px-3 py-1.5 text-xs font-medium transition-colors',
+                          isCustom ? 'rounded-l-xl' : 'rounded-xl',
+                          active ? 'bg-accent text-on-accent font-semibold' : 'bg-chip text-muted hover:text-content'
+                        )}
+                      >
+                        {feed.name}
+                        <span className="ml-1.5 opacity-70 text-[10px]">{feed.category}</span>
+                      </button>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            removePodcastFeed(feed.id);
+                            if (activePodcastId === feed.id) setActivePodcastId(DEFAULT_PODCAST_FEEDS[0].id);
+                          }}
+                          className="px-2 py-1.5 rounded-r-xl bg-chip text-faint hover:text-danger text-xs border-l border-line/50"
+                          title="移除自定义播客"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const u = podcastUrlDraft.trim();
+                  if (!/^https?:\/\//i.test(u)) {
+                    toast('请输入以 http:// 或 https:// 开头的播客 RSS 链接', 'error');
+                    return;
+                  }
+                  try {
+                    const res = await fetch(`/api/music/podcast?url=${encodeURIComponent(u)}`);
+                    const data = (await res.json()) as { title?: string; tracks?: MusicTrack[]; error?: string };
+                    if (!res.ok) throw new Error(data.error || 'RSS 解析失败');
+                    const id = `custom_${Date.now()}`;
+                    addPodcastFeed({
+                      id,
+                      name: data.title || '自定义播客',
+                      url: u,
+                      category: '自定义',
+                    });
+                    setActivePodcastId(id);
+                    setPodcastUrlDraft('');
+                    toast(`已订阅播客「${data.title || '自定义播客'}」`, 'success');
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : '播客 RSS 解析失败', 'error');
+                  }
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="url"
+                  value={podcastUrlDraft}
+                  onChange={(e) => setPodcastUrlDraft(e.target.value)}
+                  placeholder="粘贴任意公开播客 RSS 地址（如小宇宙/Fireside/Apple Podcast RSS）..."
+                  className="input h-8 flex-1 min-w-[220px] text-xs"
+                />
+                <button type="submit" className="btn-primary btn-sm text-xs px-3.5">
+                  订阅 RSS
+                </button>
+              </form>
             </section>
           )}
 

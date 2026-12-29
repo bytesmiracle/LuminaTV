@@ -41,6 +41,7 @@ export function unwrapProxyTargetUrl(url: string): string {
  */
 export function isNativeDirectMediaUrl(url: string): boolean {
   if (url.startsWith('/api/music/mv') || url.startsWith('/api/recap/stream')) return true;
+  if (/[?&]native=1(?:&|$)/.test(url)) return true;
   const real = unwrapProxyTargetUrl(url);
   const pathPart = real.split(/[?#]/, 1)[0];
   return /\.(mp4|m4v|mov|webm|ogv|ogg|mkv)(?:$)/i.test(pathPart);

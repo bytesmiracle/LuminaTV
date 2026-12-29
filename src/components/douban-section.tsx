@@ -33,12 +33,16 @@ import {
 import { ErrorState } from './states';
 import { useGridColumns } from './use-grid-columns';
 import { DramaRecapView } from './recap-view';
+import { BiliHubView } from './bili-hub-view';
+import { YouTubeHubView } from './youtube-hub-view';
 import { useTvMode } from './tv-shell';
 
 const LATEST_CATEGORY = '__latest__';
 const COMMENTARY_CATEGORY = '__commentary__';
 const RECAP_CATEGORY_ALIAS = '__recap__';
 const PLATFORM_CATEGORY = '__platform__';
+const BILI_HUB_CATEGORY = '__bili__';
+const YOUTUBE_HUB_CATEGORY = '__youtube__';
 
 const CATEGORIES = [
   { label: '电影', value: '电影' },
@@ -50,6 +54,8 @@ const CATEGORIES = [
   { label: '平台热播', value: PLATFORM_CATEGORY },
   { label: '最新入库', value: LATEST_CATEGORY },
   { label: '影视解说', value: COMMENTARY_CATEGORY },
+  { label: 'B站精选', value: BILI_HUB_CATEGORY },
+  { label: 'YouTube', value: YOUTUBE_HUB_CATEGORY },
 ];
 
 type PlatformId = '腾讯视频' | '爱奇艺' | '优酷' | '芒果TV' | '哔哩哔哩' | 'Netflix';
@@ -433,7 +439,11 @@ function DoubanView({
         </div>
       )}
 
-      {category === PLATFORM_CATEGORY ? (
+      {category === BILI_HUB_CATEGORY ? (
+        <BiliHubView />
+      ) : category === YOUTUBE_HUB_CATEGORY ? (
+        <YouTubeHubView />
+      ) : category === PLATFORM_CATEGORY ? (
         <PlatformHotView onPick={onPick} resetNonce={resetNonce} onDirtyChange={setSubDirty} />
       ) : category === COMMENTARY_CATEGORY && commentaryTab === 'drama' ? (
         <DramaRecapView resetNonce={resetNonce} onDirtyChange={setSubDirty} />

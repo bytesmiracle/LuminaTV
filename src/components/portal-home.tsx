@@ -66,6 +66,8 @@ const SIDEBAR_CHANNELS: Array<{
   { label: '平台热播', category: '__platform__', icon: 'bolt', badge: '热榜' },
   { label: '最新入库', category: '__latest__', icon: 'bolt', badge: 'NEW' },
   { label: '剧集速看', category: '__recap__', icon: 'clock', badge: '全集' },
+  { label: 'B站精选', category: '__bili__', icon: 'bolt', badge: 'B站' },
+  { label: 'YouTube', category: '__youtube__', icon: 'bolt', badge: '订阅' },
   { label: '电影解说', category: '__commentary__', icon: 'clock', badge: '速看' },
   { label: '热播电影', category: '电影', icon: 'search' },
   { label: '热门剧集', category: '电视剧', icon: 'filter' },
@@ -376,7 +378,23 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             </button>
           );
         })}
-        <div className="mt-auto pt-3 border-t border-line/60">
+        <div className="mt-auto pt-3 border-t border-line/60 space-y-1">
+          {process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('lumina:open-ytdlp'))}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium text-muted hover:text-content hover:bg-hover/80 transition-colors"
+              title="粘贴抖音、小红书、B站、YouTube 等链接直接播放或无水印下载（按需 yt-dlp）"
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon name="download" className="w-4 h-4 shrink-0 text-accent" />
+                <span className="truncate">链接解析</span>
+              </span>
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-chip text-faint shrink-0">
+                yt-dlp
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {

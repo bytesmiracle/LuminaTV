@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { LrcLine, LxSourceScript, MusicTrack } from './music-providers';
+import type { PodcastFeedItem } from './podcast';
 
 export type MusicQuality = '128' | '320' | '999';
 export type MusicPlayMode = 'list' | 'single' | 'shuffle';
@@ -29,6 +30,7 @@ interface MusicState {
   lxPriority: boolean;
   lyricsOpen: boolean;
   compactMode: boolean;
+  customPodcastFeeds: PodcastFeedItem[];
 
   playTrack: (track: MusicTrack, nextQueue?: MusicTrack[], forcedIndex?: number) => void;
   setPlaying: (playing: boolean) => void;
@@ -49,6 +51,8 @@ interface MusicState {
   updateLxScriptSources: (id: string, supportedSources: string[]) => void;
   setLyricsOpen: (open: boolean) => void;
   setCompactMode: (compact: boolean) => void;
+  addPodcastFeed: (feed: PodcastFeedItem) => void;
+  removePodcastFeed: (id: string) => void;
   stopAndClose: () => void;
 }
 
@@ -78,6 +82,7 @@ export const useMusicStore = create<MusicState>()(
       lxPriority: true,
       lyricsOpen: false,
       compactMode: false,
+      customPodcastFeeds: [],
 
       playTrack: (track, nextQueue, forcedIndex) => {
         const queue = nextQueue && nextQueue.length > 0 ? nextQueue : get().queue;
@@ -194,6 +199,16 @@ export const useMusicStore = create<MusicState>()(
           compactMode,
           lyricsOpen: compactMode ? false : s.lyricsOpen,
         })),
+      addPodcastFeed: (feed) =>
+        set((s) => {
+          const exists = s.customPodcastFeeds.some((x) => x.url === feed.url);
+          if (exists) return s;
+          return { customPodcastFeeds: [feed, ...s.customPodcastFeeds] };
+        }),
+      removePodcastFeed: (id) =>
+        set((s) => ({
+          customPodcastFeeds: s.customPodcastFeeds.filter((x) => x.id !== id),
+        })),
       stopAndClose: () =>
         set({
           currentTrack: null,
@@ -218,6 +233,7 @@ export const useMusicStore = create<MusicState>()(
         activeLxScriptId: s.activeLxScriptId,
         lxPriority: s.lxPriority,
         compactMode: s.compactMode,
+        customPodcastFeeds: s.customPodcastFeeds,
       }),
     }
   )

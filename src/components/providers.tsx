@@ -10,6 +10,7 @@ import { GlobalMiniPlayer } from './global-mini-player';
 import { GlobalMusicBar } from './global-music-bar';
 import { ThemeProvider } from './theme';
 import { GlobalDownloadManager } from './download-manager';
+import { YtDlpModal } from './ytdlp-modal';
 import { TvShell } from './tv-shell';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
@@ -66,6 +67,7 @@ export function Providers({ children }: { children: ReactNode }) {
           {/* 全站常驻：下载事件监听（enqueueDownload）依赖它存在——
               挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
           <GlobalDownloadManager />
+          <YtDlpModal />
           <AuthProvider>
             {!suppressGlobalChrome && <IdlePrefetcher />}
             {!suppressGlobalChrome && <GlobalMiniPlayer />}

@@ -1,4 +1,4 @@
-export type MusicPlatform = 'netease' | 'tencent' | 'kuwo' | 'kugou' | 'bilibili' | 'audius' | 'radio';
+export type MusicPlatform = 'netease' | 'tencent' | 'kuwo' | 'kugou' | 'bilibili' | 'audius' | 'radio' | 'podcast';
 
 export interface MusicTrack {
   id: string;
@@ -46,6 +46,7 @@ export const MUSIC_PLATFORM_LABELS: Record<MusicPlatform, string> = {
   bilibili: 'B站音乐',
   audius: 'Audius',
   radio: '电台',
+  podcast: '播客',
 };
 
 export const LX_SOURCE_LABELS: Record<string, string> = {
