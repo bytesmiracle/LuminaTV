@@ -43,6 +43,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     var closeAskItem: NSMenuItem?
     var closeTrayItem: NSMenuItem?
     var closeExitItem: NSMenuItem?
+    var titlebarLanButton: NSButton?
+    var titlebarLanDot: NSView?
+    var titlebarLanCopiedTimer: Timer?
 
     let defaults = UserDefaults.standard
     let appSupportDir: URL = {
@@ -295,6 +298,46 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             self.closeAskItem?.state = self.closeAction == .ask ? .on : .off
             self.closeTrayItem?.state = self.closeAction == .tray ? .on : .off
             self.closeExitItem?.state = self.closeAction == .exit ? .on : .off
+            self.updateTitlebarLanBadge()
+        }
+    }
+
+    func updateTitlebarLanBadge(copiedOverride: String? = nil) {
+        guard let btn = self.titlebarLanButton, let dot = self.titlebarLanDot else { return }
+        if let copied = copiedOverride {
+            dot.layer?.backgroundColor = NSColor(calibratedRed: 0.13, green: 0.77, blue: 0.37, alpha: 1.0).cgColor
+            btn.title = "已复制：\(copied)"
+            btn.sizeToFit()
+            return
+        }
+        if self.lanEnabled {
+            if let ip = self.getLocalLANIP() {
+                dot.layer?.backgroundColor = NSColor(calibratedRed: 0.13, green: 0.77, blue: 0.37, alpha: 1.0).cgColor
+                btn.title = "局域网共享已开启 · 局域网用户可通过 http://\(ip):\(self.serverPort) 访问（点击复制）"
+                btn.isEnabled = true
+            } else {
+                dot.layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0).cgColor
+                btn.title = "局域网共享已开启 · 未检测到局域网 IP"
+                btn.isEnabled = false
+            }
+        } else {
+            dot.layer?.backgroundColor = NSColor(calibratedWhite: 0.50, alpha: 1.0).cgColor
+            btn.title = "局域网共享已关闭（仅本机访问）"
+            btn.isEnabled = false
+        }
+        btn.sizeToFit()
+    }
+
+    @objc func copyLanAddrFromTitlebar() {
+        guard lanEnabled, let ip = getLocalLANIP() else { return }
+        let url = "http://\(ip):\(serverPort)"
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(url, forType: .string)
+        updateTitlebarLanBadge(copiedOverride: url)
+        titlebarLanCopiedTimer?.invalidate()
+        titlebarLanCopiedTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in
+            self?.updateTitlebarLanBadge()
         }
     }
 
@@ -337,11 +380,65 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             backing: .buffered,
             defer: false
         )
-        win.title = APP_NAME
+        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.10"
+        win.title = "\(APP_NAME)  v\(appVer)"
         win.minSize = NSSize(width: 900, height: 600)
         win.isReleasedWhenClosed = false
         win.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.055, blue: 0.070, alpha: 1.0)
         win.delegate = self
+
+        // 标题栏右侧嵌入局域网共享地址胶囊（与 Windows 标题栏对齐，点击即可一键复制）
+        let acc = NSTitlebarAccessoryViewController()
+        acc.layoutAttribute = .trailing
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let pill = NSView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 6
+        pill.layer?.backgroundColor = NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.16, alpha: 0.92).cgColor
+        pill.layer?.borderWidth = 1
+        pill.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.12).cgColor
+
+        let dot = NSView()
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        dot.layer?.backgroundColor = NSColor(calibratedRed: 0.13, green: 0.77, blue: 0.37, alpha: 1.0).cgColor
+
+        let lanBtn = NSButton(title: "局域网地址检测中…", target: self, action: #selector(copyLanAddrFromTitlebar))
+        lanBtn.translatesAutoresizingMaskIntoConstraints = false
+        lanBtn.isBordered = false
+        lanBtn.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        lanBtn.contentTintColor = NSColor(calibratedWhite: 0.85, alpha: 1.0)
+        lanBtn.toolTip = "点击复制局域网访问地址，同 Wi-Fi 下手机/平板/电视浏览器打开即可观看"
+
+        pill.addSubview(dot)
+        pill.addSubview(lanBtn)
+        container.addSubview(pill)
+
+        NSLayoutConstraint.activate([
+            pill.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
+            pill.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            pill.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            pill.heightAnchor.constraint(equalToConstant: 21),
+
+            dot.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 8),
+            dot.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 7),
+            dot.heightAnchor.constraint(equalToConstant: 7),
+
+            lanBtn.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6),
+            lanBtn.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
+            lanBtn.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+        ])
+
+        acc.view = container
+        win.addTitlebarAccessoryViewController(acc)
+        self.titlebarLanButton = lanBtn
+        self.titlebarLanDot = dot
+        self.updateTitlebarLanBadge()
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
