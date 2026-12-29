@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   update-sources:
@@ -15,6 +16,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.SOURCES_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -35,6 +38,8 @@ jobs:
         run: cat sources/REPORT.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Commit updated sources
+        env:
+          GH_TOKEN: ${{ secrets.SOURCES_PAT || secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -44,6 +49,15 @@ jobs:
             exit 0
           fi
           git commit -m "chore(sources): daily auto-verified VOD & live sources update"
-          git push
-          # 推送后立即刷新 jsDelivr CDN 缓存，客户端点同步可秒级拉到最新源
-          curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/sources/lumina-sources.json" || true
+          if git push; then
+            # 推送后立即刷新 jsDelivr CDN 缓存，客户端点同步可秒级拉到最新源
+            curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/sources/lumina-sources.json" || true
+          else
+            echo "Direct push to main blocked by branch protection; creating/updating PR..."
+            git push --force origin HEAD:chore/auto-update-sources
+            if ! gh pr view chore/auto-update-sources >/dev/null 2>&1; then
+              gh pr create --base main --head chore/auto-update-sources \
+                --title "chore(sources): 每日自动源巡检更新" \
+                --body "由 GitHub Actions 自动生成并验证通过的最新点播与直播源清单，确认后直接合并即可。"
+            fi
+          fi
