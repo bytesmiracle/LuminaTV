@@ -132,35 +132,43 @@ jobs:
           cp -r "$WEB_OUT"/* "$WORK/assets/web/"
           cp -r desktop/android/res/* "$WORK/res/"
 
-          # Generate launcher icons & leanback banner from brand icon
-          python3 - <<PY
-          import os, subprocess
-          from pathlib import Path
-
-          work = Path("$WORK")
-          src = Path("public/icons/icon-512.png")
-          try:
-              from PIL import Image
-              img = Image.open(src).convert("RGBA")
-              for d, sz in [("mipmap-mdpi", 48), ("mipmap-hdpi", 72), ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 144), ("mipmap-xxxhdpi", 192)]:
-                  out = work / "res" / d
-                  out.mkdir(parents=True, exist_ok=True)
-                  img.resize((sz, sz), Image.LANCZOS).save(out / "ic_launcher.png")
-              banner_dir = work / "res" / "drawable-xhdpi"
-              banner_dir.mkdir(parents=True, exist_ok=True)
-              banner = Image.new("RGBA", (320, 180), (14, 15, 22, 255))
-              icon96 = img.resize((96, 96), Image.LANCZOS)
-              banner.paste(icon96, (36, 42), icon96)
-              banner.save(banner_dir / "tv_banner.png")
-          except ImportError:
-              for d, sz in [("mipmap-mdpi", 48), ("mipmap-hdpi", 72), ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 144), ("mipmap-xxxhdpi", 192)]:
-                  out = work / "res" / d
-                  out.mkdir(parents=True, exist_ok=True)
-                  subprocess.check_call(["convert", str(src), "-resize", f"{sz}x{sz}", str(out / "ic_launcher.png")])
-              banner_dir = work / "res" / "drawable-xhdpi"
-              banner_dir.mkdir(parents=True, exist_ok=True)
-              subprocess.check_call(["convert", "-size", "320x180", "xc:#0e0f16", "(", str(src), "-resize", "96x96", ")", "-geometry", "+36+42", "-composite", str(banner_dir / "tv_banner.png")])
-          PY
+          # Generate launcher icons & leanback banner using JDK ImageIO (no extra apt/pip deps)
+          cat > "$WORK/GenIcons.java" <<'JAVA'
+          import java.awt.*;
+          import java.awt.image.BufferedImage;
+          import java.io.File;
+          import javax.imageio.ImageIO;
+          public class GenIcons {
+            public static void main(String[] args) throws Exception {
+              File work = new File(args[0]);
+              BufferedImage src = ImageIO.read(new File("public/icons/icon-512.png"));
+              String[] dirs = {"mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"};
+              int[] sizes = {48, 72, 96, 144, 192};
+              for (int i = 0; i < dirs.length; i++) {
+                File outDir = new File(work, "res/" + dirs[i]);
+                outDir.mkdirs();
+                BufferedImage dst = new BufferedImage(sizes[i], sizes[i], BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g = dst.createGraphics();
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                g.drawImage(src, 0, 0, sizes[i], sizes[i], null);
+                g.dispose();
+                ImageIO.write(dst, "png", new File(outDir, "ic_launcher.png"));
+              }
+              File bannerDir = new File(work, "res/drawable-xhdpi");
+              bannerDir.mkdirs();
+              BufferedImage banner = new BufferedImage(320, 180, BufferedImage.TYPE_INT_ARGB);
+              Graphics2D g = banner.createGraphics();
+              g.setColor(new Color(14, 15, 22));
+              g.fillRect(0, 0, 320, 180);
+              g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+              g.drawImage(src, 36, 42, 96, 96, null);
+              g.dispose();
+              ImageIO.write(banner, "png", new File(bannerDir, "tv_banner.png"));
+            }
+          }
+          JAVA
+          javac "$WORK/GenIcons.java"
+          java -Djava.awt.headless=true -cp "$WORK" GenIcons "$WORK"
 
           "$BUILD_TOOLS/aapt2" compile --dir "$WORK/res" -o "$WORK/compiled-res.zip"
           "$BUILD_TOOLS/aapt2" link -o "$WORK/unaligned.apk" \
