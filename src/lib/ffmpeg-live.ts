@@ -191,18 +191,25 @@ export function spawnLiveTranscode(
     process.env.USER_AGENT ||
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
+  let refererHeader = '';
+  try {
+    refererHeader = `Referer: ${new URL(targetUrl).origin}/\r\n`;
+  } catch { /* 忽略 */ }
+
+  const isHls = /\.m3u8(\?|$)/i.test(targetUrl);
   const inputArgs = [
     '-hide_banner',
     '-loglevel', 'error',
     '-user_agent', ua,
-    '-reconnect', '1',
-    '-reconnect_streamed', '1',
-    '-reconnect_delay_max', '3',
+    ...(refererHeader ? ['-headers', refererHeader] : []),
+    ...(isHls
+      ? ['-http_persistent', '0']
+      : ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3']),
     '-rw_timeout', '12000000',
     '-thread_queue_size', '512',
     '-fflags', '+genpts+discardcorrupt',
-    '-analyzeduration', '1500000',
-    '-probesize', '1500000',
+    '-analyzeduration', '2000000',
+    '-probesize', '2000000',
     '-i', targetUrl,
   ];
 
