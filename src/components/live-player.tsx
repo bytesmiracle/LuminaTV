@@ -47,12 +47,25 @@ function engineOf(url: string): Engine {
   return 'hls';
 }
 
+function stripUrlRemark(raw: string): string {
+  const idx = raw.indexOf('$');
+  return idx > 0 ? raw.slice(0, idx).trim() : raw;
+}
+
+function toAbsoluteUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}${path}`;
+  }
+  return path;
+}
+
 function proxyUrl(url: string): string {
-  return STREAM_PROXY_BASE + encodeURIComponent(url);
+  return STREAM_PROXY_BASE + encodeURIComponent(stripUrlRemark(url));
 }
 
 function transcodeUrl(url: string, mode: 'audio' | 'full'): string {
-  return `/api/live/transcode?url=${encodeURIComponent(url)}&mode=${mode}`;
+  return `/api/live/transcode?url=${encodeURIComponent(stripUrlRemark(url))}&mode=${mode}`;
 }
 
 interface LivePlayerProps {
@@ -412,11 +425,14 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         return;
       }
       const isTranscodeFlv = mediaUrl.startsWith('/api/live/transcode');
+      // mpegts.js 在 enableWorker=true 时以 blob: Worker 发起 fetch，必须传含 origin 的绝对 URL，
+      // 否则 WorkerGlobalScope.fetch('/api/...') 会直接报 Failed to parse URL -> NetworkError
+      const absoluteMediaUrl = toAbsoluteUrl(mediaUrl);
       const player = Mpegts.createPlayer(
         {
           type: streamType,
           isLive: true,
-          url: mediaUrl,
+          url: absoluteMediaUrl,
         },
         isTranscodeFlv
           ? {
