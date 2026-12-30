@@ -149,8 +149,8 @@ $UnalignedApk = Join-Path $Work "unaligned.apk"
   --java $GenDir `
   --min-sdk-version 23 `
   --target-sdk-version 36 `
-  --version-code 130 `
-  --version-name "1.2.10" `
+  --version-code 131 `
+  --version-name "1.2.11" `
   $ResZip
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
