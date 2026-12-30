@@ -1,24 +1,42 @@
 import { NextResponse } from 'next/server';
 import { getCache, setCache } from '@/lib/fetch-utils';
 import { filterOutTrialTracks } from '@/lib/music-filter';
+import { getMetingNodes, getRadioStations } from '@/lib/music-nodes';
 import { CURATED_RADIO_STATIONS, cleanBilibiliTitle, type MusicTrack } from '@/lib/music-providers';
 
 export const runtime = 'nodejs';
 
-/** 网易云官方榜单歌单 ID（通过 Meting 多节点实时拉取） */
-const CHART_PLAYLISTS: Record<string, string> = {
-  hot: '3778678',      // 热歌榜
-  douyin: '6723173524', // 网络热歌榜 / 抖音热歌（原 2250011882 已停更，现与 QQ 音乐官方抖音榜实时融合）
-  new: '3779629',      // 新歌榜
-  classic: '19723756', // 飙升榜
-  west: '2809513713',  // 欧美热歌榜
-  jpkr: '5059644681',  // 日语/韩语榜
+/**
+ * 网易云官方实时榜单 ID（每日/每周更新）：
+ * - 音乐榜单：hot(热歌)、soar/classic(飙升)、new(新歌)、rap(说唱)、electronic(电音)、dance(舞曲)、guofeng(国风)
+ * - 地区语种：west(欧美)、jp/jpkr(日语)、kr(韩语)
+ */
+const NETEASE_CHART_PLAYLISTS: Record<string, string> = {
+  hot: '3778678',         // 热歌榜
+  soar: '19723756',       // 飙升榜
+  classic: '19723756',    // 飙升榜（向下兼容旧 key）
+  new: '3779629',         // 新歌榜
+  rap: '991319590',       // 中文说唱榜
+  electronic: '1978921795', // 电音榜
+  dance: '6886768100',    // 中文慢摇 DJ 舞曲榜
+  guofeng: '5059642708',  // 国风榜
+  west: '2809513713',     // 欧美热歌榜
+  jp: '5059644681',       // 日语榜
+  jpkr: '5059644681',     // 日语榜（向下兼容旧 key）
+  kr: '745956260',        // 韩语榜
 };
 
-const METING_NODES = [
-  'https://api.injahow.cn/meting/',
-  'https://api.i-meto.com/meting/api',
-];
+/**
+ * QQ 音乐官方实时榜单 topId（纯正官方榜，播放与下载自动匹配全曲音源）：
+ * - douyin: 60 (抖音热歌榜)
+ * - chinese: 5 (内地华语榜)
+ * - cantonese: 59 (香港粤语榜)
+ */
+const QQ_CHART_TOPIDS: Record<string, { topId: number; label: string }> = {
+  douyin: { topId: 60, label: '抖音热歌榜' },
+  chinese: { topId: 5, label: '华语金曲' },
+  cantonese: { topId: 59, label: '粤语经典' },
+};
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -119,7 +137,8 @@ function extractId(u: string, fallback: string): string {
   }
 }
 
-async function fetchQqDouyinToplist(keepVipForLx: boolean): Promise<MusicTrack[]> {
+/** QQ 音乐官方榜单拉取（支持抖音榜 / 华语内地榜 / 香港粤语榜） */
+async function fetchQqToplist(topId: number, fallbackAlbum: string): Promise<MusicTrack[]> {
   try {
     const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'POST',
@@ -132,10 +151,10 @@ async function fetchQqDouyinToplist(keepVipForLx: boolean): Promise<MusicTrack[]
         detail: {
           module: 'musicToplist.ToplistInfoServer',
           method: 'GetDetail',
-          param: { topId: 60, offset: 0, num: 40 },
+          param: { topId, offset: 0, num: 50 },
         },
       }),
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(7500),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as {
@@ -153,18 +172,58 @@ async function fetchQqDouyinToplist(keepVipForLx: boolean): Promise<MusicTrack[]
     };
     const list = data?.detail?.data?.songInfoList ?? [];
     return list
-      .filter((s) => s && s.mid && s.name && (keepVipForLx || !s.pay?.pay_play))
+      .filter((s) => s && s.mid && s.name)
+      .slice(0, 50)
       .map((s) => ({
         id: String(s.mid),
         name: String(s.name || '').trim(),
         artist: (s.singer || []).map((x) => x.name).filter(Boolean).join('/') || '未知歌手',
-        album: String(s.album?.name || '抖音排行榜').trim(),
+        album: String(s.album?.name || fallbackAlbum).trim(),
         source: 'tencent' as const,
         coverUrl: s.album?.mid
           ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${s.album.mid}.jpg`
           : undefined,
         isVip: Boolean(s.pay?.pay_play),
       }));
+  } catch {
+    return [];
+  }
+}
+
+/** 酷狗官方「短视频热歌榜」（rankid=52144，仅在 QQ 抖音榜不可用时兜底） */
+async function fetchKugouDouyinToplist(): Promise<MusicTrack[]> {
+  try {
+    const res = await fetch(
+      'http://mobilecdn.kugou.com/api/v3/rank/song?rankid=52144&page=1&pagesize=50&plat=0&version=9108',
+      { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(7500) }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      data?: {
+        info?: Array<{
+          hash?: string;
+          filename?: string;
+          remark?: string;
+        }>;
+      };
+    };
+    const list = data?.data?.info ?? [];
+    return list
+      .filter((s) => s && s.filename)
+      .slice(0, 50)
+      .map((s, idx) => {
+        const raw = String(s.filename || '').trim();
+        const parts = raw.split(' - ');
+        const artist = parts.length > 1 ? parts[0].trim() : '未知歌手';
+        const name = parts.length > 1 ? parts.slice(1).join(' - ').trim() : raw;
+        return {
+          id: String(s.hash || `kugou_dy_${idx}`),
+          name,
+          artist,
+          album: String(s.remark || '抖音热歌榜').trim(),
+          source: 'tencent' as const,
+        };
+      });
   } catch {
     return [];
   }
@@ -178,7 +237,8 @@ export async function GET(req: Request) {
   const forceRefresh = sp.get('refresh') === '1';
 
   if (type === 'radio') {
-    return NextResponse.json({ list: CURATED_RADIO_STATIONS });
+    const stations = await getRadioStations(forceRefresh);
+    return NextResponse.json({ list: stations });
   }
 
   if (type === 'bilibili') {
@@ -205,17 +265,31 @@ export async function GET(req: Request) {
     return NextResponse.json({ list: [] });
   }
 
-  const cacheKey = `music-chart-full-v3:${type}:${hasLx ? 'lx' : 'std'}`;
+  const qqChart = QQ_CHART_TOPIDS[type];
+  if (qqChart) {
+    const cacheKey = `music-chart-qq-v1:${type}`;
+    const cached = forceRefresh ? null : getCache<MusicTrack[]>(cacheKey);
+    if (cached && cached.length > 0) return NextResponse.json({ list: cached });
+    let list = await fetchQqToplist(qqChart.topId, qqChart.label);
+    if (list.length === 0 && type === 'douyin') {
+      list = await fetchKugouDouyinToplist();
+    }
+    if (list.length > 0) {
+      setCache(cacheKey, list, 10 * 60 * 1000);
+      return NextResponse.json({ list });
+    }
+    return NextResponse.json({ list: [] });
+  }
+
+  const cacheKey = `music-chart-full-v5:${type}:${hasLx ? 'lx' : 'std'}`;
   const cached = forceRefresh ? null : getCache<MusicTrack[]>(cacheKey);
   if (cached && cached.length > 0) {
     return NextResponse.json({ list: cached });
   }
 
-  const qqDouyinPromise = type === 'douyin' ? fetchQqDouyinToplist(hasLx) : Promise.resolve<MusicTrack[]>([]);
-
-  const playlistId = CHART_PLAYLISTS[type] || CHART_PLAYLISTS.hot;
+  const playlistId = NETEASE_CHART_PLAYLISTS[type] || NETEASE_CHART_PLAYLISTS.hot;
   let neteaseList: MusicTrack[] = [];
-  for (const node of METING_NODES) {
+  for (const node of getMetingNodes()) {
     try {
       const sep = node.includes('?') ? '&' : '?';
       const res = await fetch(`${node}${sep}server=netease&type=playlist&id=${playlistId}`, {
@@ -226,7 +300,6 @@ export async function GET(req: Request) {
       const raw = (await res.json()) as MetingRow[];
       if (!Array.isArray(raw) || raw.length === 0) continue;
 
-      // 多拉前 100 首再批量剔除 VIP / 付费仅 30 秒试听曲目，确保榜单保留 40 首完整可播曲目
       const candidates: MusicTrack[] = raw
         .slice(0, 100)
         .filter((r) => r && (r.name || r.title) && r.url)
@@ -243,32 +316,18 @@ export async function GET(req: Request) {
             lrcUrl: typeof r.lrc === 'string' ? r.lrc : undefined,
           };
         });
-      neteaseList = (await filterOutTrialTracks(candidates, { keepVipForLx: hasLx })).slice(0, 40);
+      // 保留完整曲目；若过滤后过少（如小众 VIP 较多的榜单），保留原榜让播放端自动走 B 站全曲兜底
+      const filtered = await filterOutTrialTracks(candidates, { keepVipForLx: hasLx });
+      neteaseList = (filtered.length >= 15 ? filtered : candidates).slice(0, 50);
       if (neteaseList.length > 0) break;
     } catch {
-      // 故障切换下一个节点
+      // 故障切换下一个测活节点
     }
   }
 
-  const qqDouyin = await qqDouyinPromise;
-  let finalList: MusicTrack[] = neteaseList;
-  if (type === 'douyin' && qqDouyin.length > 0) {
-    // 融合 QQ 音乐实时抖音排行榜 + 网易云实时网络热歌榜并去重
-    const seen = new Set<string>();
-    const merged: MusicTrack[] = [];
-    for (const t of [...neteaseList, ...qqDouyin]) {
-      const key = `${t.name.toLowerCase()}::${t.artist.toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(t);
-      if (merged.length >= 50) break;
-    }
-    finalList = merged;
-  }
-
-  if (finalList.length > 0) {
-    setCache(cacheKey, finalList, 10 * 60 * 1000);
-    return NextResponse.json({ list: finalList });
+  if (neteaseList.length > 0) {
+    setCache(cacheKey, neteaseList, 10 * 60 * 1000);
+    return NextResponse.json({ list: neteaseList });
   }
 
   return NextResponse.json({ list: CURATED_RADIO_STATIONS });

@@ -1,18 +1,14 @@
 import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
-import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
+import { fetchWithSafeRedirects, getCache, setCache } from '@/lib/fetch-utils';
 import { fetchNeteaseSongFees, isKnownTrialAudioUrl, isTrialFee } from '@/lib/music-filter';
+import { getMetingNodes } from '@/lib/music-nodes';
 import { parseLrc, sanitizeMusicFilename } from '@/lib/music-providers';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 
 export const runtime = 'nodejs';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-const NETEASE_METING_NODES = [
-  'https://api.injahow.cn/meting/',
-  'https://api.i-meto.com/meting/api',
-];
 
 function isBilibiliHost(url: string): boolean {
   try {
@@ -99,6 +95,69 @@ async function resolveBilibiliAudio(
   }
 }
 
+/** 按歌名与歌手在 B 站音乐区检索并解析纯音频流（跨平台版权曲免配置兜底） */
+async function resolveBilibiliByQuery(
+  title: string,
+  artist: string,
+  br: string
+): Promise<{ urls: string[]; qualityLabel: string; cover?: string } | null> {
+  const cleanTitle = title.trim();
+  if (!cleanTitle) return null;
+  const keyword = `${cleanTitle} ${artist.split(/[/、,&]/)[0]?.trim() || ''}`.trim();
+  try {
+    const url = `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(keyword)}&tids=3&page=1`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': UA,
+        Referer: 'https://search.bilibili.com/',
+        Cookie: 'buvid3=luminatv-12345678-music-search-infoc;',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(5500),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      code?: number;
+      data?: {
+        result?: Array<{
+          bvid?: string;
+          title?: string;
+          duration?: string;
+        }>;
+      };
+    };
+    const rows = (json?.data?.result ?? []).filter((r) => r && r.bvid);
+    if (rows.length === 0) return null;
+
+    // 优先挑选时长 1.5~8 分钟、标题含歌名且非纯伴奏/翻唱合集的条目
+    const lowerTitle = cleanTitle.toLowerCase();
+    const scoreRow = (r: { title?: string; duration?: string }): number => {
+      const t = String(r.title || '').replace(/<[^>]+>/g, '').toLowerCase();
+      let score = 0;
+      if (t.includes(lowerTitle)) score += 10;
+      if (/纯享|无损|hi-res|歌词|mv|官方|原唱|完整版/.test(t)) score += 3;
+      if (/伴奏|教学|合集|串烧|reaction|解说|翻弹/.test(t)) score -= 8;
+      const m = String(r.duration || '').match(/^(\d+):(\d+)$/);
+      if (m) {
+        const secs = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+        if (secs >= 90 && secs <= 480) score += 5;
+        else if (secs > 600 || secs < 60) score -= 6;
+      }
+      return score;
+    };
+
+    const sorted = [...rows].sort((a, b) => scoreRow(b) - scoreRow(a)).slice(0, 3);
+    for (const row of sorted) {
+      if (!row.bvid) continue;
+      const hit = await resolveBilibiliAudio(row.bvid, br);
+      if (hit?.urls?.length) return hit;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveFinalAudioUrl(candidateUrl: string, allowShortTrack = false): Promise<string | null> {
   if (isKnownTrialAudioUrl(candidateUrl)) return null;
   const verdict = await checkUpstreamAllowed(candidateUrl);
@@ -143,7 +202,10 @@ export async function GET(req: Request) {
   const isDownload = sp.get('download') === '1';
   const filenameParam = (sp.get('filename') || 'music').trim();
   const isLxResolved = sp.get('lxResolved') === '1';
-  const allowShortTrack = source === 'bilibili' || source === 'audius' || source === 'radio' || isLxResolved;
+  const isRoyaltyFreeAudio =
+    sp.get('allowShort') === '1' || /(?:^|\.)mixkit\.co$/i.test((() => { try { return new URL(playUrlParam).hostname; } catch { return ''; } })());
+  let allowShortTrack =
+    source === 'bilibili' || source === 'audius' || source === 'radio' || isLxResolved || isRoyaltyFreeAudio;
 
   // 组装候选音频 URL 列表（按平台路由真实可用解析链路）
   const candidates: string[] = [];
@@ -152,6 +214,72 @@ export async function GET(req: Request) {
   let resolvedQuality = 'HQ';
   const isPreviewOnly = isKnownTrialAudioUrl(playUrlParam);
   let neteaseBlockedTrial = false;
+
+  // 元数据解析模式优先命中服务端短时缓存（同一首歌二次点播 / 切回 / 预热命中 <5ms 秒开）
+  const resolveCacheKey =
+    !isStream && !isDownload && !isLxResolved && (id || titleParam)
+      ? `music-url-resolve-v1:${source}:${id}:${brParam}:${titleParam.toLowerCase()}`
+      : '';
+  if (resolveCacheKey) {
+    const cachedResolved = getCache<{
+      url: string;
+      br: string;
+      coverUrl?: string;
+      lyrics: Array<{ time: number; text: string }>;
+    }>(resolveCacheKey);
+    if (cachedResolved) {
+      return NextResponse.json(cachedResolved);
+    }
+  }
+
+  // 并发提前拉取 LRC 同步歌词（与音频解析并行执行，省去 1.5~2.5 秒串行等待）
+  const prefetchLyricsPromise: Promise<Array<{ time: number; text: string }>> =
+    !isStream && !isDownload && source !== 'audius' && source !== 'radio'
+      ? (async () => {
+          if (source === 'netease' && /^\d+$/.test(id) && !isPreviewOnly) {
+            try {
+              const r = await fetch(`https://music.163.com/api/song/lyric?id=${encodeURIComponent(id)}&lv=1&kv=1&tv=-1`, {
+                headers: { 'User-Agent': UA, Referer: 'https://music.163.com/' },
+                signal: AbortSignal.timeout(3500),
+              });
+              if (r.ok) {
+                const j = (await r.json()) as { lrc?: { lyric?: string } };
+                if (j?.lrc?.lyric) {
+                  const parsed = parseLrc(j.lrc.lyric);
+                  if (parsed.length > 0) return parsed;
+                }
+              }
+            } catch { /* 继续走歌名兜底 */ }
+          }
+          if (titleParam) {
+            try {
+              const q = `${titleParam} ${artistParam}`.trim();
+              const sRes = await fetch(
+                `https://music.163.com/api/search/get?s=${encodeURIComponent(q)}&type=1&limit=3`,
+                { headers: { 'User-Agent': UA, Referer: 'https://music.163.com/' }, signal: AbortSignal.timeout(2500) }
+              );
+              if (sRes.ok) {
+                const sJson = (await sRes.json()) as { result?: { songs?: Array<{ id?: number }> } };
+                const matchedId = sJson?.result?.songs?.[0]?.id;
+                if (matchedId) {
+                  const lRes = await fetch(`https://music.163.com/api/song/lyric?id=${matchedId}&lv=1&kv=1&tv=-1`, {
+                    headers: { 'User-Agent': UA, Referer: 'https://music.163.com/' },
+                    signal: AbortSignal.timeout(2500),
+                  });
+                  if (lRes.ok) {
+                    const j = (await lRes.json()) as { lrc?: { lyric?: string } };
+                    if (j?.lrc?.lyric) {
+                      const parsed = parseLrc(j.lrc.lyric);
+                      if (parsed.length > 0) return parsed;
+                    }
+                  }
+                }
+              }
+            } catch { /* 忽略 */ }
+          }
+          return [];
+        })()
+      : Promise.resolve([]);
 
   if (isLxResolved && playUrlParam && /^https?:\/\//.test(playUrlParam) && !isPreviewOnly) {
     candidates.push(playUrlParam);
@@ -182,15 +310,27 @@ export async function GET(req: Request) {
     freshDirectStream = true;
   }
 
-  // 1) 若网易云歌曲仅为 30 秒 VIP 试听 / Apple 试听链：从网易云搜索抢救全曲直链
-  if (!isLxResolved && (isPreviewOnly || neteaseBlockedTrial) && titleParam) {
-    try {
-      const q = `${titleParam} ${artistParam}`.trim();
-      const sRes = await fetch(
-        `https://api.injahow.cn/meting/?server=netease&type=search&id=${encodeURIComponent(q)}`,
-        { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(5000) }
-      );
-      if (sRes.ok) {
+  // 1) 跨平台曲目（如 QQ 抖音热歌榜）或网易云 30 秒 VIP 试听：先尝试网易云全曲，再自动兜底 B 站音乐区纯音频
+  const needsCrossPlatformFallback =
+    !isLxResolved &&
+    !playUrlParam &&
+    source !== 'netease' &&
+    source !== 'bilibili' &&
+    source !== 'audius' &&
+    source !== 'radio';
+
+  if (!isLxResolved && (isPreviewOnly || neteaseBlockedTrial || needsCrossPlatformFallback) && titleParam) {
+    // 双通道并发竞速：同时查网易云免费全曲 + B 站音乐区 Hi-Res 纯音频，大幅压缩等待耗时
+    const metingPrimary = getMetingNodes()[0] || 'https://api.injahow.cn/meting/';
+    const sep = metingPrimary.includes('?') ? '&' : '?';
+    const neteaseSearchTask = (async (): Promise<{ url: string; lrc?: string } | null> => {
+      try {
+        const q = `${titleParam} ${artistParam}`.trim();
+        const sRes = await fetch(
+          `${metingPrimary}${sep}server=netease&type=search&id=${encodeURIComponent(q)}`,
+          { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(3800) }
+        );
+        if (!sRes.ok) return null;
         const rows = (await sRes.json()) as Array<{ title?: string; name?: string; url?: string; lrc?: string }>;
         const matchedIds: string[] = [];
         for (const r of Array.isArray(rows) ? rows : []) {
@@ -212,19 +352,37 @@ export async function GET(req: Request) {
         const hit =
           validRows.find((r) => (r.title || r.name || '').toLowerCase().includes(titleParam.toLowerCase())) ??
           validRows[0];
-        if (hit?.url) {
-          candidates.push(hit.url);
-          if (hit.lrc && !matchedLrcUrl) matchedLrcUrl = hit.lrc;
-        }
+        return hit?.url ? { url: hit.url, lrc: hit.lrc } : null;
+      } catch {
+        return null;
       }
-    } catch { /* 忽略 */ }
+    })();
+
+    const [neteaseHit, biliFallback] = await Promise.all([
+      neteaseSearchTask,
+      resolveBilibiliByQuery(titleParam, artistParam, brParam),
+    ]);
+
+    if (neteaseHit?.url) {
+      candidates.push(neteaseHit.url);
+      if (neteaseHit.lrc && !matchedLrcUrl) matchedLrcUrl = neteaseHit.lrc;
+    }
+    if (biliFallback?.urls?.length) {
+      candidates.push(...biliFallback.urls);
+      if (!neteaseHit?.url) {
+        resolvedQuality = biliFallback.qualityLabel;
+        if (biliFallback.cover) resolvedCover = biliFallback.cover;
+        freshDirectStream = true;
+        allowShortTrack = true;
+      }
+    }
   }
 
   if (playUrlParam && /^https?:\/\//.test(playUrlParam) && !isPreviewOnly && !neteaseBlockedTrial && !isLxResolved) {
     candidates.push(playUrlParam);
   }
   if (id && !isPreviewOnly && !neteaseBlockedTrial && source === 'netease') {
-    for (const node of NETEASE_METING_NODES) {
+    for (const node of getMetingNodes()) {
       const sep = node.includes('?') ? '&' : '?';
       candidates.push(`${node}${sep}server=${encodeURIComponent(source)}&type=url&id=${encodeURIComponent(id)}`);
     }
@@ -239,7 +397,10 @@ export async function GET(req: Request) {
 
   // 服务端流式播放 / 下载转发（彻底避免浏览器跨域、Referer 拦截与 HTTP 混合内容）
   if (isStream || isDownload) {
-    for (const rawTarget of candidates) {
+    const streamPool = [...candidates];
+    let triedBiliRescue = false;
+    for (let i = 0; i < streamPool.length; i += 1) {
+      const rawTarget = streamPool[i];
       if (isKnownTrialAudioUrl(rawTarget)) continue;
       const verdict = await checkUpstreamAllowed(rawTarget);
       if (!verdict.ok) continue;
@@ -253,7 +414,7 @@ export async function GET(req: Request) {
         if (isKnownTrialAudioUrl(finalUrl)) continue;
         let ct = audioRes.headers.get('content-type') || 'audio/mpeg';
         if (ct.includes('text/html') || ct.includes('application/json')) continue;
-        if (!range && !allowShortTrack) {
+        if (!range && !allowShortTrack && !isBilibiliHost(rawTarget) && !isBilibiliHost(finalUrl)) {
           const clNum = parseInt(audioRes.headers.get('content-length') || '0', 10);
           if (clNum > 0 && clNum < 650_000) continue;
         }
@@ -286,6 +447,14 @@ export async function GET(req: Request) {
       } catch {
         // 自动切换下一个节点
       }
+      // 常规节点全失败（如网易云无版权下架曲）时，自动追加 B 站音乐区纯音频抢救下载/播放
+      if (i === streamPool.length - 1 && !triedBiliRescue && !isLxResolved && titleParam) {
+        triedBiliRescue = true;
+        const biliRescue = await resolveBilibiliByQuery(titleParam, artistParam, brParam);
+        if (biliRescue?.urls?.length) {
+          streamPool.push(...biliRescue.urls);
+        }
+      }
     }
     return NextResponse.json({ error: '该曲目暂不可播（可能受版权限制），请换一首或切换其他平台' }, { status: 404 });
   }
@@ -303,12 +472,21 @@ export async function GET(req: Request) {
       }
     }
   }
+  // 网易云无版权下架曲（fee=0 但各 Meting 节点返回空/404）：自动走 B 站音乐区全曲兜底
+  if (!okCandidate && !isLxResolved && titleParam) {
+    const biliRescue = await resolveBilibiliByQuery(titleParam, artistParam, brParam);
+    if (biliRescue?.urls?.length) {
+      okCandidate = biliRescue.urls[0];
+      resolvedQuality = biliRescue.qualityLabel;
+      if (biliRescue.cover) resolvedCover = biliRescue.cover;
+    }
+  }
   if (!okCandidate) {
     return NextResponse.json({ error: '暂未获取到可播音频流' }, { status: 404 });
   }
 
-  // 拉取 LRC 同步歌词（Audius / 电台跳过；网易云官方 -> Meting LRC -> 歌名兜底）
-  let lyrics: Array<{ time: number; text: string }> = [];
+  // 汇合已并发预拉取的 LRC 同步歌词（若未命中再走 Meting LRC 兜底）
+  let lyrics: Array<{ time: number; text: string }> = await prefetchLyricsPromise;
   const tryParseLrcText = (raw: string) => {
     const parsed = parseLrc(raw);
     if (parsed.length > 0) {
@@ -318,67 +496,28 @@ export async function GET(req: Request) {
     return false;
   };
 
-  if (source !== 'audius' && source !== 'radio') {
-    if (lyrics.length === 0 && source === 'netease' && /^\d+$/.test(id) && !isPreviewOnly && !neteaseBlockedTrial) {
-      try {
-        const r = await fetch(`https://music.163.com/api/song/lyric?id=${encodeURIComponent(id)}&lv=1&kv=1&tv=-1`, {
-          headers: { 'User-Agent': UA, Referer: 'https://music.163.com/' },
-          signal: AbortSignal.timeout(4500),
-        });
-        if (r.ok) {
-          const j = (await r.json()) as { lrc?: { lyric?: string } };
-          if (j?.lrc?.lyric) tryParseLrcText(j.lrc.lyric);
-        }
-      } catch { /* 继续走 Meting 兜底 */ }
-    }
-
+  if (lyrics.length === 0 && source !== 'audius' && source !== 'radio') {
     const lrcTargets = [
       ...(matchedLrcUrl && /^https?:\/\//.test(matchedLrcUrl) ? [matchedLrcUrl] : []),
       ...(id && !isPreviewOnly && source === 'netease'
-        ? NETEASE_METING_NODES.map((node) => {
+        ? getMetingNodes().map((node) => {
             const sep = node.includes('?') ? '&' : '?';
             return `${node}${sep}server=${encodeURIComponent(source)}&type=lrc&id=${encodeURIComponent(id)}`;
           })
         : []),
     ];
 
-    if (lyrics.length === 0) {
-      for (const lu of lrcTargets) {
-        const verdict = await checkUpstreamAllowed(lu);
-        if (!verdict.ok) continue;
-        try {
-          const { res: r } = await fetchWithSafeRedirects(lu, {
-            headers: { 'User-Agent': UA },
-            signal: AbortSignal.timeout(4500),
-          });
-          if (r.ok) {
-            const text = await r.text();
-            if (tryParseLrcText(text)) break;
-          }
-        } catch { /* 忽略 */ }
-      }
-    }
-
-    if (lyrics.length === 0 && titleParam) {
+    for (const lu of lrcTargets) {
+      const verdict = await checkUpstreamAllowed(lu);
+      if (!verdict.ok) continue;
       try {
-        const q = `${titleParam} ${artistParam}`.trim();
-        const sRes = await fetch(
-          `https://music.163.com/api/search/get?s=${encodeURIComponent(q)}&type=1&limit=3`,
-          { headers: { 'User-Agent': UA, Referer: 'https://music.163.com/' }, signal: AbortSignal.timeout(2200) }
-        );
-        if (sRes.ok) {
-          const sJson = (await sRes.json()) as { result?: { songs?: Array<{ id?: number }> } };
-          const matchedId = sJson?.result?.songs?.[0]?.id;
-          if (matchedId) {
-            const lRes = await fetch(`https://music.163.com/api/song/lyric?id=${matchedId}&lv=1&kv=1&tv=-1`, {
-              headers: { 'User-Agent': UA, Referer: 'https://music.163.com/' },
-              signal: AbortSignal.timeout(2200),
-            });
-            if (lRes.ok) {
-              const j = (await lRes.json()) as { lrc?: { lyric?: string } };
-              if (j?.lrc?.lyric) tryParseLrcText(j.lrc.lyric);
-            }
-          }
+        const { res: r } = await fetchWithSafeRedirects(lu, {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (r.ok) {
+          const text = await r.text();
+          if (tryParseLrcText(text)) break;
         }
       } catch { /* 忽略 */ }
     }
@@ -392,10 +531,16 @@ export async function GET(req: Request) {
     ...(isLxResolved ? { lxResolved: '1' } : {}),
   });
 
-  return NextResponse.json({
+  const payload = {
     url: `/api/music/url?${streamParams.toString()}`,
     br: resolvedQuality,
     ...(resolvedCover ? { coverUrl: resolvedCover } : {}),
     lyrics,
-  });
+  };
+  if (resolveCacheKey) {
+    // B 站签名音频流缓存 8 分钟，普通音频流缓存 15 分钟
+    const ttlMs = isBilibiliHost(okCandidate) ? 8 * 60 * 1000 : 15 * 60 * 1000;
+    setCache(resolveCacheKey, payload, ttlMs);
+  }
+  return NextResponse.json(payload);
 }

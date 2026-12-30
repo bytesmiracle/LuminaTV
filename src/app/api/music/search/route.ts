@@ -2,18 +2,13 @@ import { NextResponse } from 'next/server';
 import { guardRequest } from '@/lib/api-guard';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { filterOutTrialTracks } from '@/lib/music-filter';
+import { getMetingNodes } from '@/lib/music-nodes';
 import { cleanBilibiliTitle, type MusicPlatform, type MusicTrack } from '@/lib/music-providers';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 
 export const runtime = 'nodejs';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-/** 实测可用节点：网易云走 Meting 多节点；B站音乐与 Audius 走官方开放接口 */
-const NETEASE_METING_NODES = [
-  'https://api.injahow.cn/meting/',
-  'https://api.i-meto.com/meting/api',
-];
 
 interface MetingItem {
   title?: string;
@@ -187,7 +182,7 @@ export async function GET(req: Request) {
           if (list.length > 0) return list;
         } catch { /* 回退内置节点 */ }
       }
-      for (const node of NETEASE_METING_NODES) {
+      for (const node of getMetingNodes()) {
         try {
           const list = await searchMeting(node, server, q);
           if (list.length > 0) return list;

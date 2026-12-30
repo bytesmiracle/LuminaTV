@@ -31,7 +31,9 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
-        run: node scripts/auto-update-sources.mjs
+        run: |
+          node scripts/auto-update-sources.mjs
+          node scripts/update-music-nodes.mjs || true
 
       - name: Append report to workflow summary
         if: always() && hashFiles('sources/REPORT.md') != ''
@@ -43,15 +45,16 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add sources/ledger.json sources/lumina-sources.json sources/REPORT.md
+          git add sources/ledger.json sources/lumina-sources.json sources/music-nodes.json sources/REPORT.md
           if git diff --cached --quiet; then
             echo "No source changes to commit."
             exit 0
           fi
-          git commit -m "chore(sources): daily auto-verified VOD & live sources update"
+          git commit -m "chore(sources): daily auto-verified VOD, live & music sources update"
           if git push; then
             # 推送后立即刷新 jsDelivr CDN 缓存，客户端点同步可秒级拉到最新源
             curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/sources/lumina-sources.json" || true
+            curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/sources/music-nodes.json" || true
           else
             echo "Direct push to main blocked by branch protection; creating/updating PR..."
             git push --force origin HEAD:chore/auto-update-sources

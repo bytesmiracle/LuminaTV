@@ -68,6 +68,18 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   const dragRef = useRef<{ offsetX: number; offsetY: number; width: number; height: number } | null>(null);
   const hasCustomPosRef = useRef(false);
   const autoSkipCountRef = useRef(0);
+  const prefetchedMapRef = useRef<
+    Map<
+      string,
+      {
+        url: string;
+        br?: string;
+        coverUrl?: string;
+        lyrics: Array<{ time: number; text: string }>;
+        ts: number;
+      }
+    >
+  >(new Map());
   const pendingSeekRef = useRef<number | null>(null);
   const lastBroadcastTrackKeyRef = useRef('');
   const [delegatedToPopup, setDelegatedToPopup] = useState(false);
@@ -241,6 +253,19 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     };
   }, [standalone]);
 
+  // 独立音乐窗口切歌后，反向同步当前播放曲目与索引给主窗口（主界面高亮行实时跟随）
+  useEffect(() => {
+    if (!standalone || !currentTrack) return;
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+    ch.postMessage({
+      type: 'sync-current',
+      track: currentTrack,
+      currentIndex,
+    });
+    ch.close();
+  }, [standalone, currentTrack, currentIndex]);
+
   // 独立音乐窗口仅在简洁/完整/歌词展开变化时调整窗口大小，切换置顶不触发位移或重设尺寸
   useEffect(() => {
     if (!standalone || !currentTrack) return;
@@ -270,7 +295,11 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     if (typeof BroadcastChannel !== 'undefined') {
       ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
       ch.onmessage = (e: MessageEvent) => {
-        const msg = e.data as { type?: string };
+        const msg = e.data as {
+          type?: string;
+          track?: typeof currentTrack;
+          currentIndex?: number;
+        };
         if (msg?.type === 'popup-alive') {
           setDelegatedToPopup(true);
           if (audioRef.current) audioRef.current.pause();
@@ -278,6 +307,15 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
           setDelegatedToPopup(false);
           // 独立音乐窗已关闭：同步停止主界面残留播放态，防止 auto-popout 立刻把窗口重新弹回来
           useMusicStore.getState().stopAndClose();
+        } else if (msg?.type === 'sync-current' && msg.track) {
+          // 独立窗口切歌回传主窗口：同步高亮行与侧栏迷你卡，同时标记已同步避免回环广播
+          const syncKey = `${msg.track.source}:${msg.track.id}:${msg.currentIndex ?? -1}`;
+          lastBroadcastTrackKeyRef.current = syncKey;
+          useMusicStore.setState({
+            currentTrack: msg.track,
+            currentIndex: typeof msg.currentIndex === 'number' ? msg.currentIndex : useMusicStore.getState().currentIndex,
+            playing: true,
+          });
         }
       };
       ch.postMessage({ type: 'ping' });
@@ -315,7 +353,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   // 主界面点选新曲目时，若独立音乐窗口已弹出，直接推送切歌指令给独立窗口（避免主窗口重复发声）
   useEffect(() => {
     if (standalone || !delegatedToPopup || !currentTrack) return;
-    const key = `${currentTrack.source}:${currentTrack.id}`;
+    const key = `${currentTrack.source}:${currentTrack.id}:${currentIndex}`;
     if (lastBroadcastTrackKeyRef.current === key) return;
     lastBroadcastTrackKeyRef.current = key;
     if (audioRef.current) audioRef.current.pause();
@@ -365,9 +403,14 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       return;
     }
     if (currentTrack.directUrl) {
-      const proxied = `/api/music/url?stream=1&playUrl=${encodeURIComponent(currentTrack.directUrl)}`;
+      const proxied = `/api/music/url?stream=1&allowShort=1&playUrl=${encodeURIComponent(currentTrack.directUrl)}`;
       setAudioBuffering(true);
-      setResolved({ url: proxied, cover: currentTrack.coverUrl, br: 'LIVE', lyrics: [] });
+      setResolved({
+        url: proxied,
+        cover: currentTrack.coverUrl,
+        br: currentTrack.isRadio ? 'LIVE' : 'MP3',
+        lyrics: [],
+      });
       return;
     }
     // Audius 开放曲库直接组装流代理 URL，省去冗余 HEAD 预检与歌词查询，缩短冷启动耗时
@@ -376,6 +419,20 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       setAudioBuffering(true);
       autoSkipCountRef.current = 0;
       setResolved({ url: streamUrl, cover: currentTrack.coverUrl, br: 'Audius MP3', lyrics: [] });
+      return;
+    }
+
+    const prefetchKey = `${currentTrack.source}:${currentTrack.id}:${quality}`;
+    const cachedNext = prefetchedMapRef.current.get(prefetchKey);
+    if (cachedNext && Date.now() - cachedNext.ts < 8 * 60 * 1000) {
+      autoSkipCountRef.current = 0;
+      setAudioBuffering(true);
+      setResolved({
+        url: cachedNext.url,
+        cover: cachedNext.coverUrl,
+        br: cachedNext.br,
+        lyrics: cachedNext.lyrics,
+      });
       return;
     }
 
@@ -502,6 +559,62 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     delegatedToPopup,
   ]);
 
+  // 当前曲目就绪播放 1.5 秒后，后台静默预解析队列中的下一首（切歌 0ms 秒开 + 歌词同步到位）
+  useEffect(() => {
+    if (!currentTrack || !resolvedUrl || (!standalone && delegatedToPopup)) return;
+    if (playMode === 'single' || queue.length <= 1) return;
+    const nextIdx = currentIndex >= 0 ? (currentIndex + 1) % queue.length : 0;
+    const nextTrack = queue[nextIdx];
+    if (!nextTrack || nextTrack.directUrl || nextTrack.isRadio || nextTrack.source === 'audius') return;
+    const nextKey = `${nextTrack.source}:${nextTrack.id}:${quality}`;
+    const existing = prefetchedMapRef.current.get(nextKey);
+    if (existing && Date.now() - existing.ts < 8 * 60 * 1000) return;
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const sp = new URLSearchParams({
+          id: nextTrack.id,
+          source: nextTrack.source,
+          br: quality,
+          title: nextTrack.name,
+          artist: nextTrack.artist,
+        });
+        if (nextTrack.playUrl) sp.set('playUrl', nextTrack.playUrl);
+        if (nextTrack.lrcUrl) sp.set('lrcUrl', nextTrack.lrcUrl);
+        if (customMusicApi) sp.set('api', customMusicApi);
+        const res = await fetch(`/api/music/url?${sp.toString()}`, { signal: ctrl.signal });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          url?: string;
+          br?: string;
+          coverUrl?: string;
+          lyrics?: Array<{ time: number; text: string }>;
+        };
+        if (data?.url) {
+          if (prefetchedMapRef.current.size >= 12) {
+            const firstKey = prefetchedMapRef.current.keys().next().value;
+            if (firstKey) prefetchedMapRef.current.delete(firstKey);
+          }
+          prefetchedMapRef.current.set(nextKey, {
+            url: data.url,
+            br: data.br,
+            coverUrl: data.coverUrl,
+            lyrics: data.lyrics ?? [],
+            ts: Date.now(),
+          });
+        }
+      } catch {
+        // 静默忽略预热失败
+      }
+    }, 1500);
+
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [currentTrack, resolvedUrl, standalone, delegatedToPopup, playMode, queue, currentIndex, quality, customMusicApi]);
+
   // 同步 audio 播放/暂停与音量
   useEffect(() => {
     const audio = audioRef.current;
@@ -561,6 +674,8 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       id: currentTrack.id,
       source: currentTrack.source,
       br: quality,
+      title: currentTrack.name,
+      artist: currentTrack.artist,
       download: '1',
       filename: `${currentTrack.name} - ${currentTrack.artist}`,
     });
@@ -1001,10 +1116,10 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             <button
               type="button"
               onClick={cyclePlayMode}
-              className="hidden sm:inline-flex px-1.5 py-1 rounded text-[10px] text-muted hover:text-content hover:bg-hover"
-              title="切换循环模式"
+              className="inline-flex px-1.5 py-1 rounded text-[11px] text-muted hover:text-content hover:bg-hover shrink-0"
+              title="切换循环模式（顺序 / 单曲 / 随机）"
             >
-              {playMode === 'list' ? '列表' : playMode === 'single' ? '单曲' : '随机'}
+              {playMode === 'list' ? '顺序' : playMode === 'single' ? '单曲' : '随机'}
             </button>
             <button
               type="button"
