@@ -1,0 +1,232 @@
+name: android-verify
+
+on:
+  pull_request:
+    branches: ['main']
+  push:
+    branches: ['main', 'ci/android-verify']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-unsigned-build:
+    name: "Android Export, Compatibility Audit & Unsigned APK Build"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install npm dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build static web export (excluding src/app/api & tests)
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/lumina-web-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          for f in package.json next.config.ts tsconfig.json postcss.config.mjs tailwind.config.ts next-env.d.ts; do
+            [ -f "$f" ] && cp "$f" "$STAGE/"
+          done
+          cp -r public "$STAGE/public"
+          rsync -a --exclude='app/api' --exclude='*.test.ts' --exclude='*.test.tsx' src/ "$STAGE/src/"
+          ln -s "$PWD/node_modules" "$STAGE/node_modules"
+
+          cd "$STAGE"
+          LUMINA_ANDROID_EXPORT=1 NEXT_TELEMETRY_DISABLED=1 npx next build
+          echo "WEB_OUT=$STAGE/out" >> "$GITHUB_ENV"
+
+      - name: Verify static chunk integrity & Chromium 83 compatibility
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          out_dir = os.environ["WEB_OUT"]
+          files = set()
+          for root, _, fnames in os.walk(out_dir):
+              for fn in fnames:
+                  rel = os.path.relpath(os.path.join(root, fn), out_dir).replace("\\", "/")
+                  files.add(rel)
+
+          print(f"Static export files: {len(files)}")
+          missing = set()
+          checked = 0
+          for rel in sorted(files):
+              if rel.endswith((".html", ".js", ".css")):
+                  with open(os.path.join(out_dir, rel), "r", encoding="utf-8", errors="ignore") as f:
+                      data = f.read()
+                  for m in re.findall(r'/_next/static/[A-Za-z0-9._/\-]+', data):
+                      if m.endswith((".js", ".css", ".woff2", ".png", ".svg")):
+                          checked += 1
+                          if m.lstrip("/") not in files:
+                              missing.add((rel, m))
+
+          print(f"Checked {checked} /_next/static/* refs, missing: {len(missing)}")
+          if missing:
+              for src, ref in sorted(missing)[:20]:
+                  print(f"::error::Missing asset {ref} referenced by {src}")
+              sys.exit(1)
+
+          bad_syntax = []
+          for rel in sorted(files):
+              if rel.endswith(".js") and "_next/static/chunks/" in rel:
+                  with open(os.path.join(out_dir, rel), "r", encoding="utf-8", errors="ignore") as f:
+                      data = f.read()
+                  hits = []
+                  if re.search(r'(\?\?=|\|\|=|&&=)', data):
+                      hits.append("logical-assign (Chrome 85+)")
+                  if re.search(r'\.hasOwn\(', data):
+                      hits.append("Object.hasOwn (Chrome 93+)")
+                  if re.search(r'\.replaceAll\(', data):
+                      hits.append("replaceAll (Chrome 85+)")
+                  if "Promise.any(" in data:
+                      hits.append("Promise.any (Chrome 85+)")
+                  if hits:
+                      bad_syntax.append((rel, hits))
+
+          if bad_syntax:
+              for rel, hits in bad_syntax[:20]:
+                  print(f"::error::Post-Chromium-83 syntax in {rel}: {', '.join(hits)}")
+              sys.exit(1)
+          print("Chromium 83 syntax compatibility audit PASSED.")
+          PY
+
+      - name: Setup Android SDK build-tools & platform
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -f "$SDK/platforms/android-36/android.jar" ] || [ ! -d "$SDK/build-tools/36.1.0" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platforms;android-36" "build-tools;36.1.0"
+          fi
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "BUILD_TOOLS=$SDK/build-tools/36.1.0" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$SDK/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+
+      - name: Compile resources, Java & package unsigned APK
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/lumina-android-build"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/assets/web" "$WORK/res" "$WORK/gen" "$WORK/classes" "$WORK/dex"
+
+          cp -r desktop/android/assets/* "$WORK/assets/"
+          cp sources/lumina-sources.json "$WORK/assets/lumina-sources.json"
+          cp -r "$WEB_OUT"/* "$WORK/assets/web/"
+          cp -r desktop/android/res/* "$WORK/res/"
+
+          # Generate launcher icons & leanback banner using JDK ImageIO (no extra apt/pip deps)
+          cat > "$WORK/GenIcons.java" <<'JAVA'
+          import java.awt.*;
+          import java.awt.image.BufferedImage;
+          import java.io.File;
+          import javax.imageio.ImageIO;
+          public class GenIcons {
+            public static void main(String[] args) throws Exception {
+              File work = new File(args[0]);
+              BufferedImage src = ImageIO.read(new File("public/icons/icon-512.png"));
+              String[] dirs = {"mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"};
+              int[] sizes = {48, 72, 96, 144, 192};
+              for (int i = 0; i < dirs.length; i++) {
+                File outDir = new File(work, "res/" + dirs[i]);
+                outDir.mkdirs();
+                BufferedImage dst = new BufferedImage(sizes[i], sizes[i], BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g = dst.createGraphics();
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+                g.drawImage(src, 0, 0, sizes[i], sizes[i], null);
+                g.dispose();
+                ImageIO.write(dst, "png", new File(outDir, "ic_launcher.png"));
+              }
+              File bannerDir = new File(work, "res/drawable-xhdpi");
+              bannerDir.mkdirs();
+              BufferedImage banner = new BufferedImage(320, 180, BufferedImage.TYPE_INT_ARGB);
+              Graphics2D g = banner.createGraphics();
+              g.setColor(new Color(14, 15, 22));
+              g.fillRect(0, 0, 320, 180);
+              g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+              g.drawImage(src, 36, 42, 96, 96, null);
+              g.dispose();
+              ImageIO.write(banner, "png", new File(bannerDir, "tv_banner.png"));
+            }
+          }
+          JAVA
+          javac "$WORK/GenIcons.java"
+          java -Djava.awt.headless=true -cp "$WORK" GenIcons "$WORK"
+
+          "$BUILD_TOOLS/aapt2" compile --dir "$WORK/res" -o "$WORK/compiled-res.zip"
+          "$BUILD_TOOLS/aapt2" link -o "$WORK/unaligned.apk" \
+            -I "$ANDROID_JAR" \
+            --manifest desktop/android/AndroidManifest.xml \
+            -A "$WORK/assets" \
+            --java "$WORK/gen" \
+            --min-sdk-version 23 \
+            --target-sdk-version 36 \
+            "$WORK/compiled-res.zip"
+
+          find "$WORK/gen" desktop/android/src -name "*.java" > "$WORK/java-sources.txt"
+          javac -encoding UTF-8 --release 11 -classpath "$ANDROID_JAR" -d "$WORK/classes" @"$WORK/java-sources.txt"
+
+          find "$WORK/classes" -name "*.class" > "$WORK/class-files.txt"
+          "$BUILD_TOOLS/d8" --release --min-api 23 --lib "$ANDROID_JAR" --output "$WORK/dex" $(cat "$WORK/class-files.txt")
+
+          cp "$WORK/dex/classes.dex" "$WORK/classes.dex"
+          (cd "$WORK" && zip -q unaligned.apk classes.dex)
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK/unaligned.apk" "$WORK/LuminaTV-Android-unsigned.apk"
+
+          echo "UNSIGNED_APK=$WORK/LuminaTV-Android-unsigned.apk" >> "$GITHUB_ENV"
+          ls -lh "$WORK/LuminaTV-Android-unsigned.apk"
+
+      - name: Final APK zip & asset integrity check
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, zipfile
+
+          apk = os.environ["UNSIGNED_APK"]
+          with zipfile.ZipFile(apk) as z:
+              names = set(z.namelist())
+              bad_paths = [n for n in names if "\\" in n]
+              if bad_paths:
+                  print(f"::error::Found {len(bad_paths)} backslash zip entries (breaks Android AssetManager)")
+                  sys.exit(1)
+              assert "classes.dex" in names, "classes.dex missing from APK"
+              assert "assets/web/index.html" in names, "assets/web/index.html missing from APK"
+              assert "assets/lumina-sources.json" in names, "assets/lumina-sources.json missing from APK"
+              web_files = [n for n in names if n.startswith("assets/web/")]
+              missing = set()
+              for n in web_files:
+                  if n.endswith((".html", ".js", ".css")):
+                      data = z.read(n).decode("utf-8", errors="ignore")
+                      for m in re.findall(r'/_next/static/[A-Za-z0-9._/\-]+', data):
+                          if m.endswith((".js", ".css", ".woff2", ".png", ".svg")):
+                              if "assets/web" + m not in names:
+                                  missing.add((n, m))
+              if missing:
+                  for src, ref in sorted(missing)[:20]:
+                      print(f"::error::APK missing {ref} referenced by {src}")
+                  sys.exit(1)
+              print(f"APK audit PASSED: {len(web_files)} web assets, 0 backslash paths, 0 missing refs.")
+          PY
+
+      - name: Upload unsigned APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminaTV-Android-unsigned
+          path: ${{ env.UNSIGNED_APK }}
+          retention-days: 7
