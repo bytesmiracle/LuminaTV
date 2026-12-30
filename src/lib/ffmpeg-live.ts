@@ -199,7 +199,8 @@ export function spawnLiveTranscode(
     '-reconnect_streamed', '1',
     '-reconnect_delay_max', '3',
     '-rw_timeout', '12000000',
-    '-fflags', '+genpts+discardcorrupt+nobuffer',
+    '-thread_queue_size', '512',
+    '-fflags', '+genpts+discardcorrupt',
     '-analyzeduration', '1500000',
     '-probesize', '1500000',
     '-i', targetUrl,
@@ -234,6 +235,7 @@ export function spawnLiveTranscode(
         ];
 
   const outputArgs = [
+    '-max_muxing_queue_size', '1024',
     '-f', 'flv',
     '-flvflags', 'no_duration_filesize',
     'pipe:1',

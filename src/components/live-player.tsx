@@ -399,19 +399,32 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         setError('当前浏览器不支持该直播流格式播放');
         return;
       }
+      const isTranscodeFlv = mediaUrl.startsWith('/api/live/transcode');
       const player = Mpegts.createPlayer(
         {
           type: streamType,
           isLive: true,
           url: mediaUrl,
         },
-        {
-          enableWorker: false,
-          enableStashBuffer: false,
-          stashInitialSize: 128,
-          liveBufferLatencyChasing: true,
-          lazyLoad: false,
-        }
+        isTranscodeFlv
+          ? {
+              // 经 ffmpeg 转封装的上游多为 5s HLS 切片，启用平滑缓冲并关闭激进追帧，彻底消除一顿一顿卡顿
+              enableWorker: true,
+              enableStashBuffer: true,
+              stashInitialSize: 384,
+              liveBufferLatencyChasing: false,
+              lazyLoad: false,
+              autoCleanupSourceBuffer: true,
+              autoCleanupMaxBackwardDuration: 20,
+              autoCleanupMinBackwardDuration: 10,
+            }
+          : {
+              enableWorker: false,
+              enableStashBuffer: false,
+              stashInitialSize: 128,
+              liveBufferLatencyChasing: true,
+              lazyLoad: false,
+            }
       );
       mpegtsRef.current = player;
       player.attachMediaElement(video);
