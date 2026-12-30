@@ -7,12 +7,12 @@ export const runtime = 'nodejs';
 
 /** 网易云官方榜单歌单 ID（通过 Meting 多节点实时拉取） */
 const CHART_PLAYLISTS: Record<string, string> = {
-  hot: '3778678',     // 热歌榜
-  douyin: '2250011882', // 抖音排行榜 / 抖音热歌
-  new: '3779629',     // 新歌榜
+  hot: '3778678',      // 热歌榜
+  douyin: '6723173524', // 网络热歌榜 / 抖音热歌（原 2250011882 已停更，现与 QQ 音乐官方抖音榜实时融合）
+  new: '3779629',      // 新歌榜
   classic: '19723756', // 飙升榜
-  west: '2809513713', // 欧美热歌榜
-  jpkr: '5059644681', // 日语/韩语榜
+  west: '2809513713',  // 欧美热歌榜
+  jpkr: '5059644681',  // 日语/韩语榜
 };
 
 const METING_NODES = [
@@ -119,11 +119,63 @@ function extractId(u: string, fallback: string): string {
   }
 }
 
+async function fetchQqDouyinToplist(keepVipForLx: boolean): Promise<MusicTrack[]> {
+  try {
+    const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+      method: 'POST',
+      headers: {
+        'User-Agent': UA,
+        'Content-Type': 'application/json',
+        Referer: 'https://y.qq.com/',
+      },
+      body: JSON.stringify({
+        detail: {
+          module: 'musicToplist.ToplistInfoServer',
+          method: 'GetDetail',
+          param: { topId: 60, offset: 0, num: 40 },
+        },
+      }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      detail?: {
+        data?: {
+          songInfoList?: Array<{
+            mid?: string;
+            name?: string;
+            singer?: Array<{ name?: string }>;
+            album?: { mid?: string; name?: string };
+            pay?: { pay_play?: number };
+          }>;
+        };
+      };
+    };
+    const list = data?.detail?.data?.songInfoList ?? [];
+    return list
+      .filter((s) => s && s.mid && s.name && (keepVipForLx || !s.pay?.pay_play))
+      .map((s) => ({
+        id: String(s.mid),
+        name: String(s.name || '').trim(),
+        artist: (s.singer || []).map((x) => x.name).filter(Boolean).join('/') || '未知歌手',
+        album: String(s.album?.name || '抖音排行榜').trim(),
+        source: 'tencent' as const,
+        coverUrl: s.album?.mid
+          ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${s.album.mid}.jpg`
+          : undefined,
+        isVip: Boolean(s.pay?.pay_play),
+      }));
+  } catch {
+    return [];
+  }
+}
+
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   const type = (sp.get('type') || 'hot').trim();
   const genre = (sp.get('genre') || '').trim();
   const hasLx = sp.get('hasLx') === '1';
+  const forceRefresh = sp.get('refresh') === '1';
 
   if (type === 'radio') {
     return NextResponse.json({ list: CURATED_RADIO_STATIONS });
@@ -131,7 +183,7 @@ export async function GET(req: Request) {
 
   if (type === 'bilibili') {
     const cacheKey = 'music-chart-bilibili-v1';
-    const cached = getCache<MusicTrack[]>(cacheKey);
+    const cached = forceRefresh ? null : getCache<MusicTrack[]>(cacheKey);
     if (cached && cached.length > 0) return NextResponse.json({ list: cached });
     const list = await fetchBilibiliMusicChart();
     if (list.length > 0) {
@@ -143,7 +195,7 @@ export async function GET(req: Request) {
 
   if (type === 'audius') {
     const cacheKey = `music-chart-audius-v1:${genre || 'all'}`;
-    const cached = getCache<MusicTrack[]>(cacheKey);
+    const cached = forceRefresh ? null : getCache<MusicTrack[]>(cacheKey);
     if (cached && cached.length > 0) return NextResponse.json({ list: cached });
     const list = await fetchAudiusTrending(genre);
     if (list.length > 0) {
@@ -153,13 +205,16 @@ export async function GET(req: Request) {
     return NextResponse.json({ list: [] });
   }
 
-  const cacheKey = `music-chart-full-v2:${type}:${hasLx ? 'lx' : 'std'}`;
-  const cached = getCache<MusicTrack[]>(cacheKey);
+  const cacheKey = `music-chart-full-v3:${type}:${hasLx ? 'lx' : 'std'}`;
+  const cached = forceRefresh ? null : getCache<MusicTrack[]>(cacheKey);
   if (cached && cached.length > 0) {
     return NextResponse.json({ list: cached });
   }
 
+  const qqDouyinPromise = type === 'douyin' ? fetchQqDouyinToplist(hasLx) : Promise.resolve<MusicTrack[]>([]);
+
   const playlistId = CHART_PLAYLISTS[type] || CHART_PLAYLISTS.hot;
+  let neteaseList: MusicTrack[] = [];
   for (const node of METING_NODES) {
     try {
       const sep = node.includes('?') ? '&' : '?';
@@ -188,14 +243,32 @@ export async function GET(req: Request) {
             lrcUrl: typeof r.lrc === 'string' ? r.lrc : undefined,
           };
         });
-      const fullList = (await filterOutTrialTracks(candidates, { keepVipForLx: hasLx })).slice(0, 40);
-      if (fullList.length > 0) {
-        setCache(cacheKey, fullList, 10 * 60 * 1000);
-        return NextResponse.json({ list: fullList });
-      }
+      neteaseList = (await filterOutTrialTracks(candidates, { keepVipForLx: hasLx })).slice(0, 40);
+      if (neteaseList.length > 0) break;
     } catch {
       // 故障切换下一个节点
     }
+  }
+
+  const qqDouyin = await qqDouyinPromise;
+  let finalList: MusicTrack[] = neteaseList;
+  if (type === 'douyin' && qqDouyin.length > 0) {
+    // 融合 QQ 音乐实时抖音排行榜 + 网易云实时网络热歌榜并去重
+    const seen = new Set<string>();
+    const merged: MusicTrack[] = [];
+    for (const t of [...neteaseList, ...qqDouyin]) {
+      const key = `${t.name.toLowerCase()}::${t.artist.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(t);
+      if (merged.length >= 50) break;
+    }
+    finalList = merged;
+  }
+
+  if (finalList.length > 0) {
+    setCache(cacheKey, finalList, 10 * 60 * 1000);
+    return NextResponse.json({ list: finalList });
   }
 
   return NextResponse.json({ list: CURATED_RADIO_STATIONS });

@@ -681,7 +681,7 @@ export default function MusicPage() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [tvActive, activeMv, mvItems, openMvPlayer]);
 
-  const loadChart = useCallback(async (tab: ChartTab) => {
+  const loadChart = useCallback(async (tab: ChartTab, forceRefresh = false) => {
     if (tab === 'mv') {
       setSelectedArtist('');
       setSelectedAlbum(null);
@@ -738,7 +738,7 @@ export default function MusicPage() {
       ? buildMusicChartCacheKey(`audius:${audiusGenre}`, hasLx)
       : buildMusicChartCacheKey(tab, hasLx);
     let showedCached = false;
-    const hit = await getSmartCache<MusicTrack[]>(cacheKey);
+    const hit = forceRefresh ? null : await getSmartCache<MusicTrack[]>(cacheKey);
     if (ctrl.signal.aborted) return;
     if (hit && hit.data.length > 0) {
       showedCached = true;
@@ -752,6 +752,7 @@ export default function MusicPage() {
       const sp = new URLSearchParams({ type: tab });
       if (tab === 'audius' && audiusGenre !== '全部') sp.set('genre', audiusGenre);
       if (hasLx) sp.set('hasLx', '1');
+      if (forceRefresh) sp.set('refresh', '1');
       const res = await fetch(`/api/music/chart?${sp.toString()}`, { signal: ctrl.signal });
       if (!res.ok) throw new Error('榜单加载失败');
       const data = (await res.json()) as { list?: MusicTrack[] };
@@ -1919,18 +1920,31 @@ export default function MusicPage() {
                       ▶ 播放首支 MV
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={tracks.length === 0}
-                      onClick={() => {
-                        const playable = tracks.filter((t) => !t.isRadio);
-                        const list = playable.length > 0 ? playable : tracks;
-                        if (list[0]) playTrack(list[0], list);
-                      }}
-                      className="btn-primary whitespace-nowrap shrink-0 rounded-full px-5 py-2 text-xs font-semibold shadow-md disabled:opacity-40"
-                    >
-                      {selectedAlbum ? '▶ 播放整张专辑' : '▶ 播放全部'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={tracks.length === 0}
+                        onClick={() => {
+                          const playable = tracks.filter((t) => !t.isRadio);
+                          const list = playable.length > 0 ? playable : tracks;
+                          if (list[0]) playTrack(list[0], list);
+                        }}
+                        className="btn-primary whitespace-nowrap shrink-0 rounded-full px-5 py-2 text-xs font-semibold shadow-md disabled:opacity-40"
+                      >
+                        {selectedAlbum ? '▶ 播放整张专辑' : '▶ 播放全部'}
+                      </button>
+                      {!activeQuery && activeTab !== 'favorites' && activeTab !== 'radio' && activeTab !== 'artists' && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void loadChart(activeTab, true)}
+                          className="btn-ghost whitespace-nowrap shrink-0 rounded-full border border-line/70 px-4 py-2 text-xs font-medium disabled:opacity-40"
+                          title="忽略缓存，重新拉取最新榜单"
+                        >
+                          {loading ? '刷新中…' : '刷新榜单'}
+                        </button>
+                      )}
+                    </>
                   )}
                   {selectedAlbum && selectedArtist && (
                     <button
