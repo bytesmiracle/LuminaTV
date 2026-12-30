@@ -34,7 +34,8 @@ import {
   resolvePlayableMediaUrl,
   shouldDefaultProxyPlayback,
 } from '@/lib/hls-loader';
-import { useAppStore } from '@/lib/store';
+import { hydrateLiveProbeResults, useAppStore } from '@/lib/store';
+import { isSlowSource } from '@/lib/live-channel-filter';
 import { cn } from '@/lib/utils';
 
 const LivePlayer = dynamic(() => import('@/components/live-player').then((m) => m.LivePlayer), {
@@ -100,6 +101,7 @@ function StandaloneLiveWindow() {
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 860) setSidebarOpen(false);
+    void hydrateLiveProbeResults();
   }, []);
 
   const pokeHover = useCallback(() => {
@@ -406,28 +408,31 @@ function StandaloneLiveWindow() {
               {visibleChannels.map((c) => {
                 const active = c.url === channel?.url;
                 const probe = liveProbeResults[c.url];
+                const slow = isSlowSource(probe) || (probe?.ok && (probe.ms ?? 0) > 2000);
                 const dotCls = !probe
                   ? 'bg-faint/35'
                   : probe.ok
-                    ? (probe.ms ?? 0) > 2000
+                    ? slow
                       ? 'bg-warning-solid'
                       : 'bg-success-solid'
                     : 'bg-danger-solid';
                 const speedCls = !probe
                   ? 'text-faint'
                   : probe.ok
-                    ? (probe.ms ?? 0) > 2000
+                    ? slow
                       ? 'text-warning'
                       : 'text-success'
                     : 'text-danger';
                 const speedText = !probe
                   ? ''
                   : probe.ok
-                    ? typeof probe.ms === 'number'
-                      ? probe.ms >= 1000
-                        ? `${(probe.ms / 1000).toFixed(1)}s`
-                        : `${probe.ms}ms`
-                      : '可用'
+                    ? isSlowSource(probe)
+                      ? '限速'
+                      : typeof probe.ms === 'number'
+                        ? probe.ms >= 1000
+                          ? `${(probe.ms / 1000).toFixed(1)}s`
+                          : `${probe.ms}ms`
+                        : '可用'
                     : probe.timedOut
                       ? '超时'
                       : '失效';

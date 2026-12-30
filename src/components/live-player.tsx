@@ -77,6 +77,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
   const [hint, setHint] = useState('');
   const [loading, setLoading] = useState(true);
   const [ffmpegInstalled, setFfmpegInstalled] = useState<boolean | null>(null);
+  const ffmpegInstalledRef = useRef<boolean | null>(null);
+  ffmpegInstalledRef.current = ffmpegInstalled;
   const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
 
   useEffect(() => {
@@ -235,6 +237,16 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       cleanupEngines();
       let liveNetRetryCount = 0;
       let mediaRecoverCount = 0;
+      // 若普通 HLS 8 秒仍未出画且本机有 ffmpeg，自动用实时转码抢救一次（覆盖未测活或 PMT 靠后的广电编码流）
+      if (stage === 'proxy' && allowOppositeFallback) {
+        nativeFallbackTimer = setTimeout(() => {
+          if (playbackStarted || disposed || destroyed) return;
+          if (ffmpegInstalledRef.current) {
+            showHint('起播较慢，切换本地实时转码抢救...');
+            void setupMpegts(video, transcodeUrl(url, 'full'), 'flv', false, false);
+          }
+        }, 8000);
+      }
       const hlsConfig: Partial<HlsConfig> = {
         debug: false,
         enableWorker: true,
