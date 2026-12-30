@@ -1052,7 +1052,10 @@ export async function hydrateLiveProbeResults(): Promise<void> {
     }
     const fresh: Record<string, LiveProbeEntry> = {};
     for (const [url, e] of Object.entries(merged)) {
-      if (now - e.timestamp < LIVE_PROBE_TTL_MS) fresh[url] = e;
+      if (now - e.timestamp >= LIVE_PROBE_TTL_MS) continue;
+      // 丢弃旧版本未做 TS PMT 编码校验（MPEG-2/MP2 假绿点）的历史绿点缓存，触发自动重测
+      if (e.ok && e.level === 'segment' && !e.codec) continue;
+      fresh[url] = e;
     }
     // 全量比对后整体覆写，同时覆盖「旧快照搬迁」与「表内过期行清理」两种情况
     await clearLiveProbeResultsDb();

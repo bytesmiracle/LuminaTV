@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
+import { resolveFfmpegBinary } from '@/lib/ffmpeg-live';
 import { fetchUpstreamWithMeta } from '@/lib/fetch-utils';
 import { withHostLimit } from '@/lib/host-gate';
 
@@ -52,7 +53,7 @@ const SEGMENT_TIMEOUT_MS = 4000;
  * Range: bytes=0-1 只能验证「分片可达」，覆盖不了「限速源」——
  * 实测存在 206 秒回但整段下载仅 ~58kbps 的源，永远缓冲不起来（绿点却播不了）。
  */
-const THROUGHPUT_BYTES = 128 * 1024;
+const THROUGHPUT_BYTES = 320 * 1024;
 const THROUGHPUT_BUDGET_MS = 2500;
 /** 吞吐采样所需的最低剩余预算：预算不足时跳过采样，避免拖长探测长尾 */
 const THROUGHPUT_MIN_REMAINING_MS = 1500;
@@ -220,13 +221,105 @@ function elapsed(start: number): number {
 const PROPRIETARY_DRM_RE = /ARCVIDEO-PROTECT|CHINADRM|WIDEVINE/i;
 
 /**
- * 分片吞吐采样 + 私有 DRM 魔数检测：Range 拉 128KB（或 2.5s 截止），按实际收到的字节数估算 kbps，
- * 并检查前 64 字节是否包含当虹等广电私有加密头（如 ARCVIDEO-PROTECT），防止加密台被误判为「绿点可播」。
+ * 解析 MPEG-TS 分片中的 PAT -> PMT，识别视频流编码：
+ * - 0x01 / 0x02 (MPEG-1/MPEG-2) 与 0x42 / 0xd2 (AVS+/AVS2) 为广电机顶盒专有编码，
+ *   所有现代浏览器（Chromium / WebView2 / Safari）均无法解码，必须剔除避免「假绿点」；
+ * - 0x24 (H.265/HEVC) 标记 codec='hvc1'；0x1b 为标准浏览器全兼容 H.264。
+ */
+function inspectTsCodec(buf: Buffer): {
+  unsupportedCodec?: string;
+  transcodeMode?: 'audio' | 'full';
+  tsCodec?: string;
+} {
+  // 定位首个 0x47 同步字节（连续 3 个 188 字节包对齐）
+  let syncOffset = -1;
+  for (let i = 0; i + 188 * 2 < Math.min(buf.length, 4096); i++) {
+    if (buf[i] === 0x47 && buf[i + 188] === 0x47 && buf[i + 376] === 0x47) {
+      syncOffset = i;
+      break;
+    }
+  }
+  if (syncOffset < 0) return {};
+
+  const pmtPids = new Set<number>();
+  for (let i = syncOffset; i + 188 <= buf.length; i += 188) {
+    if (buf[i] !== 0x47) continue;
+    const pid = ((buf[i + 1] & 0x1f) << 8) | buf[i + 2];
+    const pusi = (buf[i + 1] & 0x40) !== 0;
+    const afc = (buf[i + 3] >> 4) & 0x3;
+    if (!pusi || (afc !== 1 && afc !== 3)) continue;
+    let off = i + 4;
+    if (afc === 3) off += 1 + buf[off];
+    if (off >= i + 188) continue;
+    off += 1 + buf[off]; // pointer_field
+    if (off + 8 >= i + 188) continue;
+
+    if (pid === 0 && buf[off] === 0x00) {
+      const secLen = ((buf[off + 1] & 0x0f) << 8) | buf[off + 2];
+      const end = Math.min(off + 3 + secLen - 4, i + 188);
+      for (let p = off + 8; p + 4 <= end; p += 4) {
+        const progNum = (buf[p] << 8) | buf[p + 1];
+        const pmtPid = ((buf[p + 2] & 0x1f) << 8) | buf[p + 3];
+        if (progNum !== 0 && pmtPid > 0) pmtPids.add(pmtPid);
+      }
+    } else if (pmtPids.has(pid) && buf[off] === 0x02) {
+      const secLen = ((buf[off + 1] & 0x0f) << 8) | buf[off + 2];
+      if (off + 12 >= i + 188) continue;
+      const progInfoLen = ((buf[off + 10] & 0x0f) << 8) | buf[off + 11];
+      let pos = off + 12 + progInfoLen;
+      const end = Math.min(off + 3 + secLen - 4, i + 188);
+      let hasH264 = false;
+      let hasH265 = false;
+      let hasAac = false;
+      let badVideoCodec: string | undefined;
+      let badAudioCodec: string | undefined;
+      while (pos + 5 <= end) {
+        const st = buf[pos];
+        const esInfoLen = ((buf[pos + 3] & 0x0f) << 8) | buf[pos + 4];
+        if (st === 0x1b) hasH264 = true;
+        else if (st === 0x24) hasH265 = true;
+        else if (st === 0x0f || st === 0x11) hasAac = true;
+        else if (st === 0x02 || st === 0x01) badVideoCodec = 'MPEG-2';
+        else if (st === 0x42 || st === 0xd2) badVideoCodec = 'AVS+';
+        else if (st === 0x03 || st === 0x04) badAudioCodec = 'MP2';
+        else if (st === 0x81 || st === 0x87) badAudioCodec = 'AC-3';
+        pos += 5 + esInfoLen;
+      }
+      if (!hasH264 && !hasH265 && badVideoCodec) {
+        return { unsupportedCodec: badVideoCodec, transcodeMode: 'full' };
+      }
+      if (!hasAac && badAudioCodec) {
+        return {
+          unsupportedCodec: `${badAudioCodec}音频`,
+          transcodeMode: hasH264 ? 'audio' : 'full',
+        };
+      }
+      if (hasH265 && !hasH264) {
+        return { tsCodec: 'hvc1' };
+      }
+      if (hasH264) {
+        return { tsCodec: 'avc1' };
+      }
+    }
+  }
+  return {};
+}
+
+/**
+ * 分片吞吐采样 + 私有 DRM / 不兼容视频编码检测：Range 拉 192KB（或 2.5s 截止），
+ * 按实际收到的字节数估算 kbps，同时检查当虹私有加密头与 MPEG-2 / AVS+ 不可解码流，
+ * 防止「绿点却黑屏转圈」。
  */
 async function measureThroughput(
   segmentUrl: string,
   referer?: string
-): Promise<{ kbps?: number; drmHeader?: string }> {
+): Promise<{
+  kbps?: number;
+  drmHeader?: string;
+  unsupportedCodec?: string;
+  transcodeMode?: 'audio' | 'full';
+  tsCodec?: string;
+}> {
   const start = performance.now();
   try {
     const { res } = await fetchUpstreamWithMeta(segmentUrl, {
@@ -244,6 +337,7 @@ async function measureThroughput(
     const reader = res.body.getReader();
     let bytes = 0;
     let drmHeader: string | undefined;
+    const chunks: Uint8Array[] = [];
     for (;;) {
       const remaining = THROUGHPUT_BUDGET_MS - (performance.now() - start);
       if (remaining <= 0) break;
@@ -261,15 +355,26 @@ async function measureThroughput(
           break;
         }
       }
-      bytes += val?.length ?? 0;
+      if (val && val.length > 0) {
+        chunks.push(val);
+        bytes += val.length;
+      }
       if (bytes >= THROUGHPUT_BYTES) break;
     }
     try { await reader.cancel(); } catch { /* 忽略 */ }
     try { await res.body.cancel(); } catch { /* 忽略 */ }
     if (drmHeader) return { drmHeader };
+    const tsInfo = chunks.length > 0 ? inspectTsCodec(Buffer.concat(chunks)) : {};
     const secs = (performance.now() - start) / 1000;
-    if (bytes <= 0 || secs < 0.05) return {};
-    return { kbps: Math.round((bytes * 8) / secs / 1000) };
+    const kbps = bytes > 0 && secs >= 0.05 ? Math.round((bytes * 8) / secs / 1000) : undefined;
+    if (tsInfo.unsupportedCodec) {
+      return {
+        kbps,
+        unsupportedCodec: tsInfo.unsupportedCodec,
+        transcodeMode: tsInfo.transcodeMode,
+      };
+    }
+    return { kbps, tsCodec: tsInfo.tsCodec };
   } catch {
     return {};
   }
@@ -396,13 +501,37 @@ async function probeOne(url: string): Promise<ProbeOutcome> {
         error: `私有加密流（${sample.drmHeader}），第三方播放器无法解码`,
       };
     }
+    if (sample.unsupportedCodec) {
+      // 若本机已检测到 ffmpeg，自动放行并标记实时转码模式（audio=视频直通仅转AAC，full=实时转H.264+AAC）
+      const ffmpegBin = await resolveFfmpegBinary();
+      if (ffmpegBin && sample.transcodeMode) {
+        return {
+          url,
+          ok: true,
+          status: segment.status,
+          ms: segmentMs,
+          level: 'segment',
+          codec: `transcode:${sample.transcodeMode}`,
+          kbps: sample.kbps,
+        };
+      }
+      return {
+        url,
+        ok: false,
+        status: segment.status,
+        ms: segmentMs,
+        level: 'segment',
+        codec: sample.unsupportedCodec,
+        error: `不支持的广电编码（${sample.unsupportedCodec}），浏览器无法解码`,
+      };
+    }
     return {
       url,
       ok: true,
       status: segment.status,
       ms: segmentMs,
       level: 'segment',
-      codec,
+      codec: codec ?? sample.tsCodec,
       kbps: sample.kbps,
     };
   } catch (err) {

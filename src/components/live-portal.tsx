@@ -129,9 +129,117 @@ export function LivePortal({
   }, [urlRegion, searchParams]);
   const [rawKeyword, setRawKeyword] = useState('');
   const [keyword, setKeyword] = useState('');
-  const [sortMode, setSortMode] = useState<LiveSortMode>('default');
+  // 默认按「可用性优先（流畅绿点 + 低延迟置顶）」排序，减少点到慢源/死台的概率
+  const [sortMode, setSortMode] = useState<LiveSortMode>('probe');
   const [aliveFilter, setAliveFilter] = useState<AliveFilter>('off');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [ffmpegInstalled, setFfmpegInstalled] = useState<boolean | null>(null);
+  const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
+  const [ffmpegMsg, setFfmpegMsg] = useState('');
+
+  // 非 Android 端检测本机是否已具备 ffmpeg 广电解码能力（未装时在顶部展示一键安装引导）
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1') return;
+    let cancelled = false;
+    fetch('/api/live/transcode?status=1')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { installed?: boolean } | null) => {
+        if (!cancelled && d && typeof d.installed === 'boolean') {
+          setFfmpegInstalled(d.installed);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleInstallFfmpeg = useCallback(async () => {
+    if (installingFfmpeg) return;
+    setInstallingFfmpeg(true);
+    setFfmpegMsg('');
+    try {
+      const res = await fetch('/api/live/transcode', { method: 'POST' });
+      const data = (await res.json()) as { installed?: boolean; error?: string };
+      if (!res.ok || !data.installed) {
+        throw new Error(data.error || '解码器安装失败');
+      }
+      setFfmpegInstalled(true);
+      setFfmpegMsg('广电解码器安装成功，正在重新测活解锁频道...');
+      clear();
+      autoCancelledRef.current = false;
+    } catch (err) {
+      setFfmpegMsg(err instanceof Error ? err.message : '解码器安装失败');
+    } finally {
+      setInstallingFfmpeg(false);
+    }
+  }, [installingFfmpeg, clear]);
+
+  // 按规范化台名索引同频道多条备用线路，支持点击时自动优选最快绿点线路
+  const channelsByNormName = useMemo(() => {
+    const map = new Map<string, LiveChannelItem[]>();
+    for (const ch of channels) {
+      const key = normalizeForSearch(ch.name);
+      if (!key) continue;
+      const arr = map.get(key);
+      if (arr) arr.push(ch);
+      else map.set(key, [ch]);
+    }
+    return map;
+  }, [channels]);
+
+  const handleSmartSelect = useCallback(
+    (ch: LiveChannelItem) => {
+      const key = normalizeForSearch(ch.name);
+      const siblings = (key ? channelsByNormName.get(key) : undefined) ?? [ch];
+      if (siblings.length <= 1) {
+        onSelect(ch);
+        return;
+      }
+      const curProbe = probeResults.get(ch.url);
+      const curIsFastGreen =
+        Boolean(curProbe?.ok && curProbe.level === 'segment' && !isSlowSource(curProbe)) &&
+        (curProbe?.ms ?? 9999) < 800;
+      if (curIsFastGreen) {
+        onSelect(ch);
+        return;
+      }
+      // 1) 同名线路中若已有已测通的流畅绿点线路，直接秒选延迟最低的那一条
+      const greenSiblings = siblings
+        .map((item) => ({ item, p: probeResults.get(item.url) }))
+        .filter(({ p }) => Boolean(p?.ok && p.level === 'segment' && !isSlowSource(p)))
+        .sort((a, b) => (a.p?.ms ?? 99999) - (b.p?.ms ?? 99999));
+      if (greenSiblings.length > 0) {
+        onSelect(greenSiblings[0].item);
+        return;
+      }
+      // 2) 同名均未测出绿点时，并发快速竞速前 3 条线路（最多等 1.8s，不阻塞开播）
+      const raceTargets = [ch, ...siblings.filter((s) => s.url !== ch.url)].slice(0, 3);
+      const ctrl = new AbortController();
+      const timeoutId = window.setTimeout(() => ctrl.abort(), 1800);
+      fetch('/api/live/probe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urls: raceTargets.map((t) => t.url) }),
+        signal: ctrl.signal,
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { results?: Array<ProbeResult & { url: string }> } | null) => {
+          window.clearTimeout(timeoutId);
+          const rows = data?.results ?? [];
+          const best = rows
+            .filter((r) => r.ok && !isSlowSource(r))
+            .sort((a, b) => (a.ms ?? 99999) - (b.ms ?? 99999))[0];
+          const picked = best ? raceTargets.find((t) => t.url === best.url) : undefined;
+          onSelect(picked ?? ch);
+        })
+        .catch(() => {
+          window.clearTimeout(timeoutId);
+          onSelect(ch);
+        });
+    },
+    [channelsByNormName, onSelect, probeResults]
+  );
 
   // 将大区与二级分类同步到 URL（刷新不丢状态，且保留正在播放的 url 参数）
   const syncUrlParams = useCallback(
@@ -283,7 +391,7 @@ export function LivePortal({
     if (targets.length === 0) return;
     const timer = window.setTimeout(() => {
       void probe(targets, { silent: true });
-    }, 650);
+    }, 180);
     return () => window.clearTimeout(timer);
   }, [loading, isProbing, filteredItems, probe]);
 
@@ -450,7 +558,7 @@ export function LivePortal({
                         key={ch.url}
                         type="button"
                         data-tv-focus="1"
-                        onClick={() => onSelect(ch)}
+                        onClick={() => handleSmartSelect(ch)}
                         className={cn(
                           'card p-4 text-left flex items-center gap-3.5 transition-all',
                           isCurrent && 'border-accent bg-accent/10'
@@ -628,6 +736,20 @@ export function LivePortal({
 
           {/* 测活 / 可播筛选 */}
           <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+            {ffmpegInstalled === false && (
+              <button
+                type="button"
+                disabled={installingFfmpeg}
+                onClick={() => void handleInstallFfmpeg()}
+                className="px-2.5 py-1 rounded-lg text-xs border border-amber-500/40 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 transition-colors disabled:opacity-50"
+                title="一键下载内置 ffmpeg 解码器，解锁 MPEG-2 / MP2 / AC-3 广电编码央视与卫视频道"
+              >
+                {installingFfmpeg ? '正在安装广电解码器…' : '⚡ 安装广电解码器（解锁更多央视）'}
+              </button>
+            )}
+            {ffmpegMsg && (
+              <span className="text-[11px] text-amber-400/90">{ffmpegMsg}</span>
+            )}
             {isProbing ? (
               <button
                 type="button"
@@ -755,7 +877,7 @@ export function LivePortal({
                 showRegion={tab === 'all' || tab === 'sports' || tab === 'fav' || tab === 'recent'}
                 imageProxyMode={imageProxyMode}
                 customImageProxy={customImageProxy}
-                onSelect={onSelect}
+                onSelect={handleSmartSelect}
                 onToggleFav={handleToggleFav}
               />
             ))}
