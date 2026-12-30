@@ -285,6 +285,9 @@ function inspectTsCodec(buf: Buffer): {
         else if (st === 0x81 || st === 0x87) badAudioCodec = 'AC-3';
         pos += 5 + esInfoLen;
       }
+      if (!hasH264 && !hasH265 && !badVideoCodec && (hasAac || badAudioCodec)) {
+        return { unsupportedCodec: '纯音频伴音' };
+      }
       if (!hasH264 && !hasH265 && badVideoCodec) {
         return { unsupportedCodec: badVideoCodec, transcodeMode: 'full' };
       }

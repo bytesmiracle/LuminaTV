@@ -57,6 +57,17 @@ interface ExtinfContext {
   extGroup: string;
 }
 
+const AUDIO_ONLY_GROUP_RE = /电视伴音|广播电台|广播|电台|纯音频|radio|audio[\s_-]*only/i;
+const AUDIO_ONLY_URL_RE = /\/audio\/|_audio\.(?:m3u8?|ts)|\.(?:mp3|aac|ogg|opus|flac|m4a)(?:\?|$)/i;
+
+/** 过滤电视直播 M3U 中混入的纯伴音/广播音频流（无视频画面） */
+function isAudioOnlyLiveChannel(name: string, group: string | undefined, url: string): boolean {
+  if (group && AUDIO_ONLY_GROUP_RE.test(group)) return true;
+  if (/伴音|广播电台|纯音频/.test(name)) return true;
+  if (AUDIO_ONLY_URL_RE.test(url)) return true;
+  return false;
+}
+
 export function parseM3u(content: string, baseUrl?: string): LiveChannel[] {
   const channels: LiveChannel[] = [];
   if (!content) return channels;
@@ -104,12 +115,14 @@ export function parseM3u(content: string, baseUrl?: string): LiveChannel[] {
     const tvgId = attrs['tvg-id'] || undefined;
     const logo = attrs['tvg-logo'] ? normalizeStreamUrl(attrs['tvg-logo'], baseUrl) : undefined;
     const name = cur?.title || nameFromUrl(url);
+    const group = attrs['group-title'] || cur?.extGroup || undefined;
+    if (isAudioOnlyLiveChannel(name, group, url)) continue;
     channels.push({
       id: tvgId || stableId(url),
       name,
       url,
       logo,
-      group: attrs['group-title'] || cur?.extGroup || undefined,
+      group,
       tvgId,
       rawName: attrs['tvg-name'] || undefined,
     });
