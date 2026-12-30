@@ -155,9 +155,10 @@ public final class LuminaLocalServer {
             if (path.startsWith("/api/")) {
                 dispatchApi(method, path, query, headers, bodyBytes, out);
             } else {
-                serveStaticAsset(path, out);
+                serveStaticAsset(path, "HEAD".equals(method), out);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            System.err.println("[LuminaLocalServer] handleClient failed: " + e.getMessage());
         }
     }
 
@@ -463,7 +464,7 @@ public final class LuminaLocalServer {
         throw new IOException("订阅内容为空");
     }
 
-    private void serveStaticAsset(String rawPath, OutputStream out) throws IOException {
+    private void serveStaticAsset(String rawPath, boolean headOnly, OutputStream out) throws IOException {
         String clean = rawPath.replaceAll("\\.\\.+", "").replaceAll("^/+", "");
         String[] candidates;
         if (clean.isEmpty()) {
@@ -479,17 +480,21 @@ public final class LuminaLocalServer {
         for (String assetPath : candidates) {
             try (InputStream in = assets.open(assetPath)) {
                 byte[] data = HttpClientHelper.readAll(in, 20 * 1024 * 1024);
-                writeSimpleResponse(out, 200, guessMimeType(assetPath), data);
+                writeSimpleResponse(out, 200, guessMimeType(assetPath), data, headOnly);
                 return;
             } catch (IOException ignored) {}
+        }
+
+        if (clean.startsWith("_next/")) {
+            System.err.println("[LuminaLocalServer] Missing static asset: " + clean);
         }
 
         // 回退 404.html 或首页
         try (InputStream in = assets.open("web/404.html")) {
             byte[] data = HttpClientHelper.readAll(in, 4 * 1024 * 1024);
-            writeSimpleResponse(out, 404, "text/html; charset=utf-8", data);
+            writeSimpleResponse(out, 404, "text/html; charset=utf-8", data, headOnly);
         } catch (IOException ignored) {
-            writeSimpleResponse(out, 404, "text/plain; charset=utf-8", "Not Found".getBytes(StandardCharsets.UTF_8));
+            writeSimpleResponse(out, 404, "text/plain; charset=utf-8", "Not Found".getBytes(StandardCharsets.UTF_8), headOnly);
         }
     }
 
@@ -565,6 +570,10 @@ public final class LuminaLocalServer {
     }
 
     public static void writeSimpleResponse(OutputStream out, int status, String contentType, byte[] body) throws IOException {
+        writeSimpleResponse(out, status, contentType, body, false);
+    }
+
+    public static void writeSimpleResponse(OutputStream out, int status, String contentType, byte[] body, boolean headOnly) throws IOException {
         String reason = status == 200 ? "OK" : status == 204 ? "No Content" : status == 400 ? "Bad Request" : status == 404 ? "Not Found" : "Error";
         String hdr = "HTTP/1.1 " + status + " " + reason + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"
@@ -572,7 +581,7 @@ public final class LuminaLocalServer {
                 + "Cache-Control: no-store\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(hdr.getBytes(StandardCharsets.US_ASCII));
-        if (body.length > 0) out.write(body);
+        if (!headOnly && body.length > 0) out.write(body);
         out.flush();
     }
 
