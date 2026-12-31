@@ -16,8 +16,8 @@ permissions:
 
 jobs:
   macos-dmg:
-    runs-on: macos-latest
-    timeout-minutes: 25
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - name: Determine target tag
         id: meta
@@ -59,9 +59,10 @@ jobs:
           mkdir -p "$STAGE/app/.next/static"
           cp -R .next/static/. "$STAGE/app/.next/static/"
           cp -R public "$STAGE/app/public"
-          curl -fsSL "https://nodejs.org/dist/v22.14.0/node-v22.14.0-darwin-arm64.tar.gz" -o "${{ runner.temp }}/node-arm64.tgz"
-          tar -xzf "${{ runner.temp }}/node-arm64.tgz" -C "${{ runner.temp }}"
-          cp "${{ runner.temp }}/node-v22.14.0-darwin-arm64/bin/node" "$STAGE/runtime/node-mac-arm64"
+          cp -R sources "$STAGE/app/sources"
+          # 直接复用 runner 上 setup-node 装好的 arm64 Node 22，省去额外下载耗时与超时风险
+          NODE_BIN="$(which node)"
+          cp "$NODE_BIN" "$STAGE/runtime/node-mac-arm64"
           chmod +x "$STAGE/runtime/node-mac-arm64"
           cat > "$STAGE/app/.env" <<'ENV_EOF'
           # 光影 · LuminaTV 配置
