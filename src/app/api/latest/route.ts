@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
-import { cmsRequestHeaders } from '@/lib/cms-parser';
+import { cmsRequestHeaders, parseCmsJson } from '@/lib/cms-parser';
 import { fetchUpstream, getCache, setCache } from '@/lib/fetch-utils';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { isAdultSourceConfig } from '@/lib/adult-filter';
@@ -158,7 +158,7 @@ async function fetchSourceLatest(
       signal,
     });
     if (!res.ok) return [];
-    const data = (await res.json()) as { list?: unknown };
+    const data = parseCmsJson(await res.text()) as { list?: unknown };
     if (!Array.isArray(data?.list)) return [];
     return data.list.map((raw) => {
       const vod = raw as Record<string, unknown>;

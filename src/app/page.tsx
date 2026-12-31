@@ -24,12 +24,23 @@ import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
 import { isRelevant, normalizeTitle } from '@/lib/cms-parser';
 import { isAdultContentItem } from '@/lib/adult-filter';
 import { qualityKey } from '@/lib/quality';
+import {
+  groupMatchesStatus,
+  groupMaxEpisodes,
+  type SearchStatusFilter,
+} from '@/lib/search-filters';
 import type { QualityEntry } from '@/lib/types';
 
 type SearchQualityFilter = 'all' | '4k' | '1080p' | '720p' | 'no-cam';
 type SearchAdultFilter = 'include' | 'exclude' | 'only';
 type AdultRegionFilter = 'all' | 'cn' | 'jpkr' | 'west' | 'onlyfans' | 'other';
-type SearchSortMode = 'relevance' | 'sources' | 'year';
+type SearchSortMode = 'relevance' | 'sources' | 'year' | 'episodes';
+
+const SEARCH_STATUS_OPTIONS: Array<{ value: SearchStatusFilter; label: string }> = [
+  { value: 'all', label: '全部状态' },
+  { value: 'completed', label: '已完结' },
+  { value: 'ongoing', label: '连载中' },
+];
 
 const SEARCH_QUALITY_OPTIONS: Array<{ value: SearchQualityFilter; label: string }> = [
   { value: 'all', label: '全部画质' },
@@ -58,6 +69,7 @@ const SEARCH_SORT_OPTIONS: Array<{ value: SearchSortMode; label: string }> = [
   { value: 'relevance', label: '相关度' },
   { value: 'sources', label: '来源最多' },
   { value: 'year', label: '年份最新' },
+  { value: 'episodes', label: '集数最多' },
 ];
 
 const isAdultItem = isAdultContentItem;
@@ -154,6 +166,8 @@ function HomeContent() {
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [areaFilter, setAreaFilter] = useState<string>('all');
+  const [sourceFilter, setSourceFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<SearchStatusFilter>('all');
   const [qualityFilter, setQualityFilter] = useState<SearchQualityFilter>('all');
   const [adultFilter, setAdultFilter] = useState<SearchAdultFilter>('exclude');
   const [adultRegion, setAdultRegion] = useState<AdultRegionFilter>('all');
@@ -340,11 +354,12 @@ function HomeContent() {
     return out;
   }, [scopedGroups, adultFilter, adultRegion]);
 
-  // 动态提取当前可见结果中的类型、年份、地区选项
-  const { availableTypes, availableYears, availableAreas } = useMemo(() => {
+  // 动态提取当前可见结果中的类型、年份、地区、来源选项
+  const { availableTypes, availableYears, availableAreas, availableSources } = useMemo(() => {
     const typeCounts = new Map<string, number>();
     const yearCounts = new Map<string, number>();
     const areaCounts = new Map<string, number>();
+    const sourceCounts = new Map<string, { name: string; count: number }>();
     for (const g of adultFilteredGroups) {
       const typeName = g.items[0]?.typeName || g.typeName;
       if (typeName) typeCounts.set(typeName, (typeCounts.get(typeName) ?? 0) + 1);
@@ -356,6 +371,16 @@ function HomeContent() {
           .filter((a): a is string => Boolean(a && a !== '0'))
       );
       for (const a of areas) areaCounts.set(a, (areaCounts.get(a) ?? 0) + 1);
+      const seenSources = new Set<string>();
+      for (const item of g.items) {
+        if (!item.sourceKey || seenSources.has(item.sourceKey)) continue;
+        seenSources.add(item.sourceKey);
+        const prev = sourceCounts.get(item.sourceKey);
+        sourceCounts.set(item.sourceKey, {
+          name: item.sourceName || prev?.name || item.sourceKey,
+          count: (prev?.count ?? 0) + 1,
+        });
+      }
     }
     return {
       availableTypes: [...typeCounts.entries()]
@@ -370,6 +395,10 @@ function HomeContent() {
         .sort((a, b) => b[1] - a[1])
         .slice(0, 14)
         .map(([area, count]) => ({ area, count })),
+      availableSources: [...sourceCounts.entries()]
+        .sort((a, b) => b[1].count - a[1].count)
+        .slice(0, 18)
+        .map(([key, info]) => ({ key, name: info.name, count: info.count })),
     };
   }, [adultFilteredGroups]);
 
@@ -388,12 +417,18 @@ function HomeContent() {
   const filteredGroups = useMemo(() => {
     const out: typeof groups = [];
     for (const group of adultFilteredGroups) {
-      const groupTypeName = group.items[0]?.typeName || group.typeName;
+      const scopedItems =
+        sourceFilter === 'all'
+          ? group.items
+          : group.items.filter((i) => i.sourceKey === sourceFilter);
+      if (scopedItems.length === 0) continue;
+      const groupTypeName = scopedItems[0]?.typeName || group.typeName;
       if (typeFilter !== 'all' && groupTypeName !== typeFilter) continue;
       if (yearFilter !== 'all' && String(parseValidYear(group.year)) !== yearFilter) continue;
-      if (areaFilter !== 'all' && !group.items.some((i) => i.area?.trim() === areaFilter)) continue;
-      if (!groupMatchesQuality(group.items, qualityMap, qualityFilter)) continue;
-      out.push(group);
+      if (areaFilter !== 'all' && !scopedItems.some((i) => i.area?.trim() === areaFilter)) continue;
+      if (!groupMatchesStatus(scopedItems, statusFilter)) continue;
+      if (!groupMatchesQuality(scopedItems, qualityMap, qualityFilter)) continue;
+      out.push(scopedItems.length === group.items.length ? group : { ...group, items: scopedItems });
     }
     if (sortMode === 'sources') {
       return [...out].sort((a, b) => b.items.length - a.items.length);
@@ -401,13 +436,28 @@ function HomeContent() {
     if (sortMode === 'year') {
       return [...out].sort((a, b) => parseValidYear(b.year) - parseValidYear(a.year));
     }
+    if (sortMode === 'episodes') {
+      return [...out].sort((a, b) => groupMaxEpisodes(b.items) - groupMaxEpisodes(a.items));
+    }
     return out;
-  }, [adultFilteredGroups, typeFilter, yearFilter, areaFilter, qualityMap, qualityFilter, sortMode]);
+  }, [
+    adultFilteredGroups,
+    typeFilter,
+    yearFilter,
+    areaFilter,
+    sourceFilter,
+    statusFilter,
+    qualityMap,
+    qualityFilter,
+    sortMode,
+  ]);
 
   const hasSecondaryFilters =
     typeFilter !== 'all' ||
     yearFilter !== 'all' ||
     areaFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    statusFilter !== 'all' ||
     qualityFilter !== 'all' ||
     (showAdultFilterBar && (adultFilter !== 'exclude' || adultRegion !== 'all')) ||
     sortMode !== 'relevance';
@@ -416,6 +466,8 @@ function HomeContent() {
     setTypeFilter('all');
     setYearFilter('all');
     setAreaFilter('all');
+    setSourceFilter('all');
+    setStatusFilter('all');
     setQualityFilter('all');
     setAdultFilter('exclude');
     setAdultRegion('all');
@@ -434,6 +486,8 @@ function HomeContent() {
     setTypeFilter('all');
     setYearFilter('all');
     setAreaFilter('all');
+    setSourceFilter('all');
+    setStatusFilter('all');
     setQualityFilter('all');
     setAdultFilter('exclude');
     setAdultRegion('all');
@@ -757,6 +811,68 @@ function HomeContent() {
                       </div>
                     </div>
                   )}
+
+                  {availableSources.length > 1 && (
+                    <div className="flex items-start gap-2 border-t border-line/60 pt-2">
+                      <span className="text-faint shrink-0 pt-1 w-11">来源:</span>
+                      <div className="flex flex-wrap items-center gap-1 flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setSourceFilter('all')}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md transition-colors',
+                            sourceFilter === 'all'
+                              ? 'bg-accent text-on-accent font-medium'
+                              : 'text-muted hover:text-content hover:bg-hover'
+                          )}
+                        >
+                          全部
+                        </button>
+                        {availableSources.map((s) => (
+                          <button
+                            key={s.key}
+                            type="button"
+                            onClick={() => setSourceFilter(s.key)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md transition-colors',
+                              sourceFilter === s.key
+                                ? 'bg-accent text-on-accent font-medium'
+                                : 'text-muted hover:text-content hover:bg-hover'
+                            )}
+                          >
+                            {s.name} ({s.count})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-faint shrink-0 w-11">状态:</span>
+                      {SEARCH_STATUS_OPTIONS.map((opt) => {
+                        const count =
+                          opt.value === 'all'
+                            ? adultFilteredGroups.length
+                            : adultFilteredGroups.filter((g) => groupMatchesStatus(g.items, opt.value)).length;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setStatusFilter(opt.value)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md transition-colors',
+                              statusFilter === opt.value
+                                ? 'bg-accent text-on-accent font-medium'
+                                : 'text-muted hover:text-content hover:bg-hover'
+                            )}
+                          >
+                            {opt.label} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
                     <div className="flex flex-wrap items-center gap-1">

@@ -7,6 +7,7 @@ import {
   isAdultContent,
   isRelevant,
   normalizeTitle,
+  parseCmsJson,
   parseDetail,
   parseDetailPageHtml,
   parseSearchList,
@@ -87,6 +88,23 @@ describe('extractM3u8FromText', () => {
   it('从简介中提取 m3u8 链接', () => {
     const text = '正片$https://cdn.com/x/index.m3u8 更多';
     expect(extractM3u8FromText(text)).toEqual(['https://cdn.com/x/index.m3u8']);
+  });
+
+  it('保留带鉴权 query 参数的 m3u8 且不吞掉后续中文/分隔符', () => {
+    const text = '第1集$https://cdn.com/a/index.m3u8?token=abc123&exp=1799999999#第2集$https://cdn.com/b/index.m3u8?sign=xyz，高清';
+    expect(extractM3u8FromText(text)).toEqual([
+      'https://cdn.com/a/index.m3u8?token=abc123&exp=1799999999',
+      'https://cdn.com/b/index.m3u8?sign=xyz',
+    ]);
+  });
+});
+
+describe('parseCmsJson', () => {
+  it('保留 16 位以上数字 vod_id 的完整精度', () => {
+    const raw = '{"code":1,"list":[{"vod_id":123456789012345678,"vod_name":"雪花ID影片"},{"vod_id":9988,"vod_name":"短ID"}]}';
+    const parsed = parseCmsJson(raw) as { list: Array<{ vod_id: string | number; vod_name: string }> };
+    expect(parsed.list[0].vod_id).toBe('123456789012345678');
+    expect(parsed.list[1].vod_id).toBe(9988);
   });
 });
 

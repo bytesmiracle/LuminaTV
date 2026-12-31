@@ -28,12 +28,10 @@ const NETEASE_CHART_PLAYLISTS: Record<string, string> = {
 
 /**
  * QQ 音乐官方实时榜单 topId（纯正官方榜，播放与下载自动匹配全曲音源）：
- * - douyin: 60 (抖音热歌榜)
  * - chinese: 5 (内地华语榜)
  * - cantonese: 59 (香港粤语榜)
  */
 const QQ_CHART_TOPIDS: Record<string, { topId: number; label: string }> = {
-  douyin: { topId: 60, label: '抖音热歌榜' },
   chinese: { topId: 5, label: '华语金曲' },
   cantonese: { topId: 59, label: '粤语经典' },
 };
@@ -190,11 +188,11 @@ async function fetchQqToplist(topId: number, fallbackAlbum: string): Promise<Mus
   }
 }
 
-/** 酷狗官方「短视频热歌榜」（rankid=52144，仅在 QQ 抖音榜不可用时兜底） */
-async function fetchKugouDouyinToplist(): Promise<MusicTrack[]> {
+/** 酷狗官方抖音热歌榜（rankid=24971，对应 kugou.com/yy/rank/home/1-24971.html，主源；失败回退 52144） */
+async function fetchKugouDouyinToplist(rankId = 24971): Promise<MusicTrack[]> {
   try {
     const res = await fetch(
-      'http://mobilecdn.kugou.com/api/v3/rank/song?rankid=52144&page=1&pagesize=50&plat=0&version=9108',
+      `http://mobilecdn.kugou.com/api/v3/rank/song?rankid=${rankId}&page=1&pagesize=50&plat=0&version=9108`,
       { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(7500) }
     );
     if (!res.ok) return [];
@@ -203,25 +201,31 @@ async function fetchKugouDouyinToplist(): Promise<MusicTrack[]> {
         info?: Array<{
           hash?: string;
           filename?: string;
+          songname?: string;
           remark?: string;
+          album_sizable_cover?: string;
+          trans_param?: { union_cover?: string };
         }>;
       };
     };
     const list = data?.data?.info ?? [];
     return list
-      .filter((s) => s && s.filename)
+      .filter((s) => s && (s.filename || s.songname))
       .slice(0, 50)
       .map((s, idx) => {
-        const raw = String(s.filename || '').trim();
+        const raw = String(s.filename || s.songname || '').trim();
         const parts = raw.split(' - ');
         const artist = parts.length > 1 ? parts[0].trim() : '未知歌手';
-        const name = parts.length > 1 ? parts.slice(1).join(' - ').trim() : raw;
+        const name = (s.songname ? String(s.songname).trim() : '') || (parts.length > 1 ? parts.slice(1).join(' - ').trim() : raw);
+        const rawCover = s.album_sizable_cover || s.trans_param?.union_cover || '';
+        const coverUrl = rawCover ? upgradeHttps(rawCover.replace(/\{size\}/g, '400')) : undefined;
         return {
-          id: String(s.hash || `kugou_dy_${idx}`),
+          id: String(s.hash || `kugou_dy_${rankId}_${idx}`),
           name,
           artist,
-          album: String(s.remark || '抖音热歌榜').trim(),
-          source: 'tencent' as const,
+          album: String(s.remark || '酷狗抖音热歌榜').trim(),
+          source: 'kugou' as const,
+          coverUrl,
         };
       });
   } catch {
@@ -265,15 +269,26 @@ export async function GET(req: Request) {
     return NextResponse.json({ list: [] });
   }
 
+  if (type === 'douyin') {
+    const cacheKey = 'music-chart-douyin-kugou-v1';
+    const cached = forceRefresh ? null : getCache<MusicTrack[]>(cacheKey);
+    if (cached && cached.length > 0) return NextResponse.json({ list: cached });
+    let list = await fetchKugouDouyinToplist(24971);
+    if (list.length === 0) list = await fetchKugouDouyinToplist(52144);
+    if (list.length === 0) list = await fetchQqToplist(60, '抖音热歌榜');
+    if (list.length > 0) {
+      setCache(cacheKey, list, 10 * 60 * 1000);
+      return NextResponse.json({ list });
+    }
+    return NextResponse.json({ list: [] });
+  }
+
   const qqChart = QQ_CHART_TOPIDS[type];
   if (qqChart) {
     const cacheKey = `music-chart-qq-v1:${type}`;
     const cached = forceRefresh ? null : getCache<MusicTrack[]>(cacheKey);
     if (cached && cached.length > 0) return NextResponse.json({ list: cached });
-    let list = await fetchQqToplist(qqChart.topId, qqChart.label);
-    if (list.length === 0 && type === 'douyin') {
-      list = await fetchKugouDouyinToplist();
-    }
+    const list = await fetchQqToplist(qqChart.topId, qqChart.label);
     if (list.length > 0) {
       setCache(cacheKey, list, 10 * 60 * 1000);
       return NextResponse.json({ list });

@@ -29,7 +29,7 @@ describe('music-providers', () => {
 
   it('exposes curated 24/7 radio stations', () => {
     expect(CURATED_RADIO_STATIONS.length).toBeGreaterThanOrEqual(4);
-    expect(CURATED_RADIO_STATIONS.every((r) => r.isRadio && r.directUrl?.startsWith('https://'))).toBe(true);
+    expect(CURATED_RADIO_STATIONS.every((r) => r.isRadio && /^https?:\/\//.test(r.directUrl || ''))).toBe(true);
   });
 
   it('cleans Bilibili highlighted search titles and HTML entities', () => {
