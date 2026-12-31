@@ -85,9 +85,10 @@ async function resolveUncached(host: string): Promise<LookupAddress[]> {
   if (pinned) return pinned;
 
   const tag = (family: 4 | 6) => (list: string[]) => list.map((address) => ({ address, family }));
-  const v6 = within(dns.resolve6(host).then(tag(6)), QUERY_TIMEOUT_MS);
+  const allowV6 = hasGlobalIPv6();
+  const v6 = allowV6 ? within(dns.resolve6(host).then(tag(6)), QUERY_TIMEOUT_MS) : Promise.resolve([]);
   const v4 = await within(dns.resolve4(host).then(tag(4)), QUERY_TIMEOUT_MS);
-  if (v4.length && !hasGlobalIPv6()) return v4;
+  if (v4.length && !allowV6) return v4;
   const found = [...v4, ...(await (v4.length ? within(v6, V6_GRACE_MS) : v6))];
   if (found.length) return found;
 

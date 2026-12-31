@@ -33,7 +33,9 @@ export async function loadLivePlaylists<S extends { url: string }>(
     }
   };
   await Promise.all(Array.from({ length: Math.min(PLAYLIST_CONCURRENCY, sources.length) }, worker));
-  signal?.throwIfAborted();
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
   return settled();
 }
 

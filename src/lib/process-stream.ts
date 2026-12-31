@@ -22,8 +22,13 @@ export function streamProcessOutput(
         };
         proc.stdout.on('data', (chunk: Buffer) => {
           if (closed) return;
-          controller.enqueue(new Uint8Array(chunk));
-          if ((controller.desiredSize ?? 0) <= 0) proc.stdout.pause();
+          try {
+            controller.enqueue(new Uint8Array(chunk));
+            if ((controller.desiredSize ?? 0) <= 0) proc.stdout.pause();
+          } catch {
+            closed = true;
+            try { proc.kill('SIGKILL'); } catch { /* 进程可能已退出 */ }
+          }
         });
         // 不监听进程 exit：它可能早于管道数据读完，会截断结尾
         proc.stdout.on('end', close);
@@ -36,7 +41,7 @@ export function streamProcessOutput(
       },
       cancel() {
         closed = true;
-        proc.kill('SIGKILL');
+        try { proc.kill('SIGKILL'); } catch { /* 进程可能已退出 */ }
         proc.stdout.resume();
       },
     },

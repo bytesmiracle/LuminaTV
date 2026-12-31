@@ -34,7 +34,16 @@ cp "$WORK_DIR/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp "$SRC_APP_DIR/runtime/node-mac-arm64" "$APP_BUNDLE/Contents/Resources/runtime/node"
 chmod +x "$APP_BUNDLE/Contents/Resources/runtime/node" "$APP_BUNDLE/Contents/MacOS/LuminaTV"
 cp -R "$SRC_APP_DIR/app" "$APP_BUNDLE/Contents/Resources/app"
-node "$SCRIPT_DIR/../../scripts/prepare-package-env.mjs" "$APP_BUNDLE/Contents/Resources/app"
+PREPARE_ENV_SCRIPT=""
+for cand in "$SCRIPT_DIR/../../scripts/prepare-package-env.mjs" "$SCRIPT_DIR/prepare-package-env.mjs"; do
+  if [ -f "$cand" ]; then
+    PREPARE_ENV_SCRIPT="$cand"
+    break
+  fi
+done
+if [ -n "$PREPARE_ENV_SCRIPT" ]; then
+  "$APP_BUNDLE/Contents/Resources/runtime/node" "$PREPARE_ENV_SCRIPT" "$APP_BUNDLE/Contents/Resources/app"
+fi
 printf "%s" "${VERSION}" > "$APP_BUNDLE/Contents/Resources/app/lumina-version.txt"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF

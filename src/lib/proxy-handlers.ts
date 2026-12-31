@@ -390,8 +390,9 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
   // 声明为网页 / 接口 / 文本的响应须验明是流媒体才转发；AES-128 密钥固定 16 字节，常被标错类型
   // 放行内网时，未声明类型的响应也要验明
   if (body && (isDocumentType(contentType) || (!contentType && allowLivePrivate()))) {
-    const isKey = response.headers.get('content-length') === '16';
+    const contentLen = response.headers.get('content-length');
     const peeked = await peekBody(body);
+    const isKey = contentLen === '16' || (!contentLen && peeked.head.length === 16);
     if (!isKey && !looksLikeMedia(peeked.head)) {
       controller.abort();
       return jsonError('上游返回的不是直播流内容', 415);

@@ -1,11 +1,22 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
+import { ProxyAgent } from 'undici';
+import { getUpstreamProxyUrl, isNoProxyHost } from './ssrf';
 
 /**
  * 下载文件的完整性校验。安装包与组件可以从第三方镜像下载，
  * 但期望的 SHA-256 只取自 GitHub 官方域名或代码内固定值，镜像无法同时篡改两者。
  */
+
+function fetchWithOptionalProxy(url: string, init: RequestInit): Promise<Response> {
+  const proxyUrl = getUpstreamProxyUrl();
+  if (!proxyUrl || isNoProxyHost(new URL(url).hostname)) return fetch(url, init);
+  const dispatcher = new ProxyAgent(proxyUrl);
+  return fetch(url, { ...init, dispatcher } as RequestInit).finally(() => {
+    void dispatcher.close().catch(() => {});
+  });
+}
 
 export function parseSha256Digest(digest: string | null | undefined): string | null {
   return /^sha256:([0-9a-f]{64})$/i.exec(digest?.trim() ?? '')?.[1].toLowerCase() ?? null;
@@ -44,7 +55,7 @@ export async function fetchReleaseAsset(
   const headers = { 'User-Agent': 'LuminaTV' };
   const base = `https://github.com/${repo}/releases`;
   try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+    const res = await fetchWithOptionalProxy(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: { ...headers, Accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(10_000),
     });
@@ -60,7 +71,7 @@ export async function fetchReleaseAsset(
     }
   } catch { /* 改读校验文件 */ }
 
-  const res = await fetch(`${base}/latest/download/${sumsAsset}`, {
+  const res = await fetchWithOptionalProxy(`${base}/latest/download/${sumsAsset}`, {
     headers,
     signal: AbortSignal.timeout(15_000),
   }).catch(() => null);

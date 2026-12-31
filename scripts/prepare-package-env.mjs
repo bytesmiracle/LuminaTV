@@ -19,9 +19,11 @@ if (!fs.existsSync(path.join(appDir, '.next', 'server', 'instrumentation.js'))) 
 }
 
 const file = path.join(appDir, '.env');
-const kept = fs
-  .readFileSync(file, 'utf8')
-  .split(/\r?\n/)
-  .filter((line) => !/^\s*(export\s+)?(PASSWORD|PASSWORD_AUTO_GENERATED|PROXY_SECRET)\s*=/.test(line));
+const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+const kept = raw
+  ? raw
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(export\s+)?(PASSWORD|PASSWORD_AUTO_GENERATED|PROXY_SECRET)\s*=/.test(line))
+  : [];
 fs.writeFileSync(file, ['PASSWORD=auto-generate', ...kept].join('\n').replace(/\n*$/, '\n'));
 console.log(`已清理 ${file}`);

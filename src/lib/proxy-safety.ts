@@ -25,11 +25,19 @@ export function isDocumentType(contentType: string): boolean {
   return type.startsWith('text/') || /json|xml|javascript/.test(type);
 }
 
-/** 按文件头判断是否为流媒体：TS / FLV / ID3 / ADTS·MP3 / fMP4 */
+/** 按文件头判断是否为流媒体：TS（含中途接入的 188 字节对齐双同步字节）/ FLV / ID3 / ADTS·MP3 / fMP4 */
 export function looksLikeMedia(head: Uint8Array): boolean {
+  if (head.length === 0) return false;
+  if (head[0] === 0x47) return true;
+  // udpxy / 运营商 HTTP-TS 中途接入时首个 0x47 可能落在 0..187 任意偏移，检查相隔 188 字节的双同步字节
+  if (head.length >= 189) {
+    const limit = Math.min(188, head.length - 188);
+    for (let i = 1; i < limit; i++) {
+      if (head[i] === 0x47 && head[i + 188] === 0x47) return true;
+    }
+  }
   const ascii = Buffer.from(head.subarray(0, 12)).toString('latin1');
   return (
-    head[0] === 0x47 ||
     ascii.startsWith('FLV') ||
     ascii.startsWith('ID3') ||
     (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) ||
