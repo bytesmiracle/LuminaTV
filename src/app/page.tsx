@@ -7,6 +7,7 @@ import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { PortalHome } from '@/components/portal-home';
 import { useTvMode } from '@/components/tv-shell';
+import { getCurrentTvFocused } from '@/lib/tv-mode';
 import { BRAND } from '@/lib/brand';
 import { DetailModal } from '@/components/detail-modal';
 import { AggregatedCard, aggregateResults } from '@/components/video-card';
@@ -256,10 +257,12 @@ function HomeContent() {
   const searchKey = ['search', urlQuery, querySourceSignature, searchAdultFilter];
   /** 本次搜索实际发出的源（停用中的已剔除） */
   const requestedKeysRef = useRef<string[]>([]);
+  const tvActiveRef = useRef(tvActive);
+  tvActiveRef.current = tvActive;
   const searchQuery = useQuery({
     queryKey: searchKey,
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       setStreamedOutcomes([]);
       // 健康度取「请求发起时」的快照：后续 onSource 改写不会改 queryKey，
       // 也不会让分母/空状态在搜索半途缩水。
@@ -268,14 +271,61 @@ function HomeContent() {
       );
       requestedKeysRef.current = sources.map((s) => s.key);
       if (sources.length === 0) return { list: [], failures: [] };
-      return api.search(urlQuery.slice(0, 100), sources, searchAdultFilter, {
-        signal,
-        // 结果边搜边渲染
-        onSource: (outcome) => {
-          setStreamedOutcomes((prev) => [...prev, outcome]);
-          recordOutcome(outcome);
-        },
-      });
+
+      // TV 遥控模式下节流流式刷新：首屏命中立即渲染，此后当遥控焦点已进入结果卡片区或已打开详情弹窗时
+      // 暂缓中间重排，避免 120+ 源逐个返回导致卡片不断跳动、遥控焦点丢失。
+      let tvBuffer: SourceSearchOutcome[] = [];
+      let tvHasRenderedHits = false;
+      let tvFlushTimer: ReturnType<typeof setTimeout> | null = null;
+      const flushTvBuffer = () => {
+        if (tvFlushTimer) {
+          clearTimeout(tvFlushTimer);
+          tvFlushTimer = null;
+        }
+        if (tvBuffer.length === 0) return;
+        const batch = tvBuffer;
+        tvBuffer = [];
+        setStreamedOutcomes((prev) => [...prev, ...batch]);
+      };
+      const isTvUserBrowsingResults = () => {
+        if (typeof document === 'undefined') return false;
+        if (document.querySelector('[role="dialog"]')) return true;
+        const focused = getCurrentTvFocused();
+        const grid = document.querySelector('[data-tv-results-grid="1"]');
+        return Boolean(focused && grid && grid.contains(focused));
+      };
+
+      try {
+        return await api.search(urlQuery.slice(0, 100), sources, searchAdultFilter, {
+          signal,
+          // 结果边搜边渲染
+          onSource: (outcome) => {
+            recordOutcome(outcome);
+            if (!tvActiveRef.current) {
+              setStreamedOutcomes((prev) => [...prev, outcome]);
+              return;
+            }
+            tvBuffer.push(outcome);
+            // 首批有结果时立即出图，让电视用户不用干等
+            if (!tvHasRenderedHits && outcome.list.length > 0) {
+              tvHasRenderedHits = true;
+              flushTvBuffer();
+              return;
+            }
+            if (!tvFlushTimer) {
+              tvFlushTimer = setTimeout(() => {
+                tvFlushTimer = null;
+                if (tvHasRenderedHits && isTvUserBrowsingResults()) {
+                  return;
+                }
+                flushTvBuffer();
+              }, 2500);
+            }
+          },
+        });
+      } finally {
+        flushTvBuffer();
+      }
     },
     enabled: Boolean(urlQuery) && querySources.length > 0,
     // 5 分钟内从播放页返回时直接使用缓存，不重新搜索（服务端另有 60s 结果缓存兜底）
@@ -1105,7 +1155,7 @@ function HomeContent() {
                     className="!py-12"
                   />
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                  <div data-tv-results-grid="1" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
                     {visibleGroups.map((group) => (
                       <AggregatedCard
                         key={group.key}

@@ -188,9 +188,22 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
     remarks && ['备注', remarks],
   ].filter(Boolean) as [string, string][];
 
+  // 清理采集站简介里自带的原始 HTML 标签（如 <p>&nbsp;...</p>）
+  const cleanDesc = info?.desc
+    ? info.desc
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/\s+/g, ' ')
+        .trim()
+    : '';
+
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-end sm:items-start justify-center sm:overflow-y-auto bg-black/80 sm:py-10 px-0 sm:px-4 animate-fade-in"
+      className="fixed top-0 right-0 bottom-0 left-0 z-[60] flex items-end sm:items-start justify-center sm:overflow-y-auto bg-black/80 sm:py-10 px-0 sm:px-4 animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -234,15 +247,13 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                     mode={store.imageProxyMode}
                     customProxy={store.customImageProxy}
                     alt={item.name}
-                    // self-start 不能省：这一行是 flex（默认 align-items: stretch），
-                    // 少了它海报会被信息列的高度拉变形，aspect-[2/3] 让位给拉伸高度，
-                    // 手机与桌面同样中招（原实现的 self-center sm:self-start 就是干这个的）。
-                    className="w-20 sm:w-32 aspect-[2/3] object-cover rounded-lg bg-chip shrink-0 self-start"
+                    // 显式宽高替代 aspect-[2/3]，防止老旧 Chromium WebView（<87）padding-top:150% 按父 flex 宽度撑出 800px 超长海报把播放按钮顶出屏幕
+                    className="w-24 h-36 sm:w-32 sm:h-48 object-cover rounded-lg bg-chip shrink-0 self-start"
                     loading="eager"
                     onExhausted={() => setPosterFailed(true)}
                   />
                 )}
-                <div className="min-w-0 space-y-3">
+                <div className="min-w-0 flex-1 space-y-2.5">
                   {metaRows.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
                       {metaRows.map(([k, v]) => (
@@ -253,8 +264,21 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                       ))}
                     </div>
                   )}
-                  {info?.desc && (
-                    <p className="text-sm text-muted leading-relaxed line-clamp-3">{info.desc}</p>
+                  {cleanDesc && (
+                    <p className="text-sm text-muted leading-relaxed line-clamp-3">{cleanDesc}</p>
+                  )}
+                  {episodes.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        data-tv-focus="1"
+                        data-tv-first-ep="1"
+                        onClick={() => play(episodes[0])}
+                        className="btn-primary px-5 py-2 text-sm font-bold"
+                      >
+                        ▶ 立即播放{episodes.length > 1 ? `（${list.named ? list.labels[episodes[0]] : `第${episodes[0] + 1}集`}）` : ''}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -288,12 +312,11 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                     'grid gap-2 max-h-[40vh] overflow-y-auto scrollbar-thin pr-1',
                     list.named ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-4 sm:grid-cols-5 md:grid-cols-7'
                   )}>
-                    {episodes.map((realIndex, i) => {
+                    {episodes.map((realIndex) => {
                       return (
                         <button
                           key={realIndex}
                           data-tv-focus="1"
-                          data-tv-first-ep={i === 0 ? '1' : undefined}
                           title={list.names[realIndex]}
                           className={list.named
                             ? 'bg-chip hover:bg-chip-hover rounded-lg p-2 text-sm text-left break-words'

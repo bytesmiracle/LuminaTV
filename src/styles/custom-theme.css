@@ -150,6 +150,11 @@ html[data-tv='1'] body {
   color: #f5f2ed !important;
 }
 
+/* TV 全屏播放页（/watch/、/player-pop/）隐藏左侧导航栏时同步清零左侧留白 */
+html[data-tv='1'][data-tv-full='1'] body {
+  padding-left: 0 !important;
+}
+
 html[data-tv='1'] *,
 html[data-tv='1'] *::before,
 html[data-tv='1'] *::after {
@@ -254,6 +259,26 @@ html[data-tv='1'] .card:focus-visible::after {
 html[data-tv='1'] .grid.xl\:grid-cols-7 {
   grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
   gap: 1rem !important;
+}
+
+/* 老旧 Android TV WebView（Chromium < 87）不支持 CSS logical shorthand `inset: 0`，
+ * 导致全站 fixed inset-0（全屏播放器、详情弹窗、抽屉）与 absolute inset-0（海报遮罩）高度塌陷为 0！
+ * 统一回退到物理方向属性 top/right/bottom/left。 */
+@supports not (inset: 0) {
+  .inset-0 {
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+  }
+  .inset-x-0 {
+    left: 0 !important;
+    right: 0 !important;
+  }
+  .inset-y-0 {
+    top: 0 !important;
+    bottom: 0 !important;
+  }
 }
 
 /* 老旧 Android TV WebView（Chromium 66~87）不支持 CSS aspect-ratio，回退经典 padding-top 撑开海报与视频比例 */

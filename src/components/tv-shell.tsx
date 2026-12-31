@@ -54,7 +54,7 @@ const TV_NAV_ITEMS: Array<{
 }> = [
   { id: 'home', label: '精选首页', href: '/', icon: 'home' },
   { id: 'live', label: '电视直播', href: '/live', icon: 'bolt', badge: 'LIVE' },
-  { id: 'recap', label: '剧集速看', href: '/?tab=discover&cat=__recap__', matchCat: '__recap__', icon: 'clock', badge: '全集' },
+  { id: 'commentary', label: '电影解说', href: '/?tab=discover&cat=__commentary__', matchCat: '__commentary__', icon: 'clock', badge: '解说' },
   { id: 'movie', label: '热门电影', href: '/?tab=discover&cat=%E7%94%B5%E5%BD%B1', matchCat: '电影', icon: 'search' },
   { id: 'tv', label: '热门剧集', href: '/?tab=discover&cat=%E7%94%B5%E8%A7%86%E5%89%A7', matchCat: '电视剧', icon: 'filter' },
   { id: 'shorts', label: '短剧大厅', href: '/shorts', icon: 'bolt' },
@@ -204,8 +204,24 @@ export function TvShell() {
     return () => clearTimeout(t);
   }, [tvActive, pathname]);
 
+  // 静态导出（Android APK）会带尾部斜杠（/watch/、/live/ 等），统一归一后再做路由判断
+  const normPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   // 播放器独立页面不渲染左侧 TV 导航栏，保持全屏沉浸
-  const hideRail = pathname === '/watch' || pathname === '/player-pop';
+  const hideRail = normPath === '/watch' || normPath === '/player-pop';
+
+  // 同步全屏状态到 html[data-tv-full]，确保播放器页清零 body 的 padding-left
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (tvActive && hideRail) {
+      document.documentElement.dataset.tvFull = '1';
+    } else {
+      delete document.documentElement.dataset.tvFull;
+    }
+    return () => {
+      delete document.documentElement.dataset.tvFull;
+    };
+  }, [tvActive, hideRail]);
+
   if (!tvActive) return null;
 
   const exitTvMode = () => {
@@ -248,9 +264,9 @@ export function TvShell() {
               data-tv-focus="1"
               onClick={() => {
                 const defaultScope: TvSearchScope =
-                  pathname === '/live'
+                  normPath === '/live'
                     ? 'live'
-                    : pathname === '/music'
+                    : normPath === '/music'
                       ? 'music'
                       : currentCat === '__recap__'
                         ? 'recap'
@@ -267,10 +283,10 @@ export function TvShell() {
             </button>
             {TV_NAV_ITEMS.map((item) => {
               const isActive = item.matchCat
-                ? pathname === '/' && currentTab === 'discover' && currentCat === item.matchCat
+                ? normPath === '/' && currentTab === 'discover' && currentCat === item.matchCat
                 : item.href === '/'
-                  ? pathname === '/' && currentTab !== 'discover'
-                  : pathname === item.href;
+                  ? normPath === '/' && currentTab !== 'discover'
+                  : normPath === item.href;
               return (
                 <button
                   key={item.id}

@@ -976,8 +976,8 @@ function WatchContent() {
       className={cn(
         'outline-none focus:outline-none',
         standaloneWin || tvActive
-          ? 'fixed inset-0 z-50 flex flex-col bg-black overflow-hidden'
-          : 'fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-black/82 backdrop-blur-md animate-fade-in'
+          ? 'fixed top-0 right-0 bottom-0 left-0 w-screen h-screen z-50 flex flex-col bg-black overflow-hidden'
+          : 'fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-black/82 backdrop-blur-md animate-fade-in'
       )}
       onClick={(e) => {
         if (!standaloneWin && !tvActive && e.target === e.currentTarget) {
