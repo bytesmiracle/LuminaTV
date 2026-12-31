@@ -2829,7 +2829,7 @@ export default function MusicPage() {
       {/* 居中高清 MV 影院弹窗（点击背景遮罩或按 Esc 自动缩成悬浮小窗） */}
       {activeMv && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-6 overscroll-contain"
+          className="fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-6 overscroll-contain"
           onClick={minimizeMvToFloating}
         >
           <div
