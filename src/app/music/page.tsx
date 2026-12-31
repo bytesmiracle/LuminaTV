@@ -6,6 +6,7 @@ import { MV_RESTORE_EVENT } from '@/lib/mini-player';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
+import { MusicSpectrum } from '@/components/music-spectrum';
 import { useBodyScrollLock, useFocusTrap } from '@/components/use-focus-trap';
 import type { MusicAlbum, MusicMvDetail, MusicMvItem } from '@/lib/types';
 import { inspectLxScript, resolveTrackWithLxScript, testLxScript } from '@/lib/lx-runner';
@@ -2577,7 +2578,12 @@ export default function MusicPage() {
                         <MusicCoverImg src={buildCoverProxy(t)} alt={t.name} className="w-full h-full object-cover" />
                       </div>
 
-                      <div className="min-w-0 flex-1">
+                      <div
+                        className={cn(
+                          'min-w-0',
+                          isCurrent ? 'flex-1 sm:flex-none sm:w-[220px] md:w-[260px]' : 'flex-1'
+                        )}
+                      >
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={cn(
@@ -2621,6 +2627,16 @@ export default function MusicPage() {
                           {t.album && <span className="truncate min-w-0">· {t.album}</span>}
                         </div>
                       </div>
+
+                      {isCurrent && (
+                        <MusicSpectrum
+                          playing={playing}
+                          variant="wide"
+                          bars={40}
+                          allowThemeToggle
+                          className="hidden sm:block flex-1 min-w-[160px] max-w-[540px] h-9 mx-3 opacity-90"
+                        />
+                      )}
 
                       <div
                         className="shrink-0 flex items-center gap-1"
