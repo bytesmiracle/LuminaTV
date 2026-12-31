@@ -174,20 +174,27 @@ export function useAudioSpectrumPublisher(
         const node = ensureAnalyser(audio);
         if (node) {
           node.analyser.getByteFrequencyData(node.freqBuf);
-          const srcLen = node.freqBuf.length; // 128 bins
+          const srcLen = node.freqBuf.length; // 128 bins (~0..22kHz)
+          // 只取人耳最活跃的音乐频段（bins 1..54，约 170Hz..9.3kHz），跳过直流和几乎无能量的超高频
+          const usableEnd = Math.min(srcLen, 54);
           let maxVal = 0;
+          // 粉红噪声/真实音乐天然低频能量大、高频能量小；
+          // 1) 做高频增益倾斜补偿（左低频略压 0.78x，右高频渐增至 1.85x）
+          // 2) 用对称折叠+错位交错映射，让左、中、右全宽都有真实起伏的峰谷，不会左高右低
           for (let i = 0; i < BIN_COUNT; i++) {
-            const t0 = i / BIN_COUNT;
-            const t1 = (i + 1) / BIN_COUNT;
-            const lo = Math.min(srcLen - 1, Math.floor(Math.pow(t0, 1.35) * (srcLen * 0.78)));
-            const hi = Math.max(lo + 1, Math.min(srcLen, Math.ceil(Math.pow(t1, 1.35) * (srcLen * 0.78))));
-            let peak = 0;
-            for (let k = lo; k < hi; k++) {
-              if (node.freqBuf[k] > peak) peak = node.freqBuf[k];
-            }
-            const norm = Math.min(1, (peak / 255) * 1.15);
-            if (norm > maxVal) maxVal = norm;
-            liveBins[i] = liveBins[i] * 0.28 + norm * 0.72;
+            // 将全宽映射到活跃频段：从中间向两侧展开并微错位，避免机械镜像
+            const distFromCenter = Math.abs((i + 0.5) / BIN_COUNT - 0.5) * 2; // 0(中) -> 1(两侧)
+            const sideJitter = (i % 2 === 0 ? 0.04 : -0.03) * (1 - distFromCenter * 0.5);
+            const u = Math.max(0, Math.min(0.999, distFromCenter + sideJitter));
+            const idx = 1 + Math.floor(Math.pow(u, 1.25) * (usableEnd - 2));
+            const idx2 = Math.min(usableEnd - 1, idx + 1);
+            const raw = Math.max(node.freqBuf[idx], node.freqBuf[idx2] * 0.92) / 255;
+            // 高频倾斜补偿 + 动态对比度拉伸（谷更低、峰更明显）
+            const tilt = 0.78 + u * 1.15;
+            const boosted = Math.min(1, raw * tilt);
+            const shaped = Math.pow(boosted, 1.32);
+            if (shaped > maxVal) maxVal = shaped;
+            liveBins[i] = liveBins[i] * 0.3 + shaped * 0.7;
           }
           if (maxVal > 0.015) {
             hasRealEnergy = true;
