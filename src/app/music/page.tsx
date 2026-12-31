@@ -1124,7 +1124,7 @@ export default function MusicPage() {
     const tvTabs: ChartTab[] = [
       'hot', 'soar', 'new', 'douyin', 'rap', 'electronic', 'dance', 'guofeng',
       'chinese', 'cantonese', 'west', 'jp', 'kr',
-      'mv', 'podcast', 'radio', 'favorites',
+      'mv', ...(IS_ANDROID_EXPORT ? [] : ['podcast' as const]), 'radio', 'favorites',
     ];
     let activeLyricIdx = -1;
     for (let i = 0; i < lyrics.length; i++) {
@@ -1176,6 +1176,21 @@ export default function MusicPage() {
             >
               {activeTab === 'mv' ? '遥控搜 MV' : '遥控搜歌'}
             </button>
+            {activeTab !== 'mv' && (
+              <button
+                type="button"
+                data-tv-focus="1"
+                onClick={cycleSpectrumStyle}
+                className={cn(
+                  'px-3.5 py-2 rounded-xl text-sm font-medium border',
+                  spectrumStyle !== 'off'
+                    ? 'bg-accent/15 border-accent/40 text-accent'
+                    : 'bg-chip border-line text-muted'
+                )}
+              >
+                动效 · {spectrumLabel}
+              </button>
+            )}
             {activeTab !== 'mv' && tracks.length > 0 && (
               <button
                 type="button"
@@ -1314,9 +1329,9 @@ export default function MusicPage() {
             </div>
           </div>
         ) : (
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-0 overflow-hidden">
-          {/* 左侧：100% 铺满视口高度的大行距歌单 */}
-          <div className="lg:col-span-7 h-full min-h-0 bg-surface-raised/50 border border-line/70 rounded-2xl p-4 overflow-y-auto space-y-1.5">
+        <div className="flex-1 flex flex-row gap-5 min-h-0 overflow-hidden">
+          {/* 左侧：100% 锁定视口高度的大行距歌单（用 flex 替代 CSS Grid 防止 Chromium <87 把右侧歌词与播控撑出屏幕） */}
+          <div className="flex-[7] min-w-0 h-full min-h-0 bg-surface-raised/50 border border-line/70 rounded-2xl p-4 overflow-y-auto space-y-1.5">
             {loading && tracks.length === 0 ? (
               <LoadingState />
             ) : tracks.length === 0 ? (
@@ -1331,7 +1346,7 @@ export default function MusicPage() {
                     data-tv-focus="1"
                     onClick={() => playTrack(t, tracks, idx)}
                     className={cn(
-                      'w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl text-left transition-all',
+                      'relative overflow-hidden w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl text-left transition-all',
                       isCur
                         ? 'bg-accent text-on-accent font-semibold shadow-md'
                         : 'bg-surface/60 hover:bg-chip text-content'
@@ -1357,12 +1372,17 @@ export default function MusicPage() {
             )}
           </div>
 
-          {/* 右侧：客厅大屏封面 + 同步大号歌词 + 遥控播控 */}
-          <div className="lg:col-span-5 bg-surface-raised/60 border border-line/70 rounded-2xl p-6 flex flex-col items-center justify-between gap-5">
+          {/* 右侧：客厅大屏封面 + 同步大号歌词 + 遥控播控 + 全宽底部音频律动频谱 */}
+          <div className="relative overflow-hidden flex-[5] min-w-0 h-full min-h-0 bg-surface-raised/60 border border-line/70 rounded-2xl p-5 flex flex-col items-center justify-between gap-3">
+            {currentTrack && spectrumStyle !== 'off' && (
+              <div className="absolute left-0 right-0 bottom-0 h-32 pointer-events-none overflow-hidden opacity-45">
+                <MusicSpectrum playing={playing} bars={44} />
+              </div>
+            )}
             {currentTrack ? (
               <>
-                <div className="flex flex-col items-center text-center gap-3 w-full">
-                  <div className="w-40 h-40 rounded-2xl bg-chip border border-line/70 overflow-hidden shadow-2xl flex items-center justify-center">
+                <div className="relative z-10 shrink-0 flex flex-col items-center text-center gap-2.5 w-full">
+                  <div className="w-32 h-32 rounded-2xl bg-chip border border-line/70 overflow-hidden shadow-2xl flex items-center justify-center">
                     {tvCover ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={tvCover} alt={currentTrack.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
@@ -1371,24 +1391,24 @@ export default function MusicPage() {
                     )}
                   </div>
                   <div className="w-full">
-                    <h2 className="text-xl font-bold text-content truncate">{currentTrack.name}</h2>
-                    <p className="text-sm text-faint truncate mt-1">{currentTrack.artist}</p>
+                    <h2 className="text-lg font-bold text-content truncate">{currentTrack.name}</h2>
+                    <p className="text-xs text-faint truncate mt-0.5">{currentTrack.artist}</p>
                   </div>
                 </div>
 
                 {/* 大号同步滚动歌词 */}
-                <div className="w-full flex-1 flex flex-col items-center justify-center gap-2 py-2 min-h-[180px] text-center">
+                <div className="relative z-10 w-full flex-1 min-h-0 overflow-hidden flex flex-col items-center justify-center gap-1.5 py-1 text-center">
                   {visibleLyrics.length > 0 ? (
-                    visibleLyrics.map((line, i) => {
+                    visibleLyrics.slice(0, 5).map((line, i) => {
                       const realIdx = Math.max(0, activeLyricIdx - 2) + i;
                       const isCurLine = realIdx === activeLyricIdx;
                       return (
                         <p
                           key={`${line.time}-${i}`}
                           className={cn(
-                            'transition-all duration-200 px-2',
+                            'w-full truncate px-2 transition-all duration-200',
                             isCurLine
-                              ? 'text-xl font-bold text-accent scale-105'
+                              ? 'text-lg font-bold text-accent'
                               : 'text-sm text-faint/80'
                           )}
                         >
@@ -1402,7 +1422,7 @@ export default function MusicPage() {
                 </div>
 
                 {/* 进度条 + 遥控大播控按钮 */}
-                <div className="w-full space-y-3">
+                <div className="relative z-10 shrink-0 w-full space-y-2.5">
                   <div className="flex items-center gap-3 text-xs text-faint tabular-nums">
                     <span>{formatTime(currentTime)}</span>
                     <div className="flex-1 h-1.5 rounded-full bg-chip overflow-hidden">
@@ -1413,12 +1433,12 @@ export default function MusicPage() {
                     </div>
                     <span>{formatTime(duration)}</span>
                   </div>
-                  <div className="flex items-center justify-center gap-4">
+                  <div className="flex items-center justify-center gap-3">
                     <button
                       type="button"
                       data-tv-focus="1"
                       onClick={playPrev}
-                      className="px-5 py-2.5 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+                      className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
                     >
                       上一首
                     </button>
@@ -1426,7 +1446,7 @@ export default function MusicPage() {
                       type="button"
                       data-tv-focus="1"
                       onClick={() => setPlaying(!playing)}
-                      className="px-7 py-2.5 rounded-xl bg-accent text-on-accent text-base font-bold shadow-lg"
+                      className="px-6 py-2 rounded-xl bg-accent text-on-accent text-sm font-bold shadow-lg"
                     >
                       {playing ? '暂停' : '播放'}
                     </button>
@@ -1434,7 +1454,7 @@ export default function MusicPage() {
                       type="button"
                       data-tv-focus="1"
                       onClick={playNext}
-                      className="px-5 py-2.5 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
+                      className="px-4 py-2 rounded-xl bg-chip hover:bg-chip-hover text-content text-sm font-medium"
                     >
                       下一首
                     </button>
@@ -1442,10 +1462,10 @@ export default function MusicPage() {
                 </div>
               </>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 text-faint">
+              <div className="relative z-10 flex-1 flex flex-col items-center justify-center text-center gap-2 text-faint">
                 <span className="text-5xl text-accent/60">♪</span>
                 <p className="text-base text-content font-medium">选择左侧任意歌曲开始播放</p>
-                <p className="text-xs">支持客厅大屏同步歌词与连续播控</p>
+                <p className="text-xs">支持客厅大屏同步歌词、律动频谱与连续播控</p>
               </div>
             )}
           </div>

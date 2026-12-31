@@ -398,14 +398,14 @@ public final class MusicApiHandler {
     private static JSONArray fetchKugouRank(String rankId) {
         JSONArray out = new JSONArray();
         try {
-            String api = "https://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=50&area_code=1&page=1&rankid="
-                    + rankId + "&with_res_tag=0";
+            // 与 PC 端完全一致：mobilecdn.kugou.com 仅 HTTP 证书有效（HTTPS 会触发 TLS 握手失败导致误回退旧网易云榜）
+            String api = "http://mobilecdn.kugou.com/api/v3/rank/song?rankid="
+                    + rankId + "&page=1&pagesize=50&plat=0&version=9108";
             String txt = HttpClientHelper.fetchText(
                     api,
                     HttpClientHelper.headersOf(
-                            "User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
-                            "Referer", "https://www.kugou.com/"),
-                    6000);
+                            "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+                    7500);
             JSONObject data = new JSONObject(txt).optJSONObject("data");
             JSONArray info = data != null ? data.optJSONArray("info") : null;
             if (info == null) return out;
@@ -414,24 +414,32 @@ public final class MusicApiHandler {
                 JSONObject s = info.optJSONObject(i);
                 if (s == null) continue;
                 String filename = s.optString("filename", "").trim();
+                String songname = s.optString("songname", "").trim();
                 String hash = s.optString("hash", "").trim();
-                if (filename.isEmpty() || hash.isEmpty()) continue;
-                String artist = "群星";
-                String name = filename;
-                int sep = filename.indexOf(" - ");
+                if (filename.isEmpty() && songname.isEmpty()) continue;
+                String raw = !filename.isEmpty() ? filename : songname;
+                String artist = "未知歌手";
+                String name = raw;
+                int sep = raw.indexOf(" - ");
                 if (sep > 0) {
-                    artist = filename.substring(0, sep).trim();
-                    name = filename.substring(sep + 3).trim();
+                    artist = raw.substring(0, sep).trim();
+                    name = !songname.isEmpty() ? songname : raw.substring(sep + 3).trim();
+                } else if (!songname.isEmpty()) {
+                    name = songname;
                 }
                 String cover = s.optString("album_sizable_cover", "");
+                if (cover.isEmpty()) {
+                    JSONObject tp = s.optJSONObject("trans_param");
+                    if (tp != null) cover = tp.optString("union_cover", "");
+                }
                 if (!cover.isEmpty()) {
-                    cover = cover.replace("{size}", "400").replace("http://", "https://");
+                    cover = upgradeHttps(cover.replace("{size}", "400"));
                 }
                 JSONObject t = new JSONObject();
-                t.put("id", "kg_" + hash);
+                t.put("id", !hash.isEmpty() ? hash : ("kugou_dy_" + rankId + "_" + i));
                 t.put("name", name);
                 t.put("artist", artist);
-                t.put("album", s.optString("remark", ""));
+                t.put("album", s.optString("remark", "酷狗抖音热歌榜").trim());
                 t.put("source", "kugou");
                 if (!cover.isEmpty()) t.put("coverUrl", cover);
                 out.put(t);
