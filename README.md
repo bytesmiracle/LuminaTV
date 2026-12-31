@@ -95,7 +95,20 @@
 > xattr -cr /Applications/LuminaTV.app && open /Applications/LuminaTV.app
 > ```
 
-### 2. 源码运行
+### 2. Docker 部署（NAS / Linux 服务器）
+
+提供 `linux/amd64` 与 `linux/arm64` 多架构镜像（内置源库与 `ffmpeg`）：
+
+```bash
+docker run -d --name luminatv \
+  -p 2026:8080 \
+  -e PASSWORD=你的管理密码 \
+  -e AUTH_SCOPE=settings \
+  --restart unless-stopped \
+  ghcr.io/bytesmiracle/luminatv:latest
+```
+
+### 3. 源码运行
 
 ```bash
 git clone https://github.com/bytesmiracle/LuminaTV.git

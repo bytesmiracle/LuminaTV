@@ -550,7 +550,7 @@ public final class ExtraMediaApiHandler {
                     6000);
             JSONObject rel = new JSONObject(txt);
             String tag = rel.optString("tag_name", "").replaceFirst("^v", "");
-            boolean newer = !tag.isEmpty() && compareVersions(tag, "1.2.12") > 0;
+            boolean newer = !tag.isEmpty() && compareVersions(tag, "1.2.13") > 0;
             String apkUrl = "";
             JSONArray assets = rel.optJSONArray("assets");
             if (assets != null) {
@@ -564,14 +564,14 @@ public final class ExtraMediaApiHandler {
             }
             JSONObject out = new JSONObject();
             out.put("updateAvailable", newer && !apkUrl.isEmpty());
-            out.put("currentVersion", "1.2.12");
-            out.put("latestVersion", tag.isEmpty() ? "1.2.12" : tag);
+            out.put("currentVersion", "1.2.13");
+            out.put("latestVersion", tag.isEmpty() ? "1.2.13" : tag);
             if (!apkUrl.isEmpty()) out.put("downloadUrl", apkUrl);
             String json = out.toString();
             JSON_CACHE.put(cacheKey, json, 1800_000L);
             return json;
         } catch (Exception e) {
-            return "{\"updateAvailable\":false,\"currentVersion\":\"1.2.12\"}";
+            return "{\"updateAvailable\":false,\"currentVersion\":\"1.2.13\"}";
         }
     }
 

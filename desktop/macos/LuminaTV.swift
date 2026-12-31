@@ -380,7 +380,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
             backing: .buffered,
             defer: false
         )
-        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.12"
+        let appVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.13"
         win.title = "\(APP_NAME)  v\(appVer)"
         win.minSize = NSSize(width: 900, height: 600)
         win.isReleasedWhenClosed = false
