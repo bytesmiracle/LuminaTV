@@ -258,7 +258,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
     };
   }, [standalone]);
 
-  // 独立音乐窗口切歌后，反向同步当前播放曲目与索引给主窗口（主界面高亮行实时跟随）
+  // 独立音乐窗口切歌 / 解析封面歌词 / 切换播放态后，反向同步给主窗口（高亮行、侧栏封面与同步歌词实时跟随）
   useEffect(() => {
     if (!standalone || !currentTrack) return;
     if (typeof BroadcastChannel === 'undefined') return;
@@ -267,9 +267,30 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
       type: 'sync-current',
       track: currentTrack,
       currentIndex,
+      resolvedCover,
+      lyrics,
+      playing,
     });
     ch.close();
-  }, [standalone, currentTrack, currentIndex]);
+  }, [standalone, currentTrack, currentIndex, resolvedCover, lyrics, playing]);
+
+  // 独立音乐窗口播放进度节流回传主窗口（供侧栏同步滚动歌词与进度条使用）
+  const lastTimeSyncRef = useRef(0);
+  useEffect(() => {
+    if (!standalone || !currentTrack) return;
+    const now = Date.now();
+    if (now - lastTimeSyncRef.current < 350 && playing) return;
+    lastTimeSyncRef.current = now;
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+    ch.postMessage({
+      type: 'sync-time',
+      currentTime,
+      duration,
+      playing,
+    });
+    ch.close();
+  }, [standalone, currentTrack, currentTime, duration, playing]);
 
   // 独立音乐窗口仅在简洁/完整/歌词展开变化时调整窗口大小，切换置顶不触发位移或重设尺寸
   useEffect(() => {
@@ -304,6 +325,11 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
           type?: string;
           track?: typeof currentTrack;
           currentIndex?: number;
+          resolvedCover?: string | null;
+          lyrics?: typeof lyrics;
+          playing?: boolean;
+          currentTime?: number;
+          duration?: number;
         };
         if (msg?.type === 'popup-alive') {
           setDelegatedToPopup(true);
@@ -313,13 +339,23 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
           // 独立音乐窗已关闭：同步停止主界面残留播放态，防止 auto-popout 立刻把窗口重新弹回来
           useMusicStore.getState().stopAndClose();
         } else if (msg?.type === 'sync-current' && msg.track) {
-          // 独立窗口切歌回传主窗口：同步高亮行与侧栏迷你卡，同时标记已同步避免回环广播
+          // 独立窗口切歌回传主窗口：同步高亮行、侧栏封面、歌词与播放状态，同时标记已同步避免回环广播
           const syncKey = `${msg.track.source}:${msg.track.id}:${msg.currentIndex ?? -1}`;
           lastBroadcastTrackKeyRef.current = syncKey;
+          const prev = useMusicStore.getState();
+          const sameTrack = prev.currentTrack?.id === msg.track.id && prev.currentTrack?.source === msg.track.source;
           useMusicStore.setState({
             currentTrack: msg.track,
-            currentIndex: typeof msg.currentIndex === 'number' ? msg.currentIndex : useMusicStore.getState().currentIndex,
-            playing: true,
+            currentIndex: typeof msg.currentIndex === 'number' ? msg.currentIndex : prev.currentIndex,
+            resolvedCover: msg.resolvedCover ?? (sameTrack ? prev.resolvedCover : undefined),
+            lyrics: Array.isArray(msg.lyrics) ? msg.lyrics : sameTrack ? prev.lyrics : [],
+            playing: typeof msg.playing === 'boolean' ? msg.playing : true,
+          });
+        } else if (msg?.type === 'sync-time') {
+          useMusicStore.setState({
+            currentTime: typeof msg.currentTime === 'number' ? msg.currentTime : useMusicStore.getState().currentTime,
+            duration: typeof msg.duration === 'number' ? msg.duration : useMusicStore.getState().duration,
+            ...(typeof msg.playing === 'boolean' ? { playing: msg.playing } : {}),
           });
         }
       };

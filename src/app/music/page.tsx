@@ -247,6 +247,27 @@ export default function MusicPage() {
 
   const [activePodcastId, setActivePodcastId] = useState<string>(DEFAULT_PODCAST_FEEDS[0].id);
   const [podcastUrlDraft, setPodcastUrlDraft] = useState('');
+  const sidebarLyricsBoxRef = useRef<HTMLDivElement | null>(null);
+  const sidebarActiveLyricRef = useRef<HTMLParagraphElement | null>(null);
+
+  const sidebarActiveLyricIdx = useMemo(() => {
+    if (!lyrics.length) return -1;
+    let idx = -1;
+    for (let i = 0; i < lyrics.length; i++) {
+      if (lyrics[i].time <= currentTime + 0.25) idx = i;
+      else break;
+    }
+    return idx;
+  }, [lyrics, currentTime]);
+
+  useEffect(() => {
+    if (!lyricsOpen || sidebarActiveLyricIdx < 0) return;
+    const box = sidebarLyricsBoxRef.current;
+    const el = sidebarActiveLyricRef.current;
+    if (!box || !el) return;
+    const top = Math.max(0, el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2);
+    box.scrollTo({ top, behavior: 'smooth' });
+  }, [lyricsOpen, sidebarActiveLyricIdx]);
   const allPodcastFeeds: PodcastFeedItem[] = useMemo(
     () => [...customPodcastFeeds, ...DEFAULT_PODCAST_FEEDS],
     [customPodcastFeeds]
@@ -1574,54 +1595,92 @@ export default function MusicPage() {
             </div>
           </div>
 
-          {/* 侧栏底部当前播放迷你卡片（含实时歌词与进度显示） */}
+          {/* 侧栏底部：利用空白空间展开同步滚动歌词 + 当前播放迷你卡片 */}
           {currentTrack && (
-            <div className="mt-4 rounded-xl border border-line/70 bg-card p-2.5 space-y-2">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0">
-                  <MusicCoverImg
-                    src={resolvedCover ? `/api/music/pic?url=${encodeURIComponent(resolvedCover)}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}` : buildCoverProxy(currentTrack)}
-                    alt={currentTrack.name}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-semibold text-content truncate">{currentTrack.name}</p>
-                  <p className="text-xs text-faint truncate">{currentTrack.artist}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setLyricsOpen(!lyricsOpen)}
-                  className={cn(
-                    'shrink-0 text-xs px-2 py-1 rounded-md transition-colors',
-                    lyricsOpen ? 'bg-accent text-on-accent' : 'bg-accent/15 text-accent hover:bg-accent hover:text-white'
-                  )}
-                  title="展开/收起同步歌词"
-                >
-                  歌词
-                </button>
-              </div>
-              {!currentTrack.isRadio && duration > 0 && (
-                <div className="space-y-1">
-                  <div className="h-1 w-full rounded-full bg-chip overflow-hidden">
-                    <div
-                      className="h-full bg-accent rounded-full transition-[width]"
-                      style={{ width: `${Math.min(100, (currentTime / duration) * 100)}%` }}
-                    />
+            <div className="mt-auto pt-4 space-y-2">
+              {lyricsOpen && (
+                <div className="rounded-xl border border-line/70 bg-card/90 overflow-hidden flex flex-col">
+                  <div className="flex items-center justify-between px-3 py-2 border-b border-line/50 text-[11px]">
+                    <span className="font-semibold text-content truncate">同步歌词</span>
+                    <button
+                      type="button"
+                      onClick={() => setLyricsOpen(false)}
+                      className="text-faint hover:text-content transition-colors shrink-0"
+                    >
+                      收起
+                    </button>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
-                    <span className="truncate text-accent/85 max-w-[110px]">
-                      {(() => {
-                        for (let i = lyrics.length - 1; i >= 0; i--) {
-                          if (lyrics[i].time <= currentTime + 0.25) return lyrics[i].text;
-                        }
-                        return '♪ 播放中';
-                      })()}
-                    </span>
-                    <span className="shrink-0">{formatTime(currentTime)} / {formatTime(duration)}</span>
+                  <div
+                    ref={sidebarLyricsBoxRef}
+                    className="relative h-56 overflow-y-auto px-3 py-3 space-y-2 text-center scrollbar-thin"
+                  >
+                    {lyrics.length === 0 ? (
+                      <p className="text-xs text-faint py-16">
+                        {currentTrack.isRadio ? '在线广播电台暂无歌词' : '暂无同步歌词 / 纯音乐'}
+                      </p>
+                    ) : (
+                      lyrics.map((line, i) => (
+                        <p
+                          key={`${line.time}-${i}`}
+                          ref={i === sidebarActiveLyricIdx ? sidebarActiveLyricRef : undefined}
+                          className={cn(
+                            'text-xs leading-relaxed transition-all',
+                            i === sidebarActiveLyricIdx
+                              ? 'text-accent font-semibold scale-[1.02]'
+                              : 'text-muted/70'
+                          )}
+                        >
+                          {line.text}
+                        </p>
+                      ))
+                    )}
                   </div>
                 </div>
               )}
+
+              <div className="rounded-xl border border-line/70 bg-card p-2.5 space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0">
+                    <MusicCoverImg
+                      key={`${currentTrack.source}:${currentTrack.id}:${resolvedCover || currentTrack.coverUrl || ''}`}
+                      src={resolvedCover ? `/api/music/pic?url=${encodeURIComponent(resolvedCover)}&q=${encodeURIComponent(`${currentTrack.name} ${currentTrack.artist}`)}` : buildCoverProxy(currentTrack)}
+                      alt={currentTrack.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-content truncate">{currentTrack.name}</p>
+                    <p className="text-xs text-faint truncate">{currentTrack.artist}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLyricsOpen(!lyricsOpen)}
+                    className={cn(
+                      'shrink-0 text-xs px-2 py-1 rounded-md transition-colors',
+                      lyricsOpen ? 'bg-accent text-on-accent' : 'bg-accent/15 text-accent hover:bg-accent hover:text-white'
+                    )}
+                    title="在左侧栏展开/收起同步歌词"
+                  >
+                    歌词
+                  </button>
+                </div>
+                {!currentTrack.isRadio && duration > 0 && (
+                  <div className="space-y-1">
+                    <div className="h-1 w-full rounded-full bg-chip overflow-hidden">
+                      <div
+                        className="h-full bg-accent rounded-full transition-[width]"
+                        style={{ width: `${Math.min(100, (currentTime / duration) * 100)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
+                      <span className="truncate text-accent/85 max-w-[110px]">
+                        {sidebarActiveLyricIdx >= 0 ? lyrics[sidebarActiveLyricIdx].text : '♪ 播放中'}
+                      </span>
+                      <span className="shrink-0">{formatTime(currentTime)} / {formatTime(duration)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </aside>
