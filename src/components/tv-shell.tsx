@@ -133,6 +133,20 @@ export function TvShell() {
         if (next) {
           e.preventDefault();
           focusElementForTv(next);
+          return;
+        }
+        // 兜底：在右侧内容区最左一列按左键时，顺滑回到左侧导航激活项
+        if (e.key === 'ArrowLeft' && !topDialog) {
+          const rail = document.querySelector<HTMLElement>('[data-tv-rail="1"]');
+          if (rail && !rail.contains(activeEl)) {
+            const activeNav =
+              rail.querySelector<HTMLElement>('[data-tv-rail-active="1"]') ||
+              rail.querySelector<HTMLElement>('button, a');
+            if (activeNav) {
+              e.preventDefault();
+              focusElementForTv(activeNav);
+            }
+          }
         }
         return;
       }
@@ -210,17 +224,17 @@ export function TvShell() {
         <aside
           data-tv-rail="1"
           aria-label="TV 遥控导航"
-          className="fixed left-0 top-0 bottom-0 z-40 w-44 bg-surface/95 backdrop-blur-md border-r border-line/80 flex flex-col py-4 px-2.5 select-none overflow-hidden"
+          className="fixed left-0 top-0 bottom-0 z-40 w-44 bg-[#121117] border-r border-white/10 flex flex-col py-4 px-2.5 select-none overflow-hidden"
         >
-          <div className="flex items-center gap-2.5 px-2.5 pb-3.5 mb-2.5 border-b border-line/60 shrink-0">
-            <span className="w-2.5 h-2.5 rounded-full bg-accent shadow-[0_0_10px_rgba(245,158,11,0.75)] shrink-0" />
+          <div className="flex items-center gap-2.5 px-2.5 pb-3.5 mb-2.5 border-b border-white/10 shrink-0">
+            <span className="w-2.5 h-2.5 rounded-full bg-accent shrink-0" />
             <div className="min-w-0">
-              <div className="text-base font-bold text-content leading-tight truncate">光影 TV</div>
-              <div className="text-xs text-accent/90 font-medium">遥控大屏模式</div>
+              <div className="text-base font-bold text-[#f5f2ed] leading-tight truncate">光影 TV</div>
+              <div className="text-xs text-amber-400 font-medium">遥控大屏模式</div>
             </div>
           </div>
 
-          <nav className="flex-1 min-h-0 space-y-1 overflow-y-auto overflow-x-hidden pr-0.5 scrollbar-none">
+          <nav className="flex-1 min-h-0 space-y-1.5 overflow-y-auto overflow-x-hidden pr-0.5 scrollbar-none">
             <button
               type="button"
               data-tv-focus="1"
@@ -236,7 +250,7 @@ export function TvShell() {
                 setSearchScope(defaultScope);
                 setSearchOpen(true);
               }}
-              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[14px] font-medium text-content/90 bg-chip/70 hover:bg-chip-hover transition-colors outline-none"
+              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[14px] font-medium bg-[#1e1b26] text-[#f5f2ed] border border-white/10 outline-none"
             >
               <span className="flex items-center gap-2.5 min-w-0">
                 <Icon name="search" className="w-4 h-4 shrink-0" />
@@ -257,10 +271,10 @@ export function TvShell() {
                   data-tv-rail-active={isActive ? '1' : undefined}
                   onClick={() => router.push(item.href)}
                   className={cn(
-                    'w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[14px] font-medium transition-colors outline-none',
+                    'w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[14px] font-medium outline-none border',
                     isActive
-                      ? 'bg-accent text-on-accent font-semibold shadow-sm'
-                      : 'text-content/85 hover:bg-chip hover:text-content'
+                      ? 'bg-accent text-[#120e07] border-amber-400 font-bold'
+                      : 'bg-[#1a1822] text-[#f5f2ed] border-white/10'
                   )}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
@@ -271,7 +285,7 @@ export function TvShell() {
                     <span
                       className={cn(
                         'text-[11px] px-1.5 py-0.5 rounded font-semibold shrink-0',
-                        isActive ? 'bg-black/20 text-on-accent' : 'bg-accent/15 text-accent'
+                        isActive ? 'bg-black/20 text-[#120e07]' : 'bg-amber-500/20 text-amber-300'
                       )}
                     >
                       {item.badge}
@@ -282,13 +296,13 @@ export function TvShell() {
             })}
           </nav>
 
-          <div className="pt-3 mt-3 border-t border-line/60 space-y-1">
+          <div className="pt-3 mt-3 border-t border-white/10 space-y-1.5">
             <div className="grid grid-cols-3 gap-1">
               <button
                 type="button"
                 data-tv-focus="1"
                 onClick={() => window.dispatchEvent(new Event('lumina:open-watchlist'))}
-                className="py-2 rounded-lg text-xs text-muted hover:text-content hover:bg-chip transition-colors outline-none"
+                className="py-2 rounded-lg text-xs bg-[#1a1822] text-[#e5e2dc] border border-white/10 outline-none"
                 title="收藏"
               >
                 收藏
@@ -297,7 +311,7 @@ export function TvShell() {
                 type="button"
                 data-tv-focus="1"
                 onClick={() => window.dispatchEvent(new Event('lumina:open-history'))}
-                className="py-2 rounded-lg text-xs text-muted hover:text-content hover:bg-chip transition-colors outline-none"
+                className="py-2 rounded-lg text-xs bg-[#1a1822] text-[#e5e2dc] border border-white/10 outline-none"
                 title="历史"
               >
                 历史
@@ -306,7 +320,7 @@ export function TvShell() {
                 type="button"
                 data-tv-focus="1"
                 onClick={() => window.dispatchEvent(new Event('lumina:open-settings'))}
-                className="py-2 rounded-lg text-xs text-muted hover:text-content hover:bg-chip transition-colors outline-none"
+                className="py-2 rounded-lg text-xs bg-[#1a1822] text-[#e5e2dc] border border-white/10 outline-none"
                 title="设置"
               >
                 设置
@@ -316,7 +330,7 @@ export function TvShell() {
               type="button"
               data-tv-focus="1"
               onClick={exitTvMode}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs text-muted hover:text-content hover:bg-chip transition-colors outline-none"
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs bg-[#1a1822] text-[#d6d3d1] border border-white/10 outline-none"
             >
               <Icon name="close" className="w-3.5 h-3.5 shrink-0" />
               <span>退出 TV 模式</span>
@@ -328,7 +342,7 @@ export function TvShell() {
       {!hideRail && (
         <div
           aria-hidden
-          className="fixed bottom-3 right-4 z-30 pointer-events-none px-3 py-1.5 rounded-full bg-black/75 border border-white/10 text-xs text-white/80 backdrop-blur-sm"
+          className="fixed bottom-3 right-4 z-30 pointer-events-none px-3 py-1.5 rounded-full bg-[#121117]/95 border border-white/15 text-xs text-white/85"
         >
           方向键移动 · OK 确认 · 返回键回左侧导航
         </div>

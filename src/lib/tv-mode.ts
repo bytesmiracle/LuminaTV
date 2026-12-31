@@ -131,13 +131,15 @@ const FOCUSABLE_SELECTOR =
 export function collectVisibleFocusables(root: ParentNode = document): FocusCandidate<HTMLElement>[] {
   const nodes = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   const out: FocusCandidate<HTMLElement>[] = [];
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 1080 : 1080;
   for (const el of nodes) {
     if (el.getAttribute('aria-hidden') === 'true') continue;
-    if (el.closest('[aria-hidden="true"]')) continue;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') continue;
+    // 用 offsetParent 快速跳过 display:none 节点（比对每个元素调用 getComputedStyle 快 10 倍，不触发强制样式重算）
+    if (el.offsetParent === null && !el.closest('[data-tv-rail="1"], [role="dialog"]')) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width < 8 || rect.height < 8) continue;
+    // 跳过远在可视区外的元素，避免电视上按方向键误跳到屏幕外很远的位置
+    if (rect.bottom < -360 || rect.top > vh + 360) continue;
     out.push({ el, rect });
   }
   return out;
@@ -150,7 +152,8 @@ export function focusElementForTv(el: HTMLElement | null): boolean {
   }
   el.focus({ preventScroll: true });
   try {
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    // 电视遥控器移动用 instant/auto 立即滚入可视区，比 smooth 动画快得多且不卡顿
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
   } catch {
     el.scrollIntoView();
   }

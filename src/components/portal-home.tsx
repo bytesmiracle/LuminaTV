@@ -1087,7 +1087,9 @@ function HeroCarousel({
   }, [items, currentIdx, queryClient]);
 
   const media = mediaQuery.data;
-  const effectivePaused = userPaused || tabHidden;
+  const isTv = typeof document !== 'undefined' && document.documentElement.dataset.tv === '1';
+  // TV 大屏模式禁用首页背景 <video> 预告片自动播放与高频轮播，释放电视 GPU/解码器，大幅提升遥控流畅度
+  const effectivePaused = userPaused || tabHidden || isTv;
   const isVideoReady = Boolean(
     !effectivePaused && current && videoReadyId === current.id && videoFailedId !== current.id
   );

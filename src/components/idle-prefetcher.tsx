@@ -85,6 +85,8 @@ export function IdlePrefetcher() {
 
   // 记录用户最近一次交互时间（被动监听，零滚动开销）
   useEffect(() => {
+    // TV 大屏设备 CPU/内存资源紧张，不做后台大规模预热请求，避免拖慢遥控器响应
+    if (typeof document !== 'undefined' && document.documentElement.dataset.tv === '1') return;
     const bump = () => {
       lastActivityRef.current = Date.now();
     };
@@ -100,8 +102,9 @@ export function IdlePrefetcher() {
   }, []);
 
   useEffect(() => {
-    // 播放页优先保证视频带宽，不做后台预热；未鉴权（全站密码模式下）不发无效请求
+    // 播放页与 TV 大屏模式优先保证前台流畅度，不做后台大规模预热；未鉴权时不发无效请求
     if (!checked || !canView || pathname === '/watch') return;
+    if (typeof document !== 'undefined' && document.documentElement.dataset.tv === '1') return;
 
     let cancelled = false;
     let cancelIdle: (() => void) | null = null;

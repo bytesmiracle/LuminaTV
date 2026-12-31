@@ -165,8 +165,9 @@ public class MainActivity extends Activity {
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
         ws.setAllowFileAccess(true);
-        // 本地网关资源均在内存中（<1ms），禁用磁盘缓存避免升级后残留旧 chunk 哈希
-        ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        // 允许海报图片使用磁盘缓存（大幅提升 TV 滑动流畅度）；APK 升级时 onCreate 已清缓存，index.html 服务端也带 no-store
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -486,14 +487,8 @@ public class MainActivity extends Activity {
                 + "if(window.__luminaAndroidInit) return;"
                 + "window.__luminaAndroidInit=true;"
                 + (isTvDevice
-                ? "window.__luminaTv=true;try{window.dispatchEvent(new Event('popstate'));}catch(_){}"
-                + "var st=document.createElement('style');"
-                + "st.textContent='button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:none !important;box-shadow:inset 0 0 0 2px #f59e0b !important;}';"
-                + "document.head.appendChild(st);"
+                ? "window.__luminaTv=true;document.documentElement.dataset.tv='1';try{window.dispatchEvent(new Event('popstate'));}catch(_){}"
                 : "")
-                + "document.addEventListener('focusin',function(e){"
-                + "  try{if(e.target && e.target.scrollIntoView){e.target.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'});}}catch(_){}"
-                + "},true);"
                 + "})();";
         webView.evaluateJavascript(js, null);
     }
@@ -501,6 +496,25 @@ public class MainActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
+        // Android TV 遥控器方向键统一由原生层拦截并直接派发给前端空间导航，
+        // 避免 Android WebView 自带的残缺焦点引擎抢占按键导致方向错乱、卡顿或失焦
+        if (isTvDevice && !inHub && customFullscreenView == null && diagOverlay == null) {
+            String arrowKey = null;
+            if (code == KeyEvent.KEYCODE_DPAD_UP) arrowKey = "ArrowUp";
+            else if (code == KeyEvent.KEYCODE_DPAD_DOWN) arrowKey = "ArrowDown";
+            else if (code == KeyEvent.KEYCODE_DPAD_LEFT) arrowKey = "ArrowLeft";
+            else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) arrowKey = "ArrowRight";
+            if (arrowKey != null) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    final String k = arrowKey;
+                    webView.evaluateJavascript(
+                            "window.dispatchEvent(new KeyboardEvent('keydown',{key:'" + k + "',code:'" + k + "',bubbles:true,cancelable:true}));",
+                            null
+                    );
+                }
+                return true;
+            }
+        }
         // 老旧电视 WebView（Chromium 66~83）常把遥控器 OK 键（DPAD_CENTER）识别为 Unidentified 而非 Enter，统一转为 ENTER
         if (code == KeyEvent.KEYCODE_DPAD_CENTER && !inHub && diagOverlay == null) {
             KeyEvent mapped = new KeyEvent(
