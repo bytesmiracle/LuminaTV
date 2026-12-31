@@ -19,7 +19,7 @@ import {
 } from '@/lib/desktop-window';
 import { useToast } from './toast';
 import { Icon } from './icon';
-import { MusicSpectrum, useAudioSpectrumPublisher } from './music-spectrum';
+import { MusicSpectrum, useAudioSpectrumPublisher, useSpectrumStyle } from './music-spectrum';
 import { cn, formatTime } from '@/lib/utils';
 
 /**
@@ -94,6 +94,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
   });
   const [seekingTime, setSeekingTime] = useState<number | null>(null);
   const [audioBuffering, setAudioBuffering] = useState(false);
+  const { style: spectrumStyle, label: spectrumLabel, cycleStyle: cycleSpectrumStyle } = useSpectrumStyle();
 
   // 实时从 <audio> 采样 FFT 音频频谱，并节流广播给主窗口音乐大厅的当前播放行
   useAudioSpectrumPublisher(audioRef, Boolean(playing && currentTrack && (standalone || !delegatedToPopup)));
@@ -883,8 +884,8 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             standalone ? 'h-full rounded-none border-0 flex items-center' : 'rounded-full shadow-[0_14px_36px_-10px_rgba(0,0,0,0.75)]'
           )}
         >
-          <div className="absolute inset-x-2 bottom-[2px] h-7 pointer-events-none overflow-hidden opacity-25 dark:opacity-30">
-            <MusicSpectrum playing={playing} variant="ambient" bars={28} />
+          <div className="absolute inset-x-0 bottom-0 h-8 pointer-events-none overflow-hidden opacity-30 dark:opacity-35">
+            <MusicSpectrum playing={playing} bars={32} />
           </div>
           <div className="relative z-10 w-full px-2.5 py-2 flex items-center gap-2 min-w-0">
             <button
@@ -1007,8 +1008,8 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               : 'rounded-2xl shadow-[0_18px_45px_-12px_rgba(0,0,0,0.75)]'
           )}
         >
-          <div className="absolute inset-x-2 bottom-0 h-11 pointer-events-none overflow-hidden opacity-25 dark:opacity-30">
-            <MusicSpectrum playing={playing} variant="ambient" bars={40} />
+          <div className="absolute inset-x-0 bottom-0 h-12 pointer-events-none overflow-hidden opacity-30 dark:opacity-35">
+            <MusicSpectrum playing={playing} bars={44} />
           </div>
           <div
             onPointerDown={startDrag}
@@ -1141,6 +1142,19 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               title="展开/收起同步歌词"
             >
               歌词
+            </button>
+            <button
+              type="button"
+              onClick={cycleSpectrumStyle}
+              className={cn(
+                'px-1.5 py-1 rounded-md text-[11px] font-medium transition-colors',
+                spectrumStyle !== 'off'
+                  ? 'bg-accent/15 text-accent hover:bg-accent/25'
+                  : 'bg-chip text-muted hover:text-content hover:bg-hover'
+              )}
+              title={`切换音频动效（当前：${spectrumLabel}）`}
+            >
+              动效
             </button>
             {!isRadio && (
               <button

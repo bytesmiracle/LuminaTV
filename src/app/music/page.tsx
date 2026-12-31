@@ -6,7 +6,7 @@ import { MV_RESTORE_EVENT } from '@/lib/mini-player';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
-import { MusicSpectrum } from '@/components/music-spectrum';
+import { MusicSpectrum, useSpectrumStyle } from '@/components/music-spectrum';
 import { useBodyScrollLock, useFocusTrap } from '@/components/use-focus-trap';
 import type { MusicAlbum, MusicMvDetail, MusicMvItem } from '@/lib/types';
 import { inspectLxScript, resolveTrackWithLxScript, testLxScript } from '@/lib/lx-runner';
@@ -209,6 +209,7 @@ export default function MusicPage() {
   const { toast } = useToast();
   const currentTrack = useMusicStore((s) => s.currentTrack);
   const playing = useMusicStore((s) => s.playing);
+  const { style: spectrumStyle, label: spectrumLabel, cycleStyle: cycleSpectrumStyle } = useSpectrumStyle();
   const resolvedCover = useMusicStore((s) => s.resolvedCover);
   const lyrics = useMusicStore((s) => s.lyrics);
   const currentTime = useMusicStore((s) => s.currentTime);
@@ -2540,7 +2541,22 @@ export default function MusicPage() {
               <h2 className="text-sm font-semibold text-content">
                 {activeQuery ? '搜索结果' : '全部曲目'}
               </h2>
-              <span className="text-xs text-faint tabular-nums">{tracks.length} 首</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={cycleSpectrumStyle}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors',
+                    spectrumStyle !== 'off'
+                      ? 'bg-accent/12 border-accent/40 text-accent hover:bg-accent/20'
+                      : 'bg-chip border-line text-muted hover:text-content'
+                  )}
+                  title="点击切换音乐动效（暖金波浪 / 暖金音柱 / 彩虹音柱 / 经典音响 / 关闭）"
+                >
+                  <span>动效 · {spectrumLabel}</span>
+                </button>
+                <span className="text-xs text-faint tabular-nums">{tracks.length} 首</span>
+              </div>
             </div>
 
             {loading ? (
@@ -2562,11 +2578,16 @@ export default function MusicPage() {
                       key={key}
                       onClick={() => playTrack(t, tracks, idx)}
                       className={cn(
-                        'group flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors',
+                        'relative overflow-hidden group flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors',
                         isCurrent ? 'bg-accent/10' : 'hover:bg-hover/60'
                       )}
                     >
-                      <div className="w-6 text-center shrink-0 text-xs tabular-nums">
+                      {isCurrent && (
+                        <div className="absolute inset-x-0 bottom-0 h-full pointer-events-none overflow-hidden opacity-25 dark:opacity-30">
+                          <MusicSpectrum playing={playing} bars={56} />
+                        </div>
+                      )}
+                      <div className="relative z-10 w-6 text-center shrink-0 text-xs tabular-nums">
                         {isCurrent ? (
                           <span className="text-accent font-bold">{playing ? '▶' : '❚❚'}</span>
                         ) : (
@@ -2574,16 +2595,11 @@ export default function MusicPage() {
                         )}
                       </div>
 
-                      <div className="w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0 border border-line/40">
+                      <div className="relative z-10 w-10 h-10 rounded-lg bg-chip overflow-hidden shrink-0 border border-line/40">
                         <MusicCoverImg src={buildCoverProxy(t)} alt={t.name} className="w-full h-full object-cover" />
                       </div>
 
-                      <div
-                        className={cn(
-                          'min-w-0',
-                          isCurrent ? 'flex-1 sm:flex-none sm:w-[220px] md:w-[260px]' : 'flex-1'
-                        )}
-                      >
+                      <div className="relative z-10 min-w-0 flex-1">
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={cn(
@@ -2628,18 +2644,8 @@ export default function MusicPage() {
                         </div>
                       </div>
 
-                      {isCurrent && (
-                        <MusicSpectrum
-                          playing={playing}
-                          variant="wide"
-                          bars={40}
-                          allowThemeToggle
-                          className="hidden sm:block flex-1 min-w-[160px] max-w-[540px] h-9 mx-3 opacity-90"
-                        />
-                      )}
-
                       <div
-                        className="shrink-0 flex items-center gap-1"
+                        className="relative z-10 shrink-0 flex items-center gap-1"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button

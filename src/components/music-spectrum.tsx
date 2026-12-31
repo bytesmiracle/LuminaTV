@@ -3,37 +3,92 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 
-export type SpectrumTheme = 'gold' | 'rainbow' | 'classic';
+export type SpectrumStyle = 'wave-gold' | 'bars-gold' | 'bars-rainbow' | 'bars-classic' | 'off';
 
 const SPECTRUM_CHANNEL = 'lumina-music-spectrum-v1';
-const THEME_STORAGE_KEY = 'lumina-spectrum-theme-v1';
-const BIN_COUNT = 36;
+const STYLE_STORAGE_KEY = 'lumina-spectrum-style-v2';
+const BIN_COUNT = 44;
 
-export const SPECTRUM_THEME_LABELS: Record<SpectrumTheme, string> = {
-  gold: '光影暖金',
-  rainbow: '彩虹霓虹',
-  classic: '经典音响',
+export const SPECTRUM_STYLE_LABELS: Record<SpectrumStyle, string> = {
+  'wave-gold': '暖金波浪',
+  'bars-gold': '暖金音柱',
+  'bars-rainbow': '彩虹音柱',
+  'bars-classic': '经典音响',
+  off: '已关闭',
 };
 
-const THEME_ORDER: SpectrumTheme[] = ['gold', 'rainbow', 'classic'];
+const STYLE_ORDER: SpectrumStyle[] = ['wave-gold', 'bars-gold', 'bars-rainbow', 'bars-classic', 'off'];
 
-function readSavedTheme(): SpectrumTheme {
-  if (typeof window === 'undefined') return 'gold';
+function readSavedStyle(): SpectrumStyle {
+  if (typeof window === 'undefined') return 'wave-gold';
   try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (raw === 'gold' || raw === 'rainbow' || raw === 'classic') return raw;
+    const raw = localStorage.getItem(STYLE_STORAGE_KEY);
+    if (raw && (STYLE_ORDER as string[]).includes(raw)) return raw as SpectrumStyle;
   } catch {
     /* ignore */
   }
-  return 'gold';
+  return 'wave-gold';
 }
 
-function saveTheme(theme: SpectrumTheme): void {
+function saveStyle(style: SpectrumStyle): void {
   try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
+    localStorage.setItem(STYLE_STORAGE_KEY, style);
   } catch {
     /* ignore */
   }
+}
+
+/** 同窗口共享订阅，保证同一窗口内按钮与画布瞬间同步 */
+const localStyleListeners = new Set<(style: SpectrumStyle) => void>();
+
+export function useSpectrumStyle(): {
+  style: SpectrumStyle;
+  label: string;
+  cycleStyle: () => void;
+} {
+  const [style, setStyle] = useState<SpectrumStyle>(() => readSavedStyle());
+
+  useEffect(() => {
+    const onLocal = (next: SpectrumStyle) => setStyle(next);
+    localStyleListeners.add(onLocal);
+
+    let ch: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        ch = new BroadcastChannel(SPECTRUM_CHANNEL);
+        ch.onmessage = (e: MessageEvent) => {
+          const msg = e.data as { type?: string; style?: SpectrumStyle };
+          if (msg?.type === 'style' && msg.style && STYLE_ORDER.includes(msg.style)) {
+            setStyle(msg.style);
+          }
+        };
+      } catch {
+        ch = null;
+      }
+    }
+    return () => {
+      localStyleListeners.delete(onLocal);
+      ch?.close();
+    };
+  }, []);
+
+  const cycleStyle = useCallback(() => {
+    const cur = readSavedStyle();
+    const next = STYLE_ORDER[(STYLE_ORDER.indexOf(cur) + 1) % STYLE_ORDER.length];
+    saveStyle(next);
+    for (const fn of localStyleListeners) fn(next);
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel(SPECTRUM_CHANNEL);
+        ch.postMessage({ type: 'style', style: next });
+        ch.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
+  return { style, label: SPECTRUM_STYLE_LABELS[style], cycleStyle };
 }
 
 /** 进程内最新频谱帧（供同窗口 60fps 零序列化读取，跨窗口走 BroadcastChannel 同步） */
@@ -65,7 +120,7 @@ function ensureAnalyser(audio: HTMLAudioElement) {
     const source = ctx.createMediaElementSource(audio);
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.78;
+    analyser.smoothingTimeConstant = 0.8;
     analyser.minDecibels = -85;
     analyser.maxDecibels = -18;
     source.connect(analyser);
@@ -121,12 +176,11 @@ export function useAudioSpectrumPublisher(
           node.analyser.getByteFrequencyData(node.freqBuf);
           const srcLen = node.freqBuf.length; // 128 bins
           let maxVal = 0;
-          // 对数加权映射：低/中频占主要视觉宽度，高频不塌陷
           for (let i = 0; i < BIN_COUNT; i++) {
             const t0 = i / BIN_COUNT;
             const t1 = (i + 1) / BIN_COUNT;
-            const lo = Math.min(srcLen - 1, Math.floor(Math.pow(t0, 1.38) * (srcLen * 0.78)));
-            const hi = Math.max(lo + 1, Math.min(srcLen, Math.ceil(Math.pow(t1, 1.38) * (srcLen * 0.78))));
+            const lo = Math.min(srcLen - 1, Math.floor(Math.pow(t0, 1.35) * (srcLen * 0.78)));
+            const hi = Math.max(lo + 1, Math.min(srcLen, Math.ceil(Math.pow(t1, 1.35) * (srcLen * 0.78))));
             let peak = 0;
             for (let k = lo; k < hi; k++) {
               if (node.freqBuf[k] > peak) peak = node.freqBuf[k];
@@ -148,12 +202,12 @@ export function useAudioSpectrumPublisher(
         if (silentFrames > 14 && audio && !audio.paused && !audio.ended) {
           const sec = now * 0.0042;
           for (let i = 0; i < BIN_COUNT; i++) {
-            const centerBias = 1 - Math.abs(i / (BIN_COUNT - 1) - 0.36) * 0.75;
+            const centerBias = 1 - Math.abs(i / (BIN_COUNT - 1) - 0.38) * 0.65;
             const wave =
               0.38 +
-              0.26 * Math.sin(sec * 1.7 + i * 0.52) +
-              0.2 * Math.sin(sec * 2.9 - i * 0.31) +
-              0.14 * Math.cos(sec * 4.3 + i * 0.88);
+              0.26 * Math.sin(sec * 1.7 + i * 0.48) +
+              0.2 * Math.sin(sec * 2.9 - i * 0.28) +
+              0.14 * Math.cos(sec * 4.3 + i * 0.82);
             const target = Math.max(0.08, Math.min(0.92, wave * centerBias));
             liveBins[i] = liveBins[i] * 0.6 + target * 0.4;
           }
@@ -186,68 +240,126 @@ export function useAudioSpectrumPublisher(
   }, [audioRef, playing]);
 }
 
-function segmentColor(theme: SpectrumTheme, barIndex: number, barCount: number, rowRatio: number): string {
-  if (theme === 'classic') {
-    // 经典音响绿 -> 黄 -> 橙 -> 红（图 2 风格）
+function segmentColor(style: SpectrumStyle, barIndex: number, barCount: number, rowRatio: number): string {
+  if (style === 'bars-classic') {
     if (rowRatio < 0.5) return '#22c55e';
     if (rowRatio < 0.74) return '#eab308';
     if (rowRatio < 0.88) return '#f97316';
     return '#ef4444';
   }
-  if (theme === 'rainbow') {
-    // 彩虹霓虹分段频谱（图 3 风格：青 -> 蓝紫 -> 粉红 -> 橙黄 -> 翠绿 -> 青）
+  if (style === 'bars-rainbow') {
     const hue = Math.round((195 + (barIndex / Math.max(1, barCount - 1)) * 280) % 360);
     const light = 54 + Math.round(rowRatio * 14);
     return `hsl(${hue}, 88%, ${light}%)`;
   }
-  // 光影暖金（默认）：琥珀深金 -> 暖橙金 -> 亮金 -> 高光浅金
   if (rowRatio < 0.4) return '#d97706';
   if (rowRatio < 0.72) return '#f59e0b';
   if (rowRatio < 0.9) return '#fbbf24';
   return '#fde68a';
 }
 
-function peakColor(theme: SpectrumTheme, barIndex: number, barCount: number): string {
-  if (theme === 'classic') return '#fef08a';
-  if (theme === 'rainbow') {
-    const hue = Math.round((195 + (barIndex / Math.max(1, barCount - 1)) * 280) % 360);
-    return `hsl(${hue}, 95%, 78%)`;
-  }
-  return '#fef3c7';
+/** 绘制双层丝滑波浪曲线（主波峰 + 次级谐波柔和填充），左右 100% 贯穿 */
+function drawSmoothWave(
+  ctx: CanvasRenderingContext2D,
+  values: Float32Array,
+  cssW: number,
+  cssH: number,
+  now: number
+): void {
+  const n = values.length;
+  if (n < 2) return;
+
+  const drawLayer = (
+    scale: number,
+    phaseShift: number,
+    strokeColor: string,
+    lineWidth: number,
+    fillTop: string,
+    fillBottom: string
+  ) => {
+    const pts: Array<{ x: number; y: number }> = [];
+    const stepX = cssW / (n - 1);
+    const sec = now * 0.0024;
+    for (let i = 0; i < n; i++) {
+      const ripple = 0.06 * Math.sin(sec * 2.2 + i * 0.42 + phaseShift);
+      const amp = Math.max(0.02, Math.min(1, values[i] * scale + ripple));
+      const x = i * stepX;
+      const y = cssH - amp * (cssH * 0.86) - 1;
+      pts.push({ x, y });
+    }
+
+    // 填充渐变区域
+    ctx.beginPath();
+    ctx.moveTo(0, cssH);
+    ctx.lineTo(pts[0].x, pts[0].y);
+    for (let i = 0; i < n - 1; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+      const my = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    ctx.lineTo(pts[n - 1].x, pts[n - 1].y);
+    ctx.lineTo(cssW, cssH);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, 0, 0, cssH);
+    grad.addColorStop(0, fillTop);
+    grad.addColorStop(1, fillBottom);
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // 描边流光曲线
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 0; i < n - 1; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+      const my = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    ctx.lineTo(pts[n - 1].x, pts[n - 1].y);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+  };
+
+  // 后景柔和次波
+  drawLayer(
+    0.72,
+    1.8,
+    'rgba(245, 158, 11, 0.35)',
+    1.2,
+    'rgba(217, 119, 6, 0.24)',
+    'rgba(217, 119, 6, 0.02)'
+  );
+  // 前景高亮暖金主波
+  drawLayer(
+    0.96,
+    0,
+    'rgba(253, 224, 71, 0.82)',
+    1.6,
+    'rgba(251, 191, 36, 0.42)',
+    'rgba(245, 158, 11, 0.04)'
+  );
 }
 
 export interface MusicSpectrumProps {
   playing: boolean;
-  /** ambient: 播放器底部氛围背景；wide: 音乐大厅当前播放行宽屏频谱舞台 */
-  variant: 'ambient' | 'wide';
   bars?: number;
   className?: string;
-  allowThemeToggle?: boolean;
 }
 
-export function MusicSpectrum({
-  playing,
-  variant,
-  bars,
-  className,
-  allowThemeToggle = false,
-}: MusicSpectrumProps) {
+export function MusicSpectrum({ playing, bars = 44, className }: MusicSpectrumProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [theme, setTheme] = useState<SpectrumTheme>(() => readSavedTheme());
-  const themeRef = useRef<SpectrumTheme>(theme);
-  themeRef.current = theme;
+  const { style } = useSpectrumStyle();
+  const styleRef = useRef<SpectrumStyle>(style);
+  styleRef.current = style;
 
-  const barCount = bars ?? (variant === 'wide' ? 36 : 32);
-
-  // 跨窗口同步灯效主题选择
+  // 接收跨窗口实时频谱帧
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     const ch = new BroadcastChannel(SPECTRUM_CHANNEL);
     const onMsg = (e: MessageEvent) => {
-      const msg = e.data as { type?: string; theme?: SpectrumTheme; playing?: boolean; bins?: number[] };
-      if (msg?.type === 'theme' && msg.theme && THEME_ORDER.includes(msg.theme)) {
-        setTheme(msg.theme);
-      } else if (msg?.type === 'spectrum') {
+      const msg = e.data as { type?: string; playing?: boolean; bins?: number[] };
+      if (msg?.type === 'spectrum') {
         livePlaying = Boolean(msg.playing);
         if (Array.isArray(msg.bins) && msg.bins.length > 0) {
           const n = Math.min(BIN_COUNT, msg.bins.length);
@@ -268,36 +380,18 @@ export function MusicSpectrum({
     };
   }, []);
 
-  const cycleTheme = useCallback(
-    (e: React.MouseEvent) => {
-      if (!allowThemeToggle) return;
-      e.stopPropagation();
-      const idx = THEME_ORDER.indexOf(themeRef.current);
-      const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
-      setTheme(next);
-      saveTheme(next);
-      if (typeof BroadcastChannel !== 'undefined') {
-        try {
-          const ch = new BroadcastChannel(SPECTRUM_CHANNEL);
-          ch.postMessage({ type: 'theme', theme: next });
-          ch.close();
-        } catch {
-          /* ignore */
-        }
-      }
-    },
-    [allowThemeToggle]
-  );
-
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const displayed = new Float32Array(barCount);
-    const peaks = new Float32Array(barCount);
-    const peakHold = new Float32Array(barCount);
+    if (style === 'off') {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    const displayed = new Float32Array(bars);
     let rafId = 0;
     let active = true;
 
@@ -316,75 +410,63 @@ export function MusicSpectrum({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
 
+      const curStyle = styleRef.current;
+      if (curStyle === 'off') return;
+
       const isFresh = Date.now() - liveUpdatedAt < 800;
       const shouldPulse = playing && (livePlaying || isFresh);
       let anyVisible = false;
 
-      const gapX = variant === 'wide' ? 3 : 2;
-      const segH = variant === 'wide' ? 3 : 2.5;
-      const gapY = variant === 'wide' ? 1.5 : 1.5;
-      const stepY = segH + gapY;
-      const maxSegs = Math.max(3, Math.floor(cssH / stepY));
-      const colW = Math.max(2, (cssW - gapX * (barCount - 1)) / barCount);
-      const curTheme = themeRef.current;
-
-      for (let i = 0; i < barCount; i++) {
+      for (let i = 0; i < bars; i++) {
         let target = 0;
         if (playing) {
           if (isFresh) {
-            const srcIdx = Math.min(BIN_COUNT - 1, Math.floor((i / barCount) * BIN_COUNT));
+            const srcIdx = Math.min(BIN_COUNT - 1, Math.floor((i / bars) * BIN_COUNT));
             target = liveBins[srcIdx];
           } else {
-            // 尚未收到广播帧前的短暂平滑过渡
             const sec = now * 0.004;
             target = 0.22 + 0.16 * Math.sin(sec * 2.1 + i * 0.45) + 0.12 * Math.cos(sec * 3.3 - i * 0.27);
           }
         }
-
         if (target > displayed[i]) {
           displayed[i] = displayed[i] * 0.35 + target * 0.65;
         } else {
           displayed[i] = Math.max(0, displayed[i] - (playing ? 0.032 : 0.06));
         }
+        if (displayed[i] > 0.008) anyVisible = true;
+      }
 
-        if (displayed[i] >= peaks[i]) {
-          peaks[i] = displayed[i];
-          peakHold[i] = 10;
-        } else if (peakHold[i] > 0) {
-          peakHold[i] -= 1;
-        } else {
-          peaks[i] = Math.max(0, peaks[i] - 0.018);
+      if (curStyle === 'wave-gold') {
+        if (anyVisible) {
+          drawSmoothWave(ctx, displayed, cssW, cssH, now);
         }
+      } else {
+        const gapX = 2;
+        const segH = 2.5;
+        const gapY = 1.5;
+        const stepY = segH + gapY;
+        const maxSegs = Math.max(3, Math.floor(cssH / stepY));
+        const colW = Math.max(2, (cssW - gapX * (bars - 1)) / bars);
 
-        if (displayed[i] > 0.008 || peaks[i] > 0.008) anyVisible = true;
-
-        const x = i * (colW + gapX);
-        const litSegs = Math.round(displayed[i] * maxSegs);
-
-        for (let s = 0; s < litSegs; s++) {
-          const ratio = (s + 1) / maxSegs;
-          const y = cssH - (s + 1) * stepY + gapY;
-          ctx.fillStyle = segmentColor(curTheme, i, barCount, ratio);
-          ctx.fillRect(x, y, colW, segH);
-        }
-
-        // 顶部缓落峰值小点（经典 LED 电平表质感）
-        if (variant === 'wide' && peaks[i] > 0.05) {
-          const peakSeg = Math.min(maxSegs - 1, Math.floor(peaks[i] * maxSegs));
-          const py = cssH - (peakSeg + 1) * stepY + gapY;
-          ctx.fillStyle = peakColor(curTheme, i, barCount);
-          ctx.fillRect(x, py, colW, segH);
+        for (let i = 0; i < bars; i++) {
+          const x = i * (colW + gapX);
+          const litSegs = Math.round(displayed[i] * maxSegs);
+          for (let s = 0; s < litSegs; s++) {
+            const ratio = (s + 1) / maxSegs;
+            const y = cssH - (s + 1) * stepY + gapY;
+            ctx.fillStyle = segmentColor(curStyle, i, bars, ratio);
+            ctx.fillRect(x, y, colW, segH);
+          }
         }
       }
 
-      // 暂停且回落归零或页面隐藏时停帧，0 CPU 占用
       if ((shouldPulse || playing || anyVisible) && !document.hidden) {
         rafId = window.requestAnimationFrame(render);
       }
     };
 
     const onVis = () => {
-      if (!document.hidden && playing) {
+      if (!document.hidden && playing && styleRef.current !== 'off') {
         window.cancelAnimationFrame(rafId);
         rafId = window.requestAnimationFrame(render);
       }
@@ -397,32 +479,15 @@ export function MusicSpectrum({
       document.removeEventListener('visibilitychange', onVis);
       window.cancelAnimationFrame(rafId);
     };
-  }, [playing, barCount, variant]);
+  }, [playing, bars, style]);
 
-  if (variant === 'ambient') {
-    return (
-      <canvas
-        ref={canvasRef}
-        aria-hidden="true"
-        className={cn(
-          'pointer-events-none select-none w-full h-full block',
-          className
-        )}
-      />
-    );
-  }
+  if (style === 'off') return null;
 
   return (
-    <div
-      onClick={cycleTheme}
-      title={allowThemeToggle ? `实时音频频谱（当前：${SPECTRUM_THEME_LABELS[theme]}，点击切换灯效）` : undefined}
-      className={cn(
-        'relative select-none overflow-hidden rounded-lg',
-        allowThemeToggle && 'cursor-pointer hover:opacity-95 transition-opacity',
-        className
-      )}
-    >
-      <canvas ref={canvasRef} className="w-full h-full block" />
-    </div>
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className={cn('pointer-events-none select-none w-full h-full block', className)}
+    />
   );
 }
