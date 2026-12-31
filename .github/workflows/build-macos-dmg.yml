@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & attach DMG (e.g. v1.2.11)'
+        description: 'Release tag to build & attach DMG (e.g. v1.2.12)'
         required: true
-        default: 'v1.2.11'
+        default: 'v1.2.12'
 
 permissions:
   contents: write

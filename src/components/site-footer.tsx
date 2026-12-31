@@ -119,7 +119,7 @@ export function SiteFooter() {
           </a>
         </div>
         <p className="text-center sm:text-right">
-          感谢开源项目 <span className="text-muted font-medium">{BRAND.upstream.name}</span> 启发 · {BRAND.upstream.license}
+          {BRAND.upstream.license}
         </p>
       </div>
     </footer>

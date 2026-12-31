@@ -122,7 +122,7 @@ npm install && npm run build && npm start
 
 ## 🙏 致谢与协议
 
-- **致谢**：本项目基于开源项目 [**LibreTV (LibreSpark/LibreTV)**](https://github.com/LibreSpark/LibreTV) 扩展而来，感谢原作者及所有为本项目提交 PR、反馈问题的社区朋友。
+- **致谢**：感谢开源社区众多优秀项目的支持（包括 Next.js、ArtPlayer、hls.js、mpegts.js、yt-dlp、FFmpeg、LibreTV 等），也感谢所有提交代码、反馈问题和分享源站的社区朋友。
 - **开源协议**：遵循 [**AGPL-3.0**](LICENSE) 协议开源。
 - **免责声明**：本项目仅提供播放器与公开接口聚合功能，不存储、不分发任何音视频内容，请遵守当地法律法规，仅限个人学习与交流使用。
 
