@@ -2,6 +2,18 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  /* 彻底重置老旧 Android / TV WebView 原生 <button> 白底样式，避免全站深色主题下出现白底白字 */
+  button,
+  [type='button'],
+  [type='submit'],
+  [type='reset'] {
+    -webkit-appearance: none;
+    appearance: none;
+    background-color: transparent;
+  }
+}
+
 /*
  * 语义化配色（RGB 三元组，供 Tailwind 以 <alpha-value> 注入透明度）：
  * 深色主题沿用旧版 LibreTV 配色；浅色主题为对应的白底变体。

@@ -8,6 +8,8 @@ import {
   collectVisibleFocusables,
   findNextFocusable,
   focusElementForTv,
+  getCurrentTvFocused,
+  isNativeTvDevice,
   readTvQueryParam,
   resolveTvMode,
   type NavDirection,
@@ -107,7 +109,7 @@ export function TvShell() {
       if (e.defaultPrevented) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      const activeEl = document.activeElement as HTMLElement | null;
+      const activeEl = getCurrentTvFocused() ?? (document.activeElement as HTMLElement | null);
       const isTextInput =
         activeEl &&
         (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
@@ -125,7 +127,10 @@ export function TvShell() {
 
         if (!activeEl || activeEl === document.body || (topDialog && !topDialog.contains(activeEl))) {
           e.preventDefault();
-          focusElementForTv(candidates[0].el);
+          const railActive = !topDialog
+            ? document.querySelector<HTMLElement>('[data-tv-rail="1"] [data-tv-rail-active="1"]')
+            : null;
+          focusElementForTv(railActive ?? candidates[0].el);
           return;
         }
 
@@ -152,10 +157,8 @@ export function TvShell() {
       }
 
       if (e.key === 'Enter' && !isTextInput && activeEl && activeEl !== document.body) {
-        if (activeEl.tagName !== 'A' && activeEl.tagName !== 'BUTTON') {
-          e.preventDefault();
-          activeEl.click();
-        }
+        e.preventDefault();
+        activeEl.click();
         return;
       }
 
@@ -179,20 +182,25 @@ export function TvShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [tvActive]);
 
-  // TV 模式切换页面时自动聚焦内容区第一个可操作元素，避免出现「进页面看不见光标」的盲区
+  // TV 模式进入或切换页面时立即聚焦左侧激活菜单（或首个可操作元素），确保一进页面就能清楚看到高亮光标
   useEffect(() => {
     if (!tvActive) return;
     const t = setTimeout(() => {
-      const activeEl = document.activeElement as HTMLElement | null;
-      if (activeEl && activeEl !== document.body) return;
+      const existing = getCurrentTvFocused();
+      if (existing && existing !== document.body) return;
+      const railActive =
+        document.querySelector<HTMLElement>('[data-tv-rail="1"] [data-tv-rail-active="1"]') ||
+        document.querySelector<HTMLElement>('[data-tv-rail="1"] button');
+      if (railActive) {
+        focusElementForTv(railActive);
+        return;
+      }
       const main = document.querySelector<HTMLElement>('main') ?? document.body;
-      const candidates = collectVisibleFocusables(main).filter(
-        (c) => !c.el.closest('[data-tv-rail="1"]')
-      );
+      const candidates = collectVisibleFocusables(main);
       if (candidates.length > 0) {
         focusElementForTv(candidates[0].el);
       }
-    }, 120);
+    }, 150);
     return () => clearTimeout(t);
   }, [tvActive, pathname]);
 
@@ -326,15 +334,17 @@ export function TvShell() {
                 设置
               </button>
             </div>
-            <button
-              type="button"
-              data-tv-focus="1"
-              onClick={exitTvMode}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs bg-[#1a1822] text-[#d6d3d1] border border-white/10 outline-none"
-            >
-              <Icon name="close" className="w-3.5 h-3.5 shrink-0" />
-              <span>退出 TV 模式</span>
-            </button>
+            {!isNativeTvDevice() && (
+              <button
+                type="button"
+                data-tv-focus="1"
+                onClick={exitTvMode}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs bg-[#1a1822] text-[#d6d3d1] border border-white/10 outline-none"
+              >
+                <Icon name="close" className="w-3.5 h-3.5 shrink-0" />
+                <span>退出 TV 模式</span>
+              </button>
+            )}
           </div>
         </aside>
       )}

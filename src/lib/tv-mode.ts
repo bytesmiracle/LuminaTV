@@ -145,8 +145,33 @@ export function collectVisibleFocusables(root: ParentNode = document): FocusCand
   return out;
 }
 
+let currentTvFocusedEl: HTMLElement | null = null;
+
+export function getCurrentTvFocused(): HTMLElement | null {
+  if (currentTvFocusedEl && document.contains(currentTvFocusedEl)) {
+    return currentTvFocusedEl;
+  }
+  const marked = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('[data-tv-focused="1"]') : null;
+  if (marked) {
+    currentTvFocusedEl = marked;
+    return marked;
+  }
+  return null;
+}
+
 export function focusElementForTv(el: HTMLElement | null): boolean {
   if (!el) return false;
+  if (currentTvFocusedEl && currentTvFocusedEl !== el) {
+    currentTvFocusedEl.removeAttribute('data-tv-focused');
+  }
+  if (typeof document !== 'undefined') {
+    const stale = document.querySelectorAll<HTMLElement>('[data-tv-focused="1"]');
+    for (const node of stale) {
+      if (node !== el) node.removeAttribute('data-tv-focused');
+    }
+  }
+  el.setAttribute('data-tv-focused', '1');
+  currentTvFocusedEl = el;
   if (!el.hasAttribute('tabindex') && el.tabIndex < 0) {
     el.setAttribute('tabindex', '0');
   }

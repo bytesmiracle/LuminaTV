@@ -45,10 +45,18 @@ public final class MusicApiHandler {
 
     static {
         CHART_PLAYLISTS.put("hot", "3778678");
-        CHART_PLAYLISTS.put("douyin", "2250011882");
+        CHART_PLAYLISTS.put("soar", "19723756");
         CHART_PLAYLISTS.put("new", "3779629");
-        CHART_PLAYLISTS.put("classic", "19723756");
+        CHART_PLAYLISTS.put("douyin", "2250011882");
+        CHART_PLAYLISTS.put("rap", "991319590");
+        CHART_PLAYLISTS.put("elec", "1978921795");
+        CHART_PLAYLISTS.put("dj", "1978921795");
+        CHART_PLAYLISTS.put("guofeng", "5059642708");
+        CHART_PLAYLISTS.put("classic", "3778678");
+        CHART_PLAYLISTS.put("cantonese", "71385702");
         CHART_PLAYLISTS.put("west", "2809513713");
+        CHART_PLAYLISTS.put("jp", "5059644681");
+        CHART_PLAYLISTS.put("kr", "745956260");
         CHART_PLAYLISTS.put("jpkr", "5059644681");
 
         AREA_PLAYLISTS.put("内地", "3778678");
@@ -387,12 +395,69 @@ public final class MusicApiHandler {
         return fallback;
     }
 
+    private static JSONArray fetchKugouRank(String rankId) {
+        JSONArray out = new JSONArray();
+        try {
+            String api = "https://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=50&area_code=1&page=1&rankid="
+                    + rankId + "&with_res_tag=0";
+            String txt = HttpClientHelper.fetchText(
+                    api,
+                    HttpClientHelper.headersOf(
+                            "User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
+                            "Referer", "https://www.kugou.com/"),
+                    6000);
+            JSONObject data = new JSONObject(txt).optJSONObject("data");
+            JSONArray info = data != null ? data.optJSONArray("info") : null;
+            if (info == null) return out;
+            int cap = Math.min(50, info.length());
+            for (int i = 0; i < cap; i++) {
+                JSONObject s = info.optJSONObject(i);
+                if (s == null) continue;
+                String filename = s.optString("filename", "").trim();
+                String hash = s.optString("hash", "").trim();
+                if (filename.isEmpty() || hash.isEmpty()) continue;
+                String artist = "群星";
+                String name = filename;
+                int sep = filename.indexOf(" - ");
+                if (sep > 0) {
+                    artist = filename.substring(0, sep).trim();
+                    name = filename.substring(sep + 3).trim();
+                }
+                String cover = s.optString("album_sizable_cover", "");
+                if (!cover.isEmpty()) {
+                    cover = cover.replace("{size}", "400").replace("http://", "https://");
+                }
+                JSONObject t = new JSONObject();
+                t.put("id", "kg_" + hash);
+                t.put("name", name);
+                t.put("artist", artist);
+                t.put("album", s.optString("remark", ""));
+                t.put("source", "kugou");
+                if (!cover.isEmpty()) t.put("coverUrl", cover);
+                out.put(t);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
     public static String handleChart(Map<String, String> params) throws Exception {
         String type = params.containsKey("type") ? params.get("type").trim() : "hot";
         String genre = params.containsKey("genre") ? params.get("genre").trim() : "";
         boolean hasLx = "1".equals(params.get("hasLx"));
         if ("radio".equals(type)) {
             return new JSONObject().put("list", curatedRadioArray()).toString();
+        }
+        if ("douyin".equals(type)) {
+            String cacheKey = "mc:douyin:kg24971";
+            String cached = JSON_CACHE.get(cacheKey);
+            if (cached != null) return cached;
+            JSONArray list = fetchKugouRank("24971");
+            if (list.length() == 0) list = fetchKugouRank("52144");
+            if (list.length() > 0) {
+                String json = new JSONObject().put("list", list).toString();
+                JSON_CACHE.put(cacheKey, json, 900_000L);
+                return json;
+            }
         }
         if ("bilibili".equals(type)) {
             String cacheKey = "mc:bilibili";
