@@ -24,7 +24,8 @@ const SourceManagerDrawer = dynamic(() => import('./source-manager').then((m) =>
 /** 独立子组件读取 URL tab 参数，避免静态页（如 /about）缺少 Suspense 边界 */
 function DiscoverNavLink({ pathname }: { pathname: string }) {
   const sp = useSearchParams();
-  const isDiscover = pathname === '/watch' || (pathname === '/' && sp.get('tab') === 'discover');
+  const norm = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  const isDiscover = norm === '/watch' || (norm === '/' && sp.get('tab') === 'discover');
   return (
     <HeaderLink href="/?tab=discover" active={isDiscover}>
       点播
@@ -35,7 +36,8 @@ function DiscoverNavLink({ pathname }: { pathname: string }) {
 /** 顶部导航：Logo、搜索框（首页外）、历史、设置 */
 export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const router = useRouter();
-  const pathname = usePathname();
+  const rawPathname = usePathname();
+  const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') : rawPathname;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [watchlistOpen, setWatchlistOpen] = useState(false);

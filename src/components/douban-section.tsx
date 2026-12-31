@@ -44,6 +44,8 @@ const PLATFORM_CATEGORY = '__platform__';
 const BILI_HUB_CATEGORY = '__bili__';
 const YOUTUBE_HUB_CATEGORY = '__youtube__';
 
+const IS_ANDROID_EXPORT = process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1';
+
 const CATEGORIES = [
   { label: '电影', value: '电影' },
   { label: '剧集', value: '电视剧' },
@@ -54,8 +56,10 @@ const CATEGORIES = [
   { label: '平台热播', value: PLATFORM_CATEGORY },
   { label: '最新入库', value: LATEST_CATEGORY },
   { label: '影视解说', value: COMMENTARY_CATEGORY },
-  { label: 'B站精选', value: BILI_HUB_CATEGORY },
-  { label: 'YouTube', value: YOUTUBE_HUB_CATEGORY },
+  ...(IS_ANDROID_EXPORT ? [] : [
+    { label: 'B站精选', value: BILI_HUB_CATEGORY },
+    { label: 'YouTube', value: YOUTUBE_HUB_CATEGORY },
+  ]),
 ];
 
 type PlatformId = '腾讯视频' | '爱奇艺' | '优酷' | '芒果TV' | '哔哩哔哩' | 'Netflix';
@@ -200,7 +204,7 @@ function DoubanView({
         : initialCategory || '电影'
   );
   const [commentaryTab, setCommentaryTab] = useState<'drama' | 'movie'>(
-    initialCategory === COMMENTARY_CATEGORY ? 'movie' : 'drama'
+    IS_ANDROID_EXPORT || initialCategory === COMMENTARY_CATEGORY ? 'movie' : 'drama'
   );
   useEffect(() => {
     if (initialCustomCategory) {
@@ -215,7 +219,7 @@ function DoubanView({
     }
     if (initialCategory === RECAP_CATEGORY_ALIAS) {
       setCategory(COMMENTARY_CATEGORY);
-      setCommentaryTab('drama');
+      setCommentaryTab(IS_ANDROID_EXPORT ? 'movie' : 'drama');
       return;
     }
     if (initialCategory === COMMENTARY_CATEGORY) {
@@ -428,7 +432,7 @@ function DoubanView({
         </div>
       )}
 
-      {category === COMMENTARY_CATEGORY && (
+      {category === COMMENTARY_CATEGORY && !IS_ANDROID_EXPORT && (
         <div className="mb-3 inline-flex items-center gap-1 bg-chip rounded-lg p-0.5 text-xs">
           <TypeButton active={commentaryTab === 'drama'} onClick={() => setCommentaryTab('drama')}>
             剧集速看（全集解说）

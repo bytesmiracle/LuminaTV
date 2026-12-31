@@ -47,7 +47,7 @@ export function isStandalonePopup(): boolean {
   const w = getWin();
   if (!w) return false;
   if (w.__luminaPopupId) return true;
-  if (w.location.pathname === '/player-pop') return true;
+  if (w.location.pathname.replace(/\/+$/, '') === '/player-pop') return true;
   try {
     return new URLSearchParams(w.location.search).get('standalone') === '1';
   } catch {

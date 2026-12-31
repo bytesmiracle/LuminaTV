@@ -440,7 +440,7 @@ function LiveContent() {
           aria-modal="true"
           aria-label={`正在播放 ${currentChannel.name}`}
           className={cn(
-            'fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md animate-fade-in',
+            'fixed top-0 right-0 bottom-0 left-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md animate-fade-in',
             tvActive ? 'p-0' : 'p-2 sm:p-4 lg:p-6'
           )}
           onClick={(e) => {

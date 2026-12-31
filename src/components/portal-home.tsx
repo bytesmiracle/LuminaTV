@@ -66,9 +66,11 @@ const SIDEBAR_CHANNELS: Array<{
   { label: '精选首页', icon: 'home' },
   { label: '平台热播', category: '__platform__', icon: 'bolt', badge: '热榜' },
   { label: '最新入库', category: '__latest__', icon: 'bolt', badge: 'NEW' },
-  { label: '剧集速看', category: '__recap__', icon: 'clock', badge: '全集' },
-  { label: 'B站精选', category: '__bili__', icon: 'bolt', badge: 'B站' },
-  { label: 'YouTube', category: '__youtube__', icon: 'bolt', badge: '订阅' },
+  ...(process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1' ? [] : [
+    { label: '剧集速看', category: '__recap__', icon: 'clock' as IconName, badge: '全集' },
+    { label: 'B站精选', category: '__bili__', icon: 'bolt' as IconName, badge: 'B站' },
+    { label: 'YouTube', category: '__youtube__', icon: 'bolt' as IconName, badge: '订阅' },
+  ]),
   { label: '电影解说', category: '__commentary__', icon: 'clock', badge: '速看' },
   { label: '热播电影', category: '电影', icon: 'search' },
   { label: '热门剧集', category: '电视剧', icon: 'filter' },
@@ -261,7 +263,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
     .map((s) => s.key)
     .join(',');
 
-  const recapTrigger = recapInView || bgWarmReady;
+  const recapTrigger = process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' && (recapInView || bgWarmReady);
   const recapQuery = useQuery({
     queryKey: ['portal-drama-recap', yellowFilter],
     queryFn: ({ signal }) =>
@@ -724,8 +726,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           </div>
         )}
 
-        {/* 4.4 楼层：剧集速看（免费免登录一口气看完热剧全集解说） */}
-        {(recapDisplayItems.length > 0 || !recapTrigger || recapQuery.isLoading || recapQuery.isError) && (
+        {/* 4.4 楼层：剧集速看（免费免登录一口气看完热剧全集解说；安卓离线版无 /api/recap 接口自动隐藏） */}
+        {process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' && (recapDisplayItems.length > 0 || !recapTrigger || recapQuery.isLoading || recapQuery.isError) && (
           <div ref={recapRef}>
             <section aria-label="剧集速看">
               <RailHeader

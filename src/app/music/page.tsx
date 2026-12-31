@@ -67,15 +67,17 @@ const REGION_SUB_TABS: ChartTab[] = ['chinese', 'cantonese', 'west', 'jp', 'kr']
 
 type SidebarGroupId = 'ranks' | 'regions' | 'artists' | 'mv' | 'podcast' | 'radio' | 'materials';
 
-/** 左侧「发现音乐」一级菜单（统一 4 字对齐） */
+const IS_ANDROID_EXPORT = process.env.NEXT_PUBLIC_ANDROID_EXPORT === '1';
+
+/** 左侧「发现音乐」一级菜单（统一 4 字对齐；安卓离线模式隐藏未实现的播客与商用素材接口入口） */
 const SIDEBAR_DISCOVER_ITEMS: Array<{ id: SidebarGroupId; label: string; defaultTab: ChartTab }> = [
   { id: 'ranks', label: '音乐榜单', defaultTab: 'hot' },
   { id: 'regions', label: '地区语种', defaultTab: 'chinese' },
   { id: 'artists', label: '歌手专辑', defaultTab: 'artists' },
   { id: 'mv', label: '音乐视频', defaultTab: 'mv' },
-  { id: 'podcast', label: '中文播客', defaultTab: 'podcast' },
+  ...(IS_ANDROID_EXPORT ? [] : [{ id: 'podcast' as const, label: '中文播客', defaultTab: 'podcast' as const }]),
   { id: 'radio', label: '在线电台', defaultTab: 'radio' },
-  { id: 'materials', label: '音效素材', defaultTab: 'materials' },
+  ...(IS_ANDROID_EXPORT ? [] : [{ id: 'materials' as const, label: '音效素材', defaultTab: 'materials' as const }]),
 ];
 
 const isRankTab = (tab: ChartTab) => RANK_SUB_TABS.includes(tab);
@@ -1458,7 +1460,7 @@ export default function MusicPage() {
             role="dialog"
             aria-modal="true"
             aria-label={`正在播放 MV：${activeMv.name}`}
-            className="fixed inset-0 z-50 bg-black flex flex-col outline-none"
+            className="fixed top-0 right-0 bottom-0 left-0 z-50 bg-black flex flex-col outline-none"
           >
             <div className="shrink-0 flex items-center justify-between gap-4 px-6 py-3 bg-gradient-to-b from-black/90 to-black/40 border-b border-white/10">
               <div className="min-w-0">

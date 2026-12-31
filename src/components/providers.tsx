@@ -57,7 +57,7 @@ export function Providers({ children }: { children: ReactNode }) {
     setStandaloneChecked(true);
   }, [pathname]);
 
-  const suppressGlobalChrome = !standaloneChecked || standaloneWin || pathname === '/player-pop';
+  const suppressGlobalChrome = !standaloneChecked || standaloneWin || pathname.startsWith('/player-pop');
 
   // store 配置了 skipHydration：等挂载后再读 localStorage，
   // 保证 hydration 阶段客户端与服务端渲染结果一致。

@@ -1593,7 +1593,7 @@ export default function ShortsPage() {
           role="dialog"
           aria-modal="true"
           aria-label={`正在刷看 ${current.title}`}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md animate-fade-in select-none outline-none"
+          className="fixed top-0 right-0 bottom-0 left-0 z-50 flex flex-col items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md animate-fade-in select-none outline-none"
           onWheel={handleWheel}
           onTouchStart={(e) => {
             pokeShortChrome();

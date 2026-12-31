@@ -1778,7 +1778,7 @@ function WatchContent() {
                 <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin pr-1 space-y-3 text-xs">
                   <div className="flex items-start gap-3">
                     {videoInfo?.cover && !coverFailed && (
-                      <div className="shrink-0 w-20 aspect-[2/3] rounded-lg overflow-hidden bg-chip border border-line/60">
+                      <div className="shrink-0 w-20 h-[120px] rounded-lg overflow-hidden bg-chip border border-line/60">
                         <SmartImage
                           url={videoInfo.cover}
                           mode={store.imageProxyMode}

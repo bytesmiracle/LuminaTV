@@ -488,10 +488,11 @@ function MiniPlayerCard({
   );
 
   const returnToFull = () => {
+    const normPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
     if (session.mode === 'live') {
       const target = session.watchHref;
       onClose();
-      if (pathname === '/live') {
+      if (normPath === '/live') {
         window.dispatchEvent(new CustomEvent(LIVE_RESTORE_EVENT));
       } else {
         router.push(target);
@@ -503,7 +504,7 @@ function MiniPlayerCard({
       const mvId = session.mvId;
       const br = session.mvBr || '1080';
       onClose();
-      if (pathname === '/music') {
+      if (normPath === '/music') {
         window.dispatchEvent(new CustomEvent(MV_RESTORE_EVENT, { detail: { mvId, br, currentTime: cur } }));
       } else {
         router.push(`/music?mv=${encodeURIComponent(mvId)}&br=${encodeURIComponent(br)}&t=${cur}`);
@@ -514,7 +515,7 @@ function MiniPlayerCard({
       const shortsId = session.shortsId;
       const ep = session.shortsEp ?? 0;
       onClose();
-      if (pathname === '/shorts') {
+      if (normPath === '/shorts') {
         window.dispatchEvent(new CustomEvent(SHORTS_RESTORE_EVENT, { detail: { shortsId, ep, currentTime: cur } }));
       } else {
         router.push(`/shorts?short=${encodeURIComponent(shortsId)}&ep=${ep}&t=${cur}`);
@@ -701,18 +702,20 @@ export function GlobalMiniPlayer() {
     if (live) handoff(live);
   }, [vod, live, closeMiniPlayer]);
 
+  const isWatchPage = pathname.startsWith('/watch');
+
   // 回到 /watch 点播播放页时只收起「点播」小窗，不干扰「直播」小窗
   useEffect(() => {
-    if (pathname === '/watch' && vod) {
+    if (isWatchPage && vod) {
       closeMiniPlayer('vod');
     }
-  }, [pathname, vod, closeMiniPlayer]);
+  }, [isWatchPage, vod, closeMiniPlayer]);
 
   if (isDesktopApp() && !isStandalonePopup()) return null;
 
   return (
     <>
-      {vod && pathname !== '/watch' && (
+      {vod && !isWatchPage && (
         <MiniPlayerCard
           session={vod}
           isFront={activeMode === 'vod' || !live}
@@ -723,7 +726,7 @@ export function GlobalMiniPlayer() {
       {live && (
         <MiniPlayerCard
           session={live}
-          isFront={activeMode === 'live' || !vod || pathname === '/watch'}
+          isFront={activeMode === 'live' || !vod || isWatchPage}
           onFocus={() => bringToFront('live')}
           onClose={() => closeMiniPlayer('live')}
         />

@@ -103,7 +103,7 @@ export function IdlePrefetcher() {
 
   useEffect(() => {
     // 播放页与 TV 大屏模式优先保证前台流畅度，不做后台大规模预热；未鉴权时不发无效请求
-    if (!checked || !canView || pathname === '/watch') return;
+    if (!checked || !canView || pathname.startsWith('/watch')) return;
     if (typeof document !== 'undefined' && document.documentElement.dataset.tv === '1') return;
 
     let cancelled = false;
