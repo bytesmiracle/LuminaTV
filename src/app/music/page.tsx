@@ -11,7 +11,7 @@ import { useBodyScrollLock, useFocusTrap } from '@/components/use-focus-trap';
 import type { MusicAlbum, MusicMvDetail, MusicMvItem } from '@/lib/types';
 import { inspectLxScript, resolveTrackWithLxScript, testLxScript } from '@/lib/lx-runner';
 import { useMiniPlayerStore } from '@/lib/mini-player';
-import { isDesktopApp, isStandalonePopup, tryOpenDesktopVodWindow } from '@/lib/desktop-window';
+import { isDesktopApp, isStandalonePopup, MUSIC_SYNC_CHANNEL, tryOpenDesktopVodWindow } from '@/lib/desktop-window';
 import {
   buildMusicChartCacheKey,
   buildMusicMvCacheKey,
@@ -248,7 +248,23 @@ export default function MusicPage() {
   const [activePodcastId, setActivePodcastId] = useState<string>(DEFAULT_PODCAST_FEEDS[0].id);
   const [podcastUrlDraft, setPodcastUrlDraft] = useState('');
   const sidebarLyricsBoxRef = useRef<HTMLDivElement | null>(null);
-  const sidebarActiveLyricRef = useRef<HTMLParagraphElement | null>(null);
+  const sidebarActiveLyricRef = useRef<HTMLButtonElement | null>(null);
+  const [sidebarSeeking, setSidebarSeeking] = useState<number | null>(null);
+
+  const seekMusicTo = useCallback((targetSec: number) => {
+    const dur = useMusicStore.getState().duration;
+    if (!dur || dur <= 0) return;
+    const clamped = Math.max(0, Math.min(dur, targetSec));
+    useMusicStore.getState().setTime(clamped, dur);
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel(MUSIC_SYNC_CHANNEL);
+        ch.postMessage({ type: 'seek', time: clamped });
+        ch.close();
+      } catch { /* ignore */ }
+    }
+    window.dispatchEvent(new CustomEvent('lumina:music-seek', { detail: { time: clamped } }));
+  }, []);
 
   const sidebarActiveLyricIdx = useMemo(() => {
     if (!lyrics.length) return -1;
@@ -1620,18 +1636,21 @@ export default function MusicPage() {
                       </p>
                     ) : (
                       lyrics.map((line, i) => (
-                        <p
+                        <button
                           key={`${line.time}-${i}`}
+                          type="button"
                           ref={i === sidebarActiveLyricIdx ? sidebarActiveLyricRef : undefined}
+                          onClick={() => seekMusicTo(line.time)}
+                          title="点击跳转到这句歌词"
                           className={cn(
-                            'text-xs leading-relaxed transition-all',
+                            'block w-full text-xs leading-relaxed transition-all hover:text-content',
                             i === sidebarActiveLyricIdx
                               ? 'text-accent font-semibold scale-[1.02]'
                               : 'text-muted/70'
                           )}
                         >
                           {line.text}
-                        </p>
+                        </button>
                       ))
                     )}
                   </div>
@@ -1666,18 +1685,49 @@ export default function MusicPage() {
                 </div>
                 {!currentTrack.isRadio && duration > 0 && (
                   <div className="space-y-1">
-                    <div className="h-1 w-full rounded-full bg-chip overflow-hidden">
-                      <div
-                        className="h-full bg-accent rounded-full transition-[width]"
-                        style={{ width: `${Math.min(100, (currentTime / duration) * 100)}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
-                      <span className="truncate text-accent/85 max-w-[110px]">
-                        {sidebarActiveLyricIdx >= 0 ? lyrics[sidebarActiveLyricIdx].text : '♪ 播放中'}
-                      </span>
-                      <span className="shrink-0">{formatTime(currentTime)} / {formatTime(duration)}</span>
-                    </div>
+                    {(() => {
+                      const shownTime = sidebarSeeking ?? currentTime;
+                      const pct = Math.min(100, (shownTime / duration) * 100);
+                      return (
+                        <>
+                          <div className="relative h-3 flex items-center group cursor-pointer" title="点击或拖动调整播放进度">
+                            <div className="w-full h-1 group-hover:h-1.5 rounded-full bg-chip overflow-hidden transition-[height] pointer-events-none">
+                              <div
+                                className="h-full bg-accent rounded-full transition-[width] duration-75"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={duration}
+                              step={0.5}
+                              value={Math.min(duration, shownTime)}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                setSidebarSeeking(val);
+                                seekMusicTo(val);
+                              }}
+                              onPointerUp={() => setSidebarSeeking(null)}
+                              onKeyUp={() => setSidebarSeeking(null)}
+                              onBlur={() => setSidebarSeeking(null)}
+                              aria-label="歌曲播放进度"
+                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                            />
+                            <div
+                              className="pointer-events-none absolute w-2.5 h-2.5 rounded-full bg-white border-2 border-accent shadow -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity"
+                              style={{ left: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
+                            <span className="truncate text-accent/85 max-w-[110px]">
+                              {sidebarActiveLyricIdx >= 0 ? lyrics[sidebarActiveLyricIdx].text : '♪ 播放中'}
+                            </span>
+                            <span className="shrink-0">{formatTime(shownTime)} / {formatTime(duration)}</span>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

@@ -237,12 +237,22 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
         track?: typeof currentTrack;
         queue?: typeof queue;
         currentIndex?: number;
+        time?: number;
       };
       if (msg?.type === 'ping') {
         ch.postMessage({ type: 'popup-alive' });
       } else if (msg?.type === 'play-track' && msg.track) {
         pendingSeekRef.current = null;
         useMusicStore.getState().playTrack(msg.track, msg.queue, msg.currentIndex);
+      } else if (msg?.type === 'seek' && typeof msg.time === 'number' && Number.isFinite(msg.time)) {
+        const el = audioRef.current;
+        if (el && Number.isFinite(el.duration) && el.duration > 0) {
+          const target = Math.max(0, Math.min(el.duration, msg.time));
+          try {
+            el.currentTime = target;
+            setTime(target, el.duration);
+          } catch { /* ignore */ }
+        }
       }
     };
     const notifyClose = () => {
@@ -367,9 +377,22 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
         popOutMusicWindow();
       }
     };
+    const onLocalSeek = (ev: Event) => {
+      const target = (ev as CustomEvent<{ time?: number }>).detail?.time;
+      const el = audioRef.current;
+      if (typeof target === 'number' && Number.isFinite(target) && el && Number.isFinite(el.duration) && el.duration > 0) {
+        const clamped = Math.max(0, Math.min(el.duration, target));
+        try {
+          el.currentTime = clamped;
+          setTime(clamped, el.duration);
+        } catch { /* ignore */ }
+      }
+    };
     window.addEventListener('lumina:main-hiding', onMainHiding);
+    window.addEventListener('lumina:music-seek', onLocalSeek);
     return () => {
       window.removeEventListener('lumina:main-hiding', onMainHiding);
+      window.removeEventListener('lumina:music-seek', onLocalSeek);
       ch?.close();
     };
   }, [standalone, popOutMusicWindow]);
@@ -1028,8 +1051,41 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             </div>
           </div>
           {!isRadio && (
-            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-chip/60 pointer-events-none">
-              <div className="h-full bg-accent transition-[width] duration-150" style={{ width: `${progressPct}%` }} />
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute bottom-0 left-0 right-0 z-20 h-3 flex items-end group cursor-pointer"
+              title="点击或拖动调整播放进度"
+            >
+              <div className="w-full h-[3px] group-hover:h-[5px] bg-chip/70 transition-[height] duration-150 overflow-hidden pointer-events-none">
+                <div className="h-full bg-accent transition-[width] duration-75" style={{ width: `${progressPct}%` }} />
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={duration > 0 ? duration : 100}
+                step={0.5}
+                value={duration > 0 ? Math.min(duration, effectiveTime) : 0}
+                disabled={duration <= 0}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setSeekingTime(val);
+                  if (audioRef.current && duration > 0) {
+                    audioRef.current.currentTime = val;
+                    setTime(val, duration);
+                  }
+                }}
+                onPointerUp={() => setSeekingTime(null)}
+                onKeyUp={() => setSeekingTime(null)}
+                onBlur={() => setSeekingTime(null)}
+                aria-label="歌曲播放进度"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default"
+              />
+              {duration > 0 && (
+                <div
+                  className="pointer-events-none absolute bottom-0 w-2.5 h-2.5 rounded-full bg-white border-2 border-accent shadow -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity"
+                  style={{ left: `${progressPct}%` }}
+                />
+              )}
             </div>
           )}
         </div>
