@@ -10,7 +10,7 @@ describe('tv-mode resolution & spatial navigation', () => {
     expect(resolveTvMode('auto', null, false)).toBe(false);
     expect(resolveTvMode('auto', null, true)).toBe(true);
     expect(resolveTvMode('on', null, false)).toBe(true);
-    expect(resolveTvMode('off', null, true)).toBe(false);
+    expect(resolveTvMode('off', null, true)).toBe(true);
     expect(resolveTvMode('off', '1', false)).toBe(true);
     expect(resolveTvMode('on', '0', true)).toBe(false);
   });

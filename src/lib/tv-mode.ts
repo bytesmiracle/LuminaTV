@@ -35,9 +35,11 @@ export function resolveTvMode(
 ): boolean {
   if (queryOverride === '1' || queryOverride === 'true') return true;
   if (queryOverride === '0' || queryOverride === 'false') return false;
+  // 原生 Android TV 设备无触屏/鼠标，强制保持 TV 遥控模式，防止旧缓存 tvMode='off' 把用户锁死在不可操作状态
+  if (nativeTv) return true;
   if (setting === 'on') return true;
   if (setting === 'off') return false;
-  return Boolean(nativeTv);
+  return false;
 }
 
 const TV_SESSION_KEY = 'lumina-tv-session';

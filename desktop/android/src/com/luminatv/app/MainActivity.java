@@ -549,7 +549,7 @@ public class MainActivity extends Activity {
                 + "if(window.__luminaAndroidInit) return;"
                 + "window.__luminaAndroidInit=true;"
                 + (isTvDevice
-                ? "window.__luminaTv=true;document.documentElement.dataset.tv='1';try{window.dispatchEvent(new Event('popstate'));}catch(_){}"
+                ? "window.__luminaTv=true;try{window.dispatchEvent(new Event('lumina:tv-mode-change'));window.dispatchEvent(new Event('popstate'));}catch(_){}"
                 : "")
                 + "})();";
         webView.evaluateJavascript(js, null);
