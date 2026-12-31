@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { tryOpenDesktopVodWindow } from '@/lib/desktop-window';
-import { enqueueDownload } from '@/components/download-manager';
+import { enqueueDownload } from '@/lib/download-events';
 import { useToast } from '@/components/toast';
 import { cn, formatTime } from '@/lib/utils';
 
@@ -161,7 +161,7 @@ export function YtDlpModal() {
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-line/70">
           <div>
             <h3 className="text-base font-bold text-content">万能链接解析（yt-dlp）</h3>
-            <p className="text-[11px] text-faint mt-0.5">
+            <p className="text-xs text-faint mt-0.5">
               支持抖音、小红书、B站、YouTube、微博、TikTok 等 1000+ 站点无水印播放与下载
             </p>
           </div>
@@ -220,7 +220,7 @@ export function YtDlpModal() {
                     type="button"
                     onClick={() => setCookieMode(m)}
                     className={cn(
-                      'px-2.5 py-1 rounded-lg text-[11px] transition-colors',
+                      'px-2.5 py-1 rounded-lg text-xs transition-colors',
                       cookieMode === m
                         ? 'bg-accent text-on-accent font-semibold'
                         : 'bg-chip text-muted hover:text-content'
@@ -260,7 +260,7 @@ export function YtDlpModal() {
                 )}
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="text-sm font-semibold text-content line-clamp-2">{result.title}</div>
-                  <div className="text-[11px] text-faint flex flex-wrap items-center gap-2">
+                  <div className="text-xs text-faint flex flex-wrap items-center gap-2">
                     <span className="px-1.5 py-0.5 rounded bg-chip text-accent">{result.extractor}</span>
                     {result.uploader && <span>{result.uploader}</span>}
                     {result.duration > 0 && <span>{formatTime(result.duration)}</span>}

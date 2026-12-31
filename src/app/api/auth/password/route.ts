@@ -1,48 +1,12 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { NextResponse } from 'next/server';
 import { guardAdminRequest, jsonError } from '@/lib/api-guard';
 import { checkPassword, SESSION_COOKIE, signSession } from '@/lib/auth';
+import { updateEnvFile } from '@/lib/env-file';
 
 export const runtime = 'nodejs';
 
 const MIN_PASSWORD_LEN = 4;
 const MAX_PASSWORD_LEN = 128;
-
-/**
- * 将新密码写回 .env（优先使用启动器透传的 LUMINA_ENV_FILE，回退至当前工作目录 .env）。
- * 若运行在只读容器文件系统，返回 persisted=false 而不报错，当前进程内仍即时生效。
- */
-async function persistPasswordToEnv(newPassword: string): Promise<boolean> {
-  const envPath = (process.env.LUMINA_ENV_FILE || '').trim() || path.join(process.cwd(), '.env');
-  try {
-    let content = '';
-    try {
-      content = await fs.readFile(envPath, 'utf8');
-    } catch {
-      // 文件尚不存在则新建
-    }
-    const safeVal = /[\s#"']/.test(newPassword)
-      ? JSON.stringify(newPassword)
-      : newPassword;
-    const lines = content ? content.split(/\r?\n/) : [];
-    let replaced = false;
-    const updated = lines.map((line) => {
-      if (/^\s*(export\s+)?PASSWORD\s*=/.test(line)) {
-        replaced = true;
-        return `PASSWORD=${safeVal}`;
-      }
-      return line;
-    });
-    if (!replaced) {
-      updated.unshift(`PASSWORD=${safeVal}`);
-    }
-    await fs.writeFile(envPath, updated.join('\n').replace(/\n*$/, '\n'), 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export async function POST(req: Request) {
   const guarded = guardAdminRequest(req);
@@ -73,8 +37,10 @@ export async function POST(req: Request) {
 
   // 1. 立即更新当前进程密码，并重新签发会话 Cookie（避免改完密码立刻掉线）
   process.env.PASSWORD = newPassword;
+  delete process.env.PASSWORD_AUTO_GENERATED;
   const { token, expiresAt } = signSession();
-  const persisted = await persistPasswordToEnv(newPassword);
+  // 只读容器文件系统写不进去时 persisted=false，当前进程内仍即时生效
+  const persisted = await updateEnvFile({ PASSWORD: newPassword, PASSWORD_AUTO_GENERATED: null });
 
   const res = NextResponse.json({
     success: true,

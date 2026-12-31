@@ -4,8 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
+import { matchEpisodeIndex } from '@/lib/failover';
 import { buildWatchUrl, cn } from '@/lib/utils';
-import { resolveSource, useAppStore } from '@/lib/store';
+import { resolveSource, useAppFields } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
 import { isVodEntryFailed, matchTitleCandidates } from '@/lib/source-rank';
 import { useToast } from './toast';
@@ -43,7 +44,12 @@ export function InlineSourceSwitcher({
   currentIndex: number;
   onOpenFullModal?: () => void;
 }) {
-  const store = useAppStore();
+  const store = useAppFields(
+    'customAPIs',
+    'envSources',
+    'selectedKeys',
+    'yellowFilter',
+  );
   const router = useRouter();
   const { toast } = useToast();
 
@@ -189,7 +195,9 @@ export function InlineSourceSwitcher({
         toast('该源无可用播放资源', 'warning');
         return;
       }
-      const targetIndex = currentIndex < c.episodes ? currentIndex : 0;
+      const matched = matchEpisodeIndex(currentIndex, c.episodes);
+      if (matched === null) toast(`该源只有 ${c.episodes} 集，没有第 ${currentIndex + 1} 集，将从第 1 集播放`, 'warning');
+      const targetIndex = matched ?? 0;
       router.replace(
         buildWatchUrl({
           sourceKey: c.source.key,
@@ -209,7 +217,7 @@ export function InlineSourceSwitcher({
     <div className="flex flex-col h-full min-h-0">
       {/* 顶部精简状态 + 筛选排序 */}
       <div className="shrink-0 pb-2.5 mb-2 border-b border-line/50 space-y-2">
-        <div className="flex items-center justify-between gap-2 text-[11px] text-faint">
+        <div className="flex items-center justify-between gap-2 text-xs text-faint">
           <span className="truncate tabular-nums">
             {phase === 'searching'
               ? '全源检索中...'
@@ -226,7 +234,7 @@ export function InlineSourceSwitcher({
               type="button"
               onClick={() => setReloadNonce((n) => n + 1)}
               disabled={phase !== 'done'}
-              className="text-[11px] text-muted hover:text-accent transition-colors disabled:opacity-40"
+              className="text-xs text-muted hover:text-accent transition-colors disabled:opacity-40"
               title="重新搜索并测速"
             >
               刷新
@@ -237,7 +245,7 @@ export function InlineSourceSwitcher({
                 <button
                   type="button"
                   onClick={onOpenFullModal}
-                  className="text-[11px] text-muted hover:text-accent transition-colors"
+                  className="text-xs text-muted hover:text-accent transition-colors"
                   title="展开宽屏多列对比弹窗"
                 >
                   展开对比
@@ -248,7 +256,7 @@ export function InlineSourceSwitcher({
         </div>
 
         {phase === 'done' && candidates.length > 0 && (
-          <div className="flex items-center justify-between gap-1.5 text-[11px]">
+          <div className="flex items-center justify-between gap-1.5 text-xs">
             <div className="inline-flex rounded-md bg-chip p-0.5 border border-line/50">
               <button
                 type="button"
@@ -372,14 +380,14 @@ export function InlineSourceSwitcher({
                       onRetry={() => retry([c.result])}
                     />
                     {isCurrent && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent/20 text-accent font-medium">
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-accent/20 text-accent font-medium">
                         播放中
                       </span>
                     )}
                   </div>
                 </div>
 
-                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5 tabular-nums min-w-0 text-faint">
                     <span className={cn('font-medium', speedColor)}>
                       {!c.ok ? '测速失败' : streamBad ? '流不可播' : `${effectiveMs}ms`}
@@ -397,7 +405,7 @@ export function InlineSourceSwitcher({
                           e.stopPropagation();
                           switchTo(c);
                         }}
-                        className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-accent/15 text-accent group-hover:bg-accent group-hover:text-white transition-colors disabled:opacity-40"
+                        className="px-2 py-0.5 rounded-md text-xs font-medium bg-accent/15 text-accent group-hover:bg-accent group-hover:text-white transition-colors disabled:opacity-40"
                       >
                         切换
                       </button>
@@ -411,7 +419,7 @@ export function InlineSourceSwitcher({
                               e.stopPropagation();
                               switchTo(c);
                             }}
-                            className="px-1.5 py-0.5 rounded text-[10px] text-warning bg-warning/10 hover:bg-warning/20"
+                            className="px-1.5 py-0.5 rounded text-[11px] text-warning bg-warning/10 hover:bg-warning/20"
                           >
                             仍尝试
                           </button>
@@ -423,7 +431,7 @@ export function InlineSourceSwitcher({
                             e.stopPropagation();
                             void retest(c);
                           }}
-                          className="px-1.5 py-0.5 rounded text-[10px] text-muted bg-chip hover:bg-hover hover:text-content disabled:opacity-50"
+                          className="px-1.5 py-0.5 rounded text-[11px] text-muted bg-chip hover:bg-hover hover:text-content disabled:opacity-50"
                         >
                           {retestingKey === key ? '重测中' : '重测'}
                         </button>

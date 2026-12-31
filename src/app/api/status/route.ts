@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
-import { isPasswordConfigured, isSettingsOnlyAuth, sessionFromCookieHeader } from '@/lib/auth';
+import { getPassword, isPasswordConfigured, isSettingsOnlyAuth, sessionFromCookieHeader } from '@/lib/auth';
 import { getEnvSources } from '@/lib/env-sources';
 import { getEnvLiveSources } from '@/lib/env-live-sources';
 import { getEnvSubscriptions } from '@/lib/env-subscriptions';
 import { getEnvRecommendSource } from '@/lib/env-recommend-source';
 import { getEnvImageMode } from '@/lib/env-image-mode';
 import { getCurrentAppVersion } from '@/lib/app-version';
+import { isInitialPasswordActive } from '@/lib/initial-password';
+import { isTrustedLocalRequest } from '@/lib/local-request';
 
 export const runtime = 'nodejs';
 
@@ -22,6 +24,9 @@ export async function GET(req: Request) {
     passwordRequired,
     verified,
     settingsOnlyAuth,
+    initialPasswordActive: isInitialPasswordActive(),
+    // 仅告诉运行本服务的电脑（其 .env 本就可读），局域网设备拿不到
+    ...(isInitialPasswordActive() && isTrustedLocalRequest(req) ? { initialPassword: getPassword() } : {}),
     proxyActive,
     // 与光影 · LuminaTV 发行版本保持一致
     version: getCurrentAppVersion(),

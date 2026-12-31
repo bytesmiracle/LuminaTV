@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import { Header } from '@/components/header';
-import { SHORTS_RESTORE_EVENT } from '@/components/global-mini-player';
+import { SHORTS_RESTORE_EVENT } from '@/lib/mini-player';
 import {
   isDesktopApp,
   isStandalonePopup,
@@ -14,7 +14,7 @@ import {
 import { SiteFooter } from '@/components/site-footer';
 import { SmartImage } from '@/components/smart-image';
 import { EmptyState, LoadingState } from '@/components/states';
-import { enqueueBatchDownloads, enqueueDownload } from '@/components/download-manager';
+import { enqueueBatchDownloads, enqueueDownload } from '@/lib/download-events';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
 import { useTvMode } from '@/components/tv-shell';
@@ -41,7 +41,7 @@ import {
   getSmartCache,
   setSmartCache,
 } from '@/lib/smart-cache';
-import { LIVE_PROBE_TTL_MS, resolveSource, useAppStore } from '@/lib/store';
+import { LIVE_PROBE_TTL_MS, resolveSource, useAppFields, useAppStore } from '@/lib/store';
 import { isAdultSourceConfig } from '@/lib/adult-filter';
 import type { ShortFeedItem, ShortSourceVariant, SourceConfig } from '@/lib/types';
 import { buildWatchUrl, cn } from '@/lib/utils';
@@ -87,8 +87,23 @@ function formatShortProbeBadge(r: ProbeResult | undefined): {
 /**
  * 短视频频道：先分类浏览海报卡片墙，点击任意卡片弹出居中沉浸式刷流弹窗，支持滚轮/方向键/手势上下连刷。
  */
+const loadHls = () => import('hls.js').then((m) => m.default);
+
 export default function ShortsPage() {
-  const store = useAppStore();
+  useEffect(() => {
+    void loadHls().catch(() => {});
+  }, []);
+  const store = useAppFields(
+    'adFilter',
+    'coverAspect',
+    'customAPIs',
+    'customImageProxy',
+    'envSources',
+    'imageProxyMode',
+    'proxyPlayback',
+    'selectedKeys',
+    'yellowFilter',
+  );
   const tvActive = useTvMode();
   const tvBackPressRef = useRef(0);
   const { toast } = useToast();
@@ -1035,7 +1050,9 @@ export default function ShortsPage() {
     video.addEventListener('timeupdate', onTimeUpdate);
     video.addEventListener('loadedmetadata', onLoadedMeta);
 
+    let mountToken = 0;
     const mount = (srcUrl: string) => {
+      const token = ++mountToken;
       hlsRef.current?.destroy();
       hlsRef.current = null;
       getVideoPrefetcher().stop();
@@ -1064,7 +1081,19 @@ export default function ShortsPage() {
         return;
       }
 
-      if (Hls.isSupported()) {
+      // hls.js 体积较大，播放时才加载（进入本页时已提前预热）
+      loadHls().then(
+        (HlsLib) => {
+          if (token === mountToken) mountHls(HlsLib, srcUrl);
+        },
+        () => {
+          if (token === mountToken) setStreamStatusMsg('播放组件加载失败，请检查网络后重试');
+        }
+      );
+    };
+
+    const mountHls = (HlsLib: typeof Hls, srcUrl: string) => {
+      if (HlsLib.isSupported()) {
         const fastFail = altSources.length > 1;
         const cacheEnabled = loadCacheSettings().enabled;
         setAccelState({
@@ -1073,7 +1102,7 @@ export default function ShortsPage() {
           threads: cacheEnabled ? 4 : 1,
           workerEnabled: true,
         });
-        const hls = new Hls({
+        const hls = new HlsLib({
           enableWorker: true,
           backBufferLength: 45,
           maxBufferLength: cacheEnabled ? 90 : 30,
@@ -1101,7 +1130,7 @@ export default function ShortsPage() {
                 },
               }
             : null),
-          loader: createHlsLoader(Hls, {
+          loader: createHlsLoader(HlsLib, {
             blockAd: store.adFilter,
             onProbe: (hit) =>
               setAccelState((prev) => ({
@@ -1114,12 +1143,12 @@ export default function ShortsPage() {
         hlsRef.current = hls;
         hls.loadSource(srcUrl);
         hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
           video.play().catch(() => {});
           lastPrefetchEnsureAt = Date.now();
           ensureShortPrefetch(srcUrl, Math.max(0, seekSec));
         });
-        hls.on(Hls.Events.ERROR, (_e, data) => {
+        hls.on(HlsLib.Events.ERROR, (_e, data) => {
           if (data.fatal && fallbackTarget) {
             const nextUrl = fallbackTarget;
             fallbackTarget = null;
@@ -1162,6 +1191,7 @@ export default function ShortsPage() {
     pokeShortChrome();
 
     return () => {
+      mountToken = -1;
       clearStartupTimer();
       getVideoPrefetcher().stop();
       getNextEpisodePrefetcher().stop();
@@ -1313,12 +1343,12 @@ export default function ShortsPage() {
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-faint">
               {cacheNotice === 'refreshing' && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 border border-accent/25 px-2 py-0.5 text-[11px] text-accent">
+                <span className="inline-flex items-center gap-1 rounded-full bg-accent/10 border border-accent/25 px-2 py-0.5 text-xs text-accent">
                   ⚡ 秒开缓存 · 后台更新中…
                 </span>
               )}
               {cacheNotice === 'cached' && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 text-[11px] text-emerald-400">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 text-xs text-emerald-400">
                   ⚡ 本地已预缓存
                 </span>
               )}
@@ -1327,7 +1357,7 @@ export default function ShortsPage() {
                 type="button"
                 onClick={() => setSortBySpeed((v) => !v)}
                 className={cn(
-                  'px-2.5 py-1 rounded-lg border text-[11px] transition-colors',
+                  'px-2.5 py-1 rounded-lg border text-xs transition-colors',
                   sortBySpeed
                     ? 'bg-accent/15 border-accent/40 text-accent font-medium'
                     : 'bg-chip/70 border-line text-muted hover:text-content'
@@ -1342,7 +1372,7 @@ export default function ShortsPage() {
                   type="button"
                   onClick={() => setOnlyFast((v) => !v)}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg border text-[11px] transition-colors',
+                    'px-2.5 py-1 rounded-lg border text-xs transition-colors',
                     onlyFast
                       ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400 font-medium'
                       : 'bg-chip/70 border-line text-muted hover:text-content'
@@ -1360,7 +1390,7 @@ export default function ShortsPage() {
                     probeCancelledRef.current = true;
                     cancelProbe();
                   }}
-                  className="px-2 py-1 rounded-lg border border-line bg-chip text-[11px] text-amber-400 tabular-nums"
+                  className="px-2 py-1 rounded-lg border border-line bg-chip text-xs text-amber-400 tabular-nums"
                   title="点击停止后台测速"
                 >
                   测速中 {probeProgress?.done ?? 0}/{probeProgress?.total ?? 0}
@@ -1374,7 +1404,7 @@ export default function ShortsPage() {
                       const targets = items.map((it) => ({ url: shortProbeUrl(it) })).filter((t) => Boolean(t.url));
                       void probeShorts(targets);
                     }}
-                    className="px-2 py-1 rounded-lg border border-line bg-chip/60 text-[11px] text-muted hover:text-content transition-colors"
+                    className="px-2 py-1 rounded-lg border border-line bg-chip/60 text-xs text-muted hover:text-content transition-colors"
                     title="后台自动测速，点击可补测未完成条目"
                   >
                     测速
@@ -1470,17 +1500,17 @@ export default function ShortsPage() {
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
 
                     {item.typeName && (
-                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[10px] text-amber-300 font-medium max-w-[70%] truncate">
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-[11px] text-amber-300 font-medium max-w-[70%] truncate">
                         {item.typeName}
                       </span>
                     )}
                     {item.episodeCount && item.episodeCount > 1 && (
-                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-accent/90 text-on-accent text-[10px] font-semibold">
+                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-accent/90 text-on-accent text-[11px] font-semibold">
                         {item.episodeCount}集
                       </span>
                     )}
                     {item.altSources && item.altSources.length > 1 && (
-                      <span className="absolute bottom-7 right-2 px-1.5 py-0.5 rounded-md bg-black/70 border border-white/15 text-amber-300 text-[10px] font-medium">
+                      <span className="absolute bottom-7 right-2 px-1.5 py-0.5 rounded-md bg-black/70 border border-white/15 text-amber-300 text-[11px] font-medium">
                         {item.altSources.length}源
                       </span>
                     )}
@@ -1492,7 +1522,7 @@ export default function ShortsPage() {
                       </span>
                     </div>
 
-                    <div className="absolute bottom-2 inset-x-2 text-[10px] text-white/85 truncate">
+                    <div className="absolute bottom-2 inset-x-2 text-[11px] text-white/85 truncate">
                       {item.remarks || item.sourceName}
                     </div>
                   </div>
@@ -1501,7 +1531,7 @@ export default function ShortsPage() {
                     <p className="text-xs font-semibold text-content line-clamp-2 group-hover:text-accent transition-colors leading-snug">
                       {item.title}
                     </p>
-                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
                       <span className="text-faint truncate min-w-0">{item.sourceName}</span>
                       <span
                         className={cn(
@@ -1617,7 +1647,7 @@ export default function ShortsPage() {
                         setSourceDrawerOpen(false);
                         setEpisodeDrawerOpen((v) => !v);
                       }}
-                      className="px-2 py-0.5 rounded-full bg-accent/90 text-on-accent text-[11px] font-semibold tabular-nums hover:opacity-90 transition-opacity"
+                      className="px-2 py-0.5 rounded-full bg-accent/90 text-on-accent text-xs font-semibold tabular-nums hover:opacity-90 transition-opacity"
                     >
                       第 {episodeIndex + 1}/{currentEpisodes.length} 集 ▾
                     </button>
@@ -1629,7 +1659,7 @@ export default function ShortsPage() {
                       setSourceDrawerOpen((v) => !v);
                     }}
                     className={cn(
-                      'px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors truncate max-w-[130px]',
+                      'px-2 py-0.5 rounded-full text-xs font-medium border transition-colors truncate max-w-[130px]',
                       altSources.length > 1
                         ? 'bg-black/55 border-amber-400/50 text-amber-300 hover:bg-amber-500/20'
                         : 'bg-black/45 border-white/15 text-white/80 hover:text-white'
@@ -1645,7 +1675,7 @@ export default function ShortsPage() {
                     <button
                       type="button"
                       onClick={minimizeToMiniPlayer}
-                      className="px-2.5 py-1 rounded-full bg-black/50 hover:bg-black/80 text-white/90 text-[11px] transition-colors"
+                      className="px-2.5 py-1 rounded-full bg-black/50 hover:bg-black/80 text-white/90 text-xs transition-colors"
                       title="缩小为可拖拽悬浮小窗 (Esc)"
                     >
                       悬浮小窗
@@ -1837,19 +1867,19 @@ export default function ShortsPage() {
                           <div className="min-w-0 flex items-center gap-2">
                             <span className="text-xs font-semibold truncate">{v.sourceName}</span>
                             {v.episodeCount && v.episodeCount > 1 && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface/60 text-faint tabular-nums">
+                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-surface/60 text-faint tabular-nums">
                                 {v.episodeCount}集
                               </span>
                             )}
                             {isActive && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent text-on-accent font-medium">
+                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-accent text-on-accent font-medium">
                                 当前
                               </span>
                             )}
                           </div>
                           <span
                             className={cn(
-                              'shrink-0 text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full border',
+                              'shrink-0 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full border',
                               badge.tone === 'fast'
                                 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                                 : badge.tone === 'slow'
@@ -1877,15 +1907,15 @@ export default function ShortsPage() {
               >
                 <div className="flex items-center gap-1.5 mb-1">
                   {current.typeName && (
-                    <span className="px-2 py-0.5 rounded-full bg-accent/25 text-amber-300 text-[10px] font-medium">
+                    <span className="px-2 py-0.5 rounded-full bg-accent/25 text-amber-300 text-[11px] font-medium">
                       {current.typeName}
                     </span>
                   )}
-                  <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[10px]">
+                  <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[11px]">
                     {activeVariant?.sourceName || current.sourceName}
                   </span>
                   {(activeVariant?.episodeCount || current.episodeCount || 0) > 1 && (
-                    <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[10px]">
+                    <span className="px-2 py-0.5 rounded-full bg-white/15 text-white/85 text-[11px]">
                       共 {activeVariant?.episodeCount || current.episodeCount} 集
                     </span>
                   )}
@@ -1894,7 +1924,7 @@ export default function ShortsPage() {
                   {current.title}
                 </h2>
                 {current.remarks && (
-                  <p className="text-[11px] text-white/75 mt-0.5 truncate">{current.remarks}</p>
+                  <p className="text-xs text-white/75 mt-0.5 truncate">{current.remarks}</p>
                 )}
               </div>
             </div>
@@ -1948,7 +1978,7 @@ export default function ShortsPage() {
                     type="button"
                     disabled={episodeIndex <= 0}
                     onClick={() => setEpisodeIndex((ep) => Math.max(0, ep - 1))}
-                    className="w-11 h-11 rounded-full bg-surface-raised border border-line text-[11px] font-medium text-content hover:border-accent hover:text-accent transition-colors disabled:opacity-35 flex items-center justify-center"
+                    className="w-11 h-11 rounded-full bg-surface-raised border border-line text-xs font-medium text-content hover:border-accent hover:text-accent transition-colors disabled:opacity-35 flex items-center justify-center"
                     title="上一集 ( [ 或 Alt+← )"
                     aria-label="上一集"
                   >
@@ -1958,7 +1988,7 @@ export default function ShortsPage() {
                     type="button"
                     disabled={episodeIndex >= currentEpisodes.length - 1}
                     onClick={() => setEpisodeIndex((ep) => Math.min(currentEpisodes.length - 1, ep + 1))}
-                    className="w-11 h-11 rounded-full bg-accent/15 border border-accent/50 text-[11px] font-semibold text-accent hover:bg-accent hover:text-on-accent transition-colors disabled:opacity-35 flex items-center justify-center"
+                    className="w-11 h-11 rounded-full bg-accent/15 border border-accent/50 text-xs font-semibold text-accent hover:bg-accent hover:text-on-accent transition-colors disabled:opacity-35 flex items-center justify-center"
                     title="下一集 ( ] 或 Alt+→ )"
                     aria-label="下一集"
                   >
@@ -1997,7 +2027,7 @@ export default function ShortsPage() {
               {fullWatchHref && (
                 <Link
                   href={fullWatchHref}
-                  className="px-2.5 py-2 rounded-xl bg-accent/15 border border-accent/40 text-accent text-[11px] font-medium hover:bg-accent hover:text-white transition-colors text-center leading-tight"
+                  className="px-2.5 py-2 rounded-xl bg-accent/15 border border-accent/40 text-accent text-xs font-medium hover:bg-accent hover:text-white transition-colors text-center leading-tight"
                   title="打开点播剧场大窗看全集"
                 >
                   看全集
@@ -2085,7 +2115,7 @@ export default function ShortsPage() {
               <span><kbd className="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono">返回 / Esc</kbd> 退全屏 / 双按退出</span>
             </div>
           ) : (
-          <div className="hidden sm:flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-2.5 text-[11px] text-white/60">
+          <div className="hidden sm:flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-2.5 text-xs text-white/60">
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">Space</kbd> 暂停/播放</span>
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">← →</kbd> 快退/进5s</span>
             <span><kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white/85 font-mono">↑ ↓</kbd> 上/下一部</span>

@@ -903,7 +903,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <span className="text-xs font-semibold text-content truncate max-w-[45%] shrink-0">
                 {currentTrack.name}
               </span>
-              <span className="text-[11px] text-accent/85 truncate min-w-0">
+              <span className="text-xs text-accent/85 truncate min-w-0">
                 {activeLyricText || currentTrack.artist}
               </span>
             </div>
@@ -912,7 +912,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={playPrev}
-                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-[11px]"
+                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-xs"
                 title="上一首"
                 aria-label="上一首"
               >
@@ -921,7 +921,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={() => setPlaying(!playing)}
-                className="w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center text-[10px] font-bold hover:opacity-90"
+                className="w-6 h-6 rounded-full bg-accent text-on-accent flex items-center justify-center text-[11px] font-bold hover:opacity-90"
                 title={playing ? '暂停' : '播放'}
                 aria-label={playing ? '暂停' : '播放'}
               >
@@ -936,7 +936,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={playNext}
-                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-[11px]"
+                className="p-1 rounded-md text-muted hover:text-content hover:bg-hover text-xs"
                 title="下一首"
                 aria-label="下一首"
               >
@@ -945,7 +945,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={() => setCompactMode(false)}
-                className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+                className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
                 title="恢复完整音乐播放器"
               >
                 展开
@@ -955,7 +955,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                   type="button"
                   onClick={togglePinned}
                   className={cn(
-                    'px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors',
+                    'px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors',
                     pinned ? 'bg-accent/20 text-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
                   )}
                   title={pinned ? '取消窗口置顶' : '窗口置顶'}
@@ -966,7 +966,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                 <button
                   type="button"
                   onClick={popOutMusicWindow}
-                  className="px-1.5 py-0.5 rounded text-[10px] text-muted hover:text-accent hover:bg-hover"
+                  className="px-1.5 py-0.5 rounded text-[11px] text-muted hover:text-accent hover:bg-hover"
                   title="弹出独立无头窗口（关闭主界面不中断播放）"
                 >
                   独立
@@ -1053,8 +1053,8 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-xs font-semibold text-content truncate">{currentTrack.name}</span>
-              <span className="text-[11px] text-faint truncate">· {currentTrack.artist}</span>
-              <span className="shrink-0 text-[10px] px-1 py-0.5 rounded bg-chip text-faint">
+              <span className="text-xs text-faint truncate">· {currentTrack.artist}</span>
+              <span className="shrink-0 text-[11px] px-1 py-0.5 rounded bg-chip text-faint">
                 {resolvedBr ? (resolvedBr === '999' || resolvedBr === '740' ? 'FLAC' : resolvedBr) : MUSIC_PLATFORM_LABELS[currentTrack.source]}
               </span>
             </div>
@@ -1062,7 +1062,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               type="button"
               onClick={() => setLyricsOpen(!lyricsOpen)}
               title="点击展开/收起完整同步歌词"
-              className="mt-0.5 block w-full text-left text-[11px] truncate text-accent/90 hover:text-accent transition-colors"
+              className="mt-0.5 block w-full text-left text-xs truncate text-accent/90 hover:text-accent transition-colors"
             >
               {loading
                 ? '♪ 正在加载音源与歌词...'
@@ -1116,7 +1116,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             <button
               type="button"
               onClick={cyclePlayMode}
-              className="inline-flex px-1.5 py-1 rounded text-[11px] text-muted hover:text-content hover:bg-hover shrink-0"
+              className="inline-flex px-1.5 py-1 rounded text-xs text-muted hover:text-content hover:bg-hover shrink-0"
               title="切换循环模式（顺序 / 单曲 / 随机）"
             >
               {playMode === 'list' ? '顺序' : playMode === 'single' ? '单曲' : '随机'}
@@ -1125,7 +1125,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               type="button"
               onClick={() => setLyricsOpen(!lyricsOpen)}
               className={cn(
-                'px-2 py-1 rounded-md text-[11px] font-medium transition-colors',
+                'px-2 py-1 rounded-md text-xs font-medium transition-colors',
                 lyricsOpen ? 'bg-accent text-on-accent shadow-sm' : 'bg-chip text-muted hover:text-content hover:bg-hover'
               )}
               title="展开/收起同步歌词"
@@ -1157,7 +1157,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
             <button
               type="button"
               onClick={() => setCompactMode(true)}
-              className="px-1.5 py-1 rounded-md text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+              className="px-1.5 py-1 rounded-md text-[11px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
               title="缩成单行简洁小条"
             >
               精简
@@ -1167,7 +1167,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                 type="button"
                 onClick={togglePinned}
                 className={cn(
-                  'px-1.5 py-1 rounded-md text-[10px] font-medium transition-colors',
+                  'px-1.5 py-1 rounded-md text-[11px] font-medium transition-colors',
                   pinned ? 'bg-accent/20 text-accent' : 'bg-chip text-muted hover:text-content hover:bg-hover'
                 )}
                 title={pinned ? '取消窗口置顶' : '窗口置顶'}
@@ -1178,7 +1178,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
               <button
                 type="button"
                 onClick={popOutMusicWindow}
-                className="px-1.5 py-1 rounded-md text-[10px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
+                className="px-1.5 py-1 rounded-md text-[11px] font-medium bg-chip text-muted hover:text-accent hover:bg-hover"
                 title="弹出独立无头窗口（关闭主界面不中断播放）"
               >
                 独立
@@ -1199,7 +1199,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
         {/* 清晰可见的可拖拽播放进度条与当前/总时长 */}
         {!isRadio && (
           <div className="px-3.5 pb-2.5 flex items-center gap-2.5">
-            <span className="text-[11px] text-muted tabular-nums w-9 text-right shrink-0">
+            <span className="text-xs text-muted tabular-nums w-9 text-right shrink-0">
               {formatTime(effectiveTime)}
             </span>
             <div className="relative flex-1 h-4 flex items-center group">
@@ -1237,7 +1237,7 @@ export function GlobalMusicBar({ standalone = false }: { standalone?: boolean })
                 />
               )}
             </div>
-            <span className="text-[11px] text-faint tabular-nums w-9 shrink-0">
+            <span className="text-xs text-faint tabular-nums w-9 shrink-0">
               {formatTime(duration)}
             </span>
           </div>

@@ -272,11 +272,12 @@ export async function clearLiveProbeResultsDb(): Promise<void> {
 export async function exportConfig(): Promise<string> {
   // 导出前 flush：把节流缓冲中的最新设置落盘，避免导出的是 800ms 前的旧快照
   flushPendingPersist();
-  const history = await db.history.toArray();
+  const [history, progress] = await Promise.all([db.history.toArray(), db.progress.toArray()]);
   const settings = localStorage.getItem(PERSIST_KEY);
 
   const data: Record<string, unknown> = {
     viewingHistory: JSON.stringify(history),
+    episodeProgress: JSON.stringify(progress),
   };
   if (settings) data[PERSIST_KEY] = settings;
 
@@ -286,6 +287,58 @@ export async function exportConfig(): Promise<string> {
     cfgVer: '2.0.0',
     data,
   });
+}
+
+const asRecords = (raw: unknown): Record<string, unknown>[] =>
+  Array.isArray(raw) ? raw.filter((i): i is Record<string, unknown> => Boolean(i) && typeof i === 'object') : [];
+const asNumber = (value: unknown, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+/** 缺失或晚于当前的时间按当前时间处理，否则会永远排在最前 */
+const asPastTime = (value: unknown, now: number): number => Math.min(asNumber(value, now), now);
+
+/** 同时兼容 v2 导出结构（sourceKey/vodId/totalEpisodes/sourceUrl/pic）与 v1 旧版结构 */
+export function normalizeImportedHistory(raw: unknown, now = Date.now()): HistoryEntry[] {
+  const out: HistoryEntry[] = [];
+  for (const item of asRecords(raw)) {
+    const sourceKey = String(item.sourceKey || item.sourceCode || item.sourceName || '');
+    const vodId = String(item.vodId || item.vod_id || '');
+    if (!sourceKey || !vodId) continue;
+    out.push({
+      id: `${sourceKey}_${vodId}`,
+      sourceKey,
+      sourceUrl: typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
+      vodId,
+      title: String(item.title || '未知视频'),
+      pic: typeof item.pic === 'string' ? item.pic : undefined,
+      episodeIndex: asNumber(item.episodeIndex, 0),
+      totalEpisodes: asNumber(item.totalEpisodes, Array.isArray(item.episodes) ? item.episodes.length : 0),
+      playbackPosition: asNumber(item.playbackPosition, 0),
+      duration: asNumber(item.duration, 0),
+      timestamp: asPastTime(item.timestamp, now),
+    });
+  }
+  return out.sort((a, b) => b.timestamp - a.timestamp).slice(0, MAX_HISTORY);
+}
+
+/** 同一部片以最近一次观看的记录为准，总数不超过上限 */
+export function mergeImportedHistory(existing: HistoryEntry[], imported: HistoryEntry[]): HistoryEntry[] {
+  const byId = new Map(existing.map((h) => [h.id, h]));
+  for (const h of imported) {
+    const cur = byId.get(h.id);
+    if (!cur || h.timestamp > cur.timestamp) byId.set(h.id, h);
+  }
+  return [...byId.values()].sort((a, b) => b.timestamp - a.timestamp).slice(0, MAX_HISTORY);
+}
+
+export function normalizeImportedProgress(raw: unknown, now = Date.now()): ProgressEntry[] {
+  return asRecords(raw)
+    .filter((i) => typeof i.key === 'string' && i.key && asNumber(i.position, 0) > 0 && asNumber(i.duration, 0) > 0)
+    .map((i) => ({
+      key: i.key as string,
+      position: i.position as number,
+      duration: i.duration as number,
+      updatedAt: asPastTime(i.updatedAt, now),
+    }));
 }
 
 export async function importConfig(content: string): Promise<void> {
@@ -303,34 +356,17 @@ export async function importConfig(content: string): Promise<void> {
     localStorage.setItem(PERSIST_KEY, data[PERSIST_KEY]);
   }
 
-  if (typeof data['viewingHistory'] === 'string') {
-    // 同时兼容 v2 导出结构（sourceKey/vodId/totalEpisodes/sourceUrl/pic）与 v1 旧版结构
-    const entries = JSON.parse(data['viewingHistory']) as Record<string, unknown>[];
-    for (const item of entries.slice(0, MAX_HISTORY)) {
-      const sourceKey = String(item.sourceKey || item.sourceCode || item.sourceName || '');
-      const vodId = String(item.vodId || item.vod_id || '');
-      const title = String(item.title || '未知视频');
-      if (!sourceKey || !vodId) continue;
-      const totalEpisodes =
-        typeof item.totalEpisodes === 'number'
-          ? item.totalEpisodes
-          : Array.isArray(item.episodes)
-            ? item.episodes.length
-            : 0;
-      await upsertHistory({
-        sourceKey,
-        sourceUrl: typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
-        vodId,
-        title,
-        pic: typeof item.pic === 'string' ? item.pic : undefined,
-        episodeIndex: typeof item.episodeIndex === 'number' ? item.episodeIndex : 0,
-        totalEpisodes,
-        playbackPosition: typeof item.playbackPosition === 'number' ? item.playbackPosition : 0,
-        duration: typeof item.duration === 'number' ? item.duration : 0,
-        timestamp: typeof item.timestamp === 'number' ? item.timestamp : Date.now(),
-      });
-    }
-  }
+  const parse = (key: string): unknown => (typeof data[key] === 'string' ? JSON.parse(data[key]) : []);
+  const history = normalizeImportedHistory(parse('viewingHistory'));
+  const progress = normalizeImportedProgress(parse('episodeProgress'));
+  await db.transaction('rw', db.history, db.progress, async () => {
+    const merged = mergeImportedHistory(await db.history.toArray(), history);
+    await db.history.clear();
+    await db.history.bulkPut(merged);
+    const current = new Map((await db.progress.toArray()).map((p) => [p.key, p.updatedAt]));
+    await db.progress.bulkPut(progress.filter((p) => p.updatedAt > (current.get(p.key) ?? 0)));
+  });
+  notifyHistoryChanged();
 }
 
 export type { SourceConfig };

@@ -132,6 +132,14 @@ export function LivePortal({
   // 默认按「可用性优先（流畅绿点 + 低延迟置顶）」排序，减少点到慢源/死台的概率
   const [sortMode, setSortMode] = useState<LiveSortMode>('probe');
   const [aliveFilter, setAliveFilter] = useState<AliveFilter>('off');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  /** 手机上筛选区收起时，把正在生效的条件显示在按钮上 */
+  const activeFilterLabel = [
+    subCategory !== '全部' ? subCategory : '',
+    aliveFilter === 'green' ? '绿点' : aliveFilter === 'ok' ? '可播' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [ffmpegInstalled, setFfmpegInstalled] = useState<boolean | null>(null);
   const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
@@ -615,7 +623,7 @@ export function LivePortal({
       <section className="rounded-2xl border border-line bg-surface/80 backdrop-blur p-4 space-y-3.5 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* 左侧：国内 / 港澳台 / 海外 / 体育 / 收藏 / 最近 */}
-          <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1.5 max-sm:overflow-x-auto max-sm:pb-1.5 scrollbar-thin sm:flex-wrap">
             {regionTabs.map((t) => {
               const active = tab === t.id;
               return (
@@ -624,7 +632,7 @@ export function LivePortal({
                   type="button"
                   onClick={() => switchTab(t.id)}
                   className={cn(
-                    'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium transition-colors',
+                    'tap shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium transition-colors',
                     active
                       ? 'bg-accent text-on-accent shadow-sm'
                       : 'bg-chip/80 text-muted hover:text-content hover:bg-hover'
@@ -633,7 +641,7 @@ export function LivePortal({
                   <span>{t.label}</span>
                   <span
                     className={cn(
-                      'text-[11px] tabular-nums px-1.5 py-0.5 rounded-full',
+                      'text-xs tabular-nums px-1.5 py-0.5 rounded-full',
                       active ? 'bg-black/15 text-on-accent' : 'bg-surface/80 text-faint'
                     )}
                   >
@@ -645,8 +653,8 @@ export function LivePortal({
           </div>
 
           {/* 右侧：搜索 + 排序 */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="relative flex-1 sm:w-64">
+          <div className="flex items-center gap-2 shrink-0 max-sm:flex-wrap">
+            <div className="relative flex-1 min-w-0 sm:w-64">
               <Icon
                 name="search"
                 className="w-4 h-4 text-faint absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -657,7 +665,7 @@ export function LivePortal({
                 onChange={(e) => setRawKeyword(e.target.value)}
                 placeholder="搜索频道名，如 CCTV5、卫视..."
                 aria-label="搜索直播频道"
-                className="input w-full h-9 pl-9 pr-8 text-xs"
+                className="input w-full h-9 max-sm:h-11 pl-9 pr-8 text-xs"
               />
               {rawKeyword && (
                 <button
@@ -673,21 +681,40 @@ export function LivePortal({
                 </button>
               )}
             </div>
-            <Dropdown
-              value={sortMode}
-              onChange={(v) => setSortMode(v as LiveSortMode)}
-              options={[
-                { value: 'default', label: '默认排序' },
-                { value: 'probe', label: '可播/最快优先' },
-                { value: 'name', label: '按名称' },
-              ]}
-              ariaLabel="频道排序"
-            />
+            {/* 手机：分类、排序、测活收进「筛选」，让频道列表出现在首屏 */}
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              aria-controls="live-filters"
+              className={cn('tap sm:hidden btn-ghost text-xs max-w-[45%]', activeFilterLabel && '!text-accent')}
+            >
+              <Icon name="filter" className="w-4 h-4 shrink-0" />
+              <span className="truncate">{activeFilterLabel || '筛选'}</span>
+            </button>
+            <div className={cn(!filtersOpen && 'max-sm:hidden')}>
+              <Dropdown
+                value={sortMode}
+                onChange={(v) => setSortMode(v as LiveSortMode)}
+                options={[
+                  { value: 'default', label: '默认排序' },
+                  { value: 'probe', label: '可播/最快优先' },
+                  { value: 'name', label: '按名称' },
+                ]}
+                ariaLabel="频道排序"
+              />
+            </div>
           </div>
         </div>
 
         {/* 二级中文分类胶囊 + 测活/筛选工具栏 */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-2.5 border-t border-line/60">
+        <div
+          id="live-filters"
+          className={cn(
+            'flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-2.5 border-t border-line/60',
+            !filtersOpen && 'max-sm:hidden'
+          )}
+        >
           {/* 二级分类 */}
           <div className="flex items-center gap-1.5 flex-wrap">
             {subCategories.length > 0 ? (
@@ -696,7 +723,7 @@ export function LivePortal({
                   type="button"
                   onClick={() => pickSubCategory('全部')}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                    'tap px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
                     subCategory === '全部'
                       ? 'bg-accent/15 text-accent border border-accent/35'
                       : 'text-muted hover:text-content hover:bg-hover border border-transparent'
@@ -710,14 +737,14 @@ export function LivePortal({
                     type="button"
                     onClick={() => pickSubCategory(sc.name)}
                     className={cn(
-                      'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                      'tap px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
                       subCategory === sc.name
                         ? 'bg-accent/15 text-accent border border-accent/35'
                         : 'text-muted hover:text-content hover:bg-hover border border-transparent'
                     )}
                   >
                     {sc.name}
-                    <span className="ml-1 text-[10px] opacity-70 tabular-nums">{sc.count}</span>
+                    <span className="ml-1 text-[11px] opacity-70 tabular-nums">{sc.count}</span>
                   </button>
                 ))}
               </>
@@ -748,7 +775,7 @@ export function LivePortal({
               </button>
             )}
             {ffmpegMsg && (
-              <span className="text-[11px] text-amber-400/90">{ffmpegMsg}</span>
+              <span className="text-xs text-amber-400/90">{ffmpegMsg}</span>
             )}
             {isProbing ? (
               <button
@@ -784,7 +811,7 @@ export function LivePortal({
                   type="button"
                   onClick={() => setAliveFilter((v) => (v === 'green' ? 'off' : 'green'))}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg text-xs border transition-colors',
+                    'tap px-2.5 py-1 rounded-lg text-xs border transition-colors',
                     aliveFilter === 'green'
                       ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/40 font-medium'
                       : 'border-line text-muted hover:text-content bg-chip/60'
@@ -796,7 +823,7 @@ export function LivePortal({
                   type="button"
                   onClick={() => setAliveFilter((v) => (v === 'ok' ? 'off' : 'ok'))}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg text-xs border transition-colors',
+                    'tap px-2.5 py-1 rounded-lg text-xs border transition-colors',
                     aliveFilter === 'ok'
                       ? 'bg-accent/15 text-accent border-accent/40 font-medium'
                       : 'border-line text-muted hover:text-content bg-chip/60'
@@ -828,7 +855,7 @@ export function LivePortal({
         </div>
 
         {(hint || failedCount > 0) && (
-          <div className="flex items-center justify-between gap-2 text-[11px] text-faint pt-1">
+          <div className="flex items-center justify-between gap-2 text-xs text-faint pt-1">
             <span>{hint}</span>
             {failedCount > 0 && (
               <span className="text-warning">
@@ -841,7 +868,12 @@ export function LivePortal({
 
       {/* ==================== 频道卡片墙 ==================== */}
       {(tab === 'international' || tab === 'sports') && <ProxyHint context="live" />}
-      {loading ? (
+      {loading && channels.length > 0 && (
+        <p role="status" className="text-xs text-faint">
+          正在加载其余直播订阅，频道会陆续增加…
+        </p>
+      )}
+      {loading && filteredItems.length === 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3">
           {Array.from({ length: 21 }).map((_, i) => (
             <div key={i} className="card p-3.5 h-24 animate-pulse bg-chip/70" />
@@ -951,14 +983,14 @@ const LiveChannelCard = memo(function LiveChannelCard({
         }
       }}
       className={cn(
-        'group card cv-auto relative p-3.5 cursor-pointer flex flex-col justify-between gap-2.5 text-left transition-[border-color,box-shadow,background-color]',
+        'group card cv-auto relative p-3.5 max-sm:p-2.5 cursor-pointer flex flex-col justify-between gap-2.5 text-left transition-[border-color,box-shadow,background-color]',
         'hover:border-accent/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
         active && 'border-2 border-accent ring-2 ring-accent/40 bg-accent/10 shadow-[0_0_24px_-4px_rgba(245,158,11,0.45)]'
       )}
     >
       <div className="flex items-start gap-2.5 min-w-0">
         {/* 台标或首字徽标 */}
-        <div className="w-10 h-10 rounded-xl bg-chip border border-line/70 shrink-0 flex items-center justify-center overflow-hidden">
+        <div className="w-10 h-10 max-sm:w-8 max-sm:h-8 rounded-xl bg-chip border border-line/70 shrink-0 flex items-center justify-center overflow-hidden">
           {logoUrl && !logoFailed ? (
             <SmartImage
               url={logoUrl}
@@ -974,26 +1006,26 @@ const LiveChannelCard = memo(function LiveChannelCard({
         </div>
 
         {/* 频道名 + 分类 */}
-        <div className="min-w-0 flex-1 pr-5">
+        <div className="min-w-0 flex-1 pr-5 max-sm:pr-7">
           <div
-            className="text-sm font-semibold text-content truncate group-hover:text-accent transition-colors"
+            className="text-sm font-semibold leading-snug text-content line-clamp-2 break-words group-hover:text-accent transition-colors"
             title={channel.name}
           >
             {channel.name}
           </div>
           <div className="flex items-center gap-1 mt-1 flex-wrap">
             {active && (
-              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-accent text-on-accent font-semibold">
+              <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-accent text-on-accent font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
                 播放中
               </span>
             )}
             {showRegion && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-chip text-muted font-medium">
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-chip text-muted font-medium">
                 {regionLabel(region)}
               </span>
             )}
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-chip/70 text-faint truncate max-w-[110px]">
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-chip/70 text-faint truncate max-w-[110px]">
               {subCategory}
             </span>
           </div>
@@ -1009,7 +1041,7 @@ const LiveChannelCard = memo(function LiveChannelCard({
           aria-label={isFav ? '取消收藏' : '收藏频道'}
           title={isFav ? '取消收藏' : '收藏频道'}
           className={cn(
-            'absolute top-2.5 right-2.5 p-1.5 sm:p-1 rounded-lg transition-[opacity,color,background-color]',
+            'tap absolute top-1 right-1 sm:top-2.5 sm:right-2.5 inline-flex items-center justify-center p-1 rounded-lg transition-[opacity,color,background-color]',
             isFav
               ? 'text-amber-400 hover:bg-amber-400/15'
               : 'text-faint/80 touch-reveal hover:text-amber-400 hover:bg-hover'
@@ -1027,7 +1059,7 @@ const LiveChannelCard = memo(function LiveChannelCard({
       </div>
 
       {/* 底部状态与速度行 */}
-      <div className="flex items-center justify-between text-[11px] pt-1 border-t border-line/40">
+      <div className="flex items-center justify-between text-xs pt-1 border-t border-line/40">
         <span className="inline-flex items-center gap-1.5 text-faint">
           {statusColor ? (
             <>
@@ -1051,7 +1083,7 @@ const LiveChannelCard = memo(function LiveChannelCard({
         </span>
 
         {probe?.ok && (probe.ms || speedText) && (
-          <span className="tabular-nums text-[10px] font-medium text-emerald-500">
+          <span className="tabular-nums text-[11px] font-medium text-emerald-500">
             {probe.ms ? `${probe.ms}ms` : ''}
             {probe.ms && speedText ? ' · ' : ''}
             {speedText ?? ''}

@@ -1,10 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LookupAddress } from 'node:dns';
 import { BlockList } from 'node:net';
-import { lookup as callbackLookup } from 'node:dns';
-import dns from 'node:dns/promises';
 import { Agent, buildConnector, fetch as undiciFetch, ProxyAgent } from 'undici';
 import type { Dispatcher } from 'undici';
+import { resolveHostAddresses } from './dns-resolve';
 
 /** 去掉 URL.hostname 对 IPv6 附加的方括号（"[::1]" → "::1"） */
 function stripBrackets(host: string): string {
@@ -52,7 +51,24 @@ for (const [network, prefix, type] of [
   BLOCKED_NETWORKS.addSubnet(network, prefix, type);
 }
 
-function isBlockedIP(ip: string): boolean {
+/** 部署者开启 LIVE_ALLOW_PRIVATE 后可放行的内网段；回环与链路本地（云元数据）不在其中 */
+const LIVE_PRIVATE_NETWORKS = new BlockList();
+for (const [network, prefix, type] of [
+  ['10.0.0.0', 8, 'ipv4'],
+  ['100.64.0.0', 10, 'ipv4'],
+  ['172.16.0.0', 12, 'ipv4'],
+  ['192.168.0.0', 16, 'ipv4'],
+  ['198.18.0.0', 15, 'ipv4'],      // 代理软件的 fake-ip 段
+  ['fc00::', 7, 'ipv6'],
+] as const) {
+  LIVE_PRIVATE_NETWORKS.addSubnet(network, prefix, type);
+}
+
+const LOOPBACK_NETWORKS = new BlockList();
+LOOPBACK_NETWORKS.addSubnet('127.0.0.0', 8, 'ipv4');
+LOOPBACK_NETWORKS.addAddress('::1', 'ipv6');
+
+function matches(list: BlockList, ip: string): boolean {
   if (ip.includes(':')) {
     // 全写 / 带前导零的 IPv6 先经 URL 归一化，再尝试还原 IPv4-mapped 形式
     let normalized = ip;
@@ -60,15 +76,34 @@ function isBlockedIP(ip: string): boolean {
       normalized = stripBrackets(new URL(`http://[${ip}]/`).hostname);
     } catch { /* 非法 IPv6 仍交给 BlockList 判断 */ }
     const mapped = toIPv4(normalized);
-    if (mapped) return BLOCKED_NETWORKS.check(mapped, 'ipv4');
-    return BLOCKED_NETWORKS.check(normalized, 'ipv6');
+    if (mapped) return list.check(mapped, 'ipv4');
+    return list.check(normalized, 'ipv6');
   }
-  return BLOCKED_NETWORKS.check(ip, 'ipv4');
+  return list.check(ip, 'ipv4');
 }
 
 /** 判断 IP 是否为私有/回环/链路本地/保留地址（SSRF 防护） */
 export function isPrivateIP(ip: string): boolean {
-  return isBlockedIP(stripBrackets(ip.trim()));
+  return matches(BLOCKED_NETWORKS, stripBrackets(ip));
+}
+
+/** 直播代理是否可访问本机服务（与 LIVE_ALLOW_PRIVATE 配合，需单独开启） */
+function allowLiveLoopback(): boolean {
+  return process.env.LIVE_ALLOW_LOOPBACK === '1';
+}
+
+/**
+ * 放行内网后仍须拒绝的地址：直播接口可能免登录，若连本机与云元数据地址都放行，
+ * 局域网内任何人都能借它读取只监听 127.0.0.1 的服务。
+ */
+function isForbiddenLiveIP(ip: string): boolean {
+  const host = stripBrackets(ip);
+  if (!isPrivateIP(host) || matches(LIVE_PRIVATE_NETWORKS, host)) return false;
+  return !(allowLiveLoopback() && matches(LOOPBACK_NETWORKS, host));
+}
+
+function isLiteralIP(host: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':');
 }
 
 const BLOCKED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
@@ -96,8 +131,7 @@ export async function isBlockedByDNS(urlString: string): Promise<boolean> {
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
       return isPrivateIP(hostname);
     }
-    const result = await dns.lookup(hostname, { all: true });
-    return result.some((r) => isPrivateIP(r.address));
+    return (await resolveHostAddresses(hostname)).some((r) => isPrivateIP(r.address));
   } catch {
     return false; // 解析失败不阻断，交给后续请求处理
   }
@@ -142,8 +176,24 @@ export async function checkLiveUrlAllowed(urlString: string): Promise<UpstreamVe
   } catch {
     return { ok: false, reason: '无效的直播地址' };
   }
-  if (allowLivePrivate()) return { ok: true };
-  return checkUpstreamAllowed(urlString);
+  if (!allowLivePrivate()) return checkUpstreamAllowed(urlString);
+
+  const hostname = stripBrackets(new URL(urlString).hostname).toLowerCase();
+  const addresses = isLiteralIP(hostname)
+    ? [hostname]
+    : hostname === 'localhost'
+      ? ['127.0.0.1']
+      : await resolveHostAddresses(hostname).then(
+          (list) => list.map((r) => r.address),
+          () => [] // 解析失败交给后续请求处理，连接层会再次校验
+        );
+  if (addresses.some(isForbiddenLiveIP)) {
+    return {
+      ok: false,
+      reason: '直播地址指向本机或保留地址；如需播放本机的直播服务，请设置 LIVE_ALLOW_LOOPBACK=1',
+    };
+  }
+  return { ok: true };
 }
 
 
@@ -161,12 +211,13 @@ const ssrfStorage = new AsyncLocalStorage<SSRFProtectionContext>();
  * 核心机制（解决 #941）：
  * 1. 独立 Dispatcher：避免复用全局或其他作用域的连接池，杜绝通过已有的 keep-alive socket 绕过连接层校验；
  * 2. 连接前检查：拦截目标为字面量私网 IP 及黑名单主机名（如 127.0.0.1、localhost）；
- * 3. 连接时 DNS 校验：通过 safeLookup（使用标准 callback 签名的 node:dns 接口）解析域名，
+ * 3. 连接时 DNS 校验：通过 safeLookup（标准 callback 签名，底层为 resolveHostAddresses）解析域名，
  *    只要解析结果包含任何私网/保留 IP，立即抛出 ERR_SSRF_BLOCKED 中断连接，杜绝 DNS Rebinding TOCTOU 绕过；
  * 4. 禁用连接保活：使用完毕即释放连接，不留复用窗口。
  */
 export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent {
   const { allowPrivate = false } = options;
+  const isForbidden = allowPrivate ? isForbiddenLiveIP : isPrivateIP;
 
   function safeLookup(
     hostname: string,
@@ -181,21 +232,13 @@ export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent
       return cb(blockErr, '');
     }
 
-    callbackLookup(cleanHost, { all: true }, (err, addresses) => {
-      if (err) return cb(err, '');
-      const list = Array.isArray(addresses) ? addresses : [];
-      if (list.length === 0) {
-        return cb(new Error(`未找到主机地址: ${hostname}`), '');
-      }
-      if (!allowPrivate) {
-        for (const item of list) {
-          if (isPrivateIP(item.address)) {
-            const blockErr = Object.assign(new Error(`目标地址解析到私有/保留网络 (${item.address})`), {
-              code: 'ERR_SSRF_BLOCKED',
-            });
-            return cb(blockErr, '');
-          }
-        }
+    const onResolved = (list: LookupAddress[]) => {
+      const blocked = list.find((item) => isForbidden(item.address));
+      if (blocked) {
+        const blockErr = Object.assign(new Error(`目标地址解析到私有/保留网络 (${blocked.address})`), {
+          code: 'ERR_SSRF_BLOCKED',
+        });
+        return cb(blockErr, '');
       }
 
       const wantAll = opts && typeof opts === 'object' && (opts as { all?: boolean }).all;
@@ -204,10 +247,13 @@ export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent
       } else {
         cb(null, list[0].address, list[0].family);
       }
-    });
+    };
+    resolveHostAddresses(cleanHost).then(onResolved, (err: NodeJS.ErrnoException) => cb(err, ''));
   }
 
   const baseConnector = buildConnector({
+    // 多地址时 Node 默认每个地址只等 250ms，跨境片源建连常在 200ms 以上，容易误判超时
+    autoSelectFamilyAttemptTimeout: 1500,
     lookup: safeLookup as unknown as (hostname: string, options: import('node:dns').LookupOptions, callback: (err: NodeJS.ErrnoException | null, address: string | import('node:dns').LookupAddress[], family?: number) => void) => void,
   });
 
@@ -220,14 +266,12 @@ export function createSSRFAgent(options: { allowPrivate?: boolean } = {}): Agent
         });
         return cb(blockErr, null);
       }
-      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(cleanHost) || cleanHost.includes(':')) {
-        if (isPrivateIP(cleanHost)) {
-          const blockErr = Object.assign(new Error(`目标地址属于私有/保留网络 (${cleanHost})`), {
-            code: 'ERR_SSRF_BLOCKED',
-          });
-          return cb(blockErr, null);
-        }
-      }
+    }
+    if (isLiteralIP(cleanHost) && isForbidden(cleanHost)) {
+      const blockErr = Object.assign(new Error(`目标地址属于私有/保留网络 (${cleanHost})`), {
+        code: 'ERR_SSRF_BLOCKED',
+      });
+      return cb(blockErr, null);
     }
     return baseConnector(opts, cb);
   }

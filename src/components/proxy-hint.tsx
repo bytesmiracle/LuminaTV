@@ -47,14 +47,14 @@ export function ProxyHint({ context = 'home' }: { context?: 'home' | 'live' }) {
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="text-accent hover:underline font-medium"
+            className="tap inline-flex text-accent hover:underline font-medium"
           >
             {expanded ? '收起配置' : '查看配置方法'}
           </button>
           <button
             type="button"
             onClick={dismiss}
-            className="text-faint hover:text-content transition-colors"
+            className="tap inline-flex text-faint hover:text-content transition-colors"
           >
             不再提示
           </button>
@@ -62,7 +62,7 @@ export function ProxyHint({ context = 'home' }: { context?: 'home' | 'live' }) {
       </div>
 
       {expanded && (
-        <div className="pt-2 border-t border-amber-500/20 text-[11px] text-muted space-y-1 leading-relaxed">
+        <div className="pt-2 border-t border-amber-500/20 text-xs text-muted space-y-1 leading-relaxed">
           <p>
             • <strong className="text-content">Windows / macOS 便携版</strong>：默认 <code className="text-accent">proxy=auto</code> 会自动跟随系统代理（直接打开本机代理软件重启即可）；也可编辑同目录 <code className="text-accent">LibreTV.ini</code> 填入 <code className="text-accent">proxy=http://127.0.0.1:你的端口</code>。
           </p>

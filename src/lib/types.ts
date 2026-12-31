@@ -145,6 +145,10 @@ export interface AuthStatusResponse {
   verified: boolean;
   /** 是否为「仅设置需要密码」模式（观影免登录） */
   settingsOnlyAuth?: boolean;
+  /** 仍在使用安装时自动生成的初始密码 */
+  initialPasswordActive?: boolean;
+  /** 初始密码本身，仅对运行本服务的电脑下发 */
+  initialPassword?: string;
   /** 服务端是否已启用出站代理（供前端对无代理用户展示友好引导） */
   proxyActive?: boolean;
   version: string;

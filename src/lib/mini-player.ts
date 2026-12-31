@@ -4,6 +4,11 @@ import { create } from 'zustand';
 import { api } from './client-api';
 import { resolveSource, useAppStore } from './store';
 
+/** 小窗点「还原」时通知对应页面恢复播放 */
+export const LIVE_RESTORE_EVENT = 'luminatv:live-restore-theater';
+export const MV_RESTORE_EVENT = 'luminatv:mv-restore-theater';
+export const SHORTS_RESTORE_EVENT = 'luminatv:shorts-restore-theater';
+
 export type MiniPlayerMode = 'vod' | 'live';
 
 export interface MiniPlayerSession {

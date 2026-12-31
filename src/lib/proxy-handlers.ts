@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
-import { checkLiveUrlAllowed, isValidProxyUrl } from '@/lib/ssrf';
+import { allowLivePrivate, checkLiveUrlAllowed, isValidProxyUrl } from '@/lib/ssrf';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
 import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
+import { MAX_VOD_PLAYLIST_BYTES, readTextWithLimit } from '@/lib/upstream-limits';
+import { hardenProxyHeaders, isDocumentType, looksLikeMedia, peekBody } from '@/lib/proxy-safety';
 import {
   createMultiRangeReadableStream,
   parseContentRangeHeader,
@@ -174,20 +176,30 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   }
 
   const contentType = response.headers.get('content-type') || '';
+  // 未登录通道只校验过首跳域名，最终响应也必须确实是图片
+  if (guarded && response.ok && !/^image\/(?!svg)/i.test(contentType)) {
+    try { await response.body?.cancel(); } catch { /* 忽略 */ }
+    return new NextResponse('仅允许代理图片资源', { status: 403 });
+  }
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
-    isM3u8TargetUrl(targetUrl);
+    isM3u8TargetUrl(targetUrl) || isM3u8TargetUrl(finalUrl);
 
   // m3u8 文本：重写为代理地址（以重定向后的最终 URL 为 base 解析相对地址）
   if (isM3u8) {
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await readTextWithLimit(response, MAX_VOD_PLAYLIST_BYTES, '播放列表');
+    } catch (err) {
+      return new NextResponse(err instanceof Error ? err.message : '读取播放列表失败', { status: 502 });
+    }
     return new NextResponse(rewriteM3u8(text, finalUrl), {
       status: response.status,
-      headers: {
+      headers: hardenProxyHeaders(new Headers({
         'Content-Type': 'application/vnd.apple.mpegurl',
         'Cache-Control': 'no-store',
         'Access-Control-Allow-Origin': '*',
-      },
+      })),
     });
   }
 
@@ -243,6 +255,7 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
     }
     outHeaders.set('Cache-Control', 'public, max-age=3600');
     outHeaders.set('Access-Control-Allow-Origin', '*');
+    hardenProxyHeaders(outHeaders);
 
     if (rangeProbe.injected) {
       return new NextResponse(multiBody, { status: 200, headers: outHeaders });
@@ -279,6 +292,7 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
     contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
   );
   outHeaders.set('Access-Control-Allow-Origin', '*');
+  hardenProxyHeaders(outHeaders);
 
   return new NextResponse(response.body, {
     status: outStatus,
@@ -348,29 +362,50 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
   const contentType = response.headers.get('content-type') || '';
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
-    isM3u8TargetUrl(targetUrl);
+    isM3u8TargetUrl(targetUrl) || isM3u8TargetUrl(finalUrl);
 
   // HLS manifest：重写变体/分片地址指向本路由，保证后续请求同源同鉴权。
   // 关键：以重定向后的最终 URL 为 base 解析相对地址（gslb 调度源 302 后路径会变）
   if (isM3u8) {
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await readTextWithLimit(response, MAX_VOD_PLAYLIST_BYTES, '播放列表');
+    } catch (err) {
+      return jsonError(err instanceof Error ? err.message : '读取播放列表失败', 502);
+    }
+    // 本接口可能放行内网地址：不是播放列表就不回传正文，避免被用来读取内部页面
+    if (!/^\uFEFF?\s*#EXTM3U/.test(text)) return jsonError('直播源返回的不是有效播放列表', 502);
     return new NextResponse(rewriteM3u8(text, finalUrl, 0, LIVE_STREAM_BASE), {
       status: response.status,
-      headers: {
+      headers: hardenProxyHeaders(new Headers({
         'Content-Type': 'application/vnd.apple.mpegurl',
         'Cache-Control': 'no-store',
-      },
+      })),
     });
   }
 
   // FLV / TS 等流媒体：纯流式透传（禁止缓冲与缓存）
   const outHeaders = new Headers();
-  const ct = contentType || 'video/mp2t';
-  outHeaders.set('Content-Type', ct);
+  let body = response.body;
+  // 声明为网页 / 接口 / 文本的响应须验明是流媒体才转发；AES-128 密钥固定 16 字节，常被标错类型
+  // 放行内网时，未声明类型的响应也要验明
+  if (body && (isDocumentType(contentType) || (!contentType && allowLivePrivate()))) {
+    const isKey = response.headers.get('content-length') === '16';
+    const peeked = await peekBody(body);
+    if (!isKey && !looksLikeMedia(peeked.head)) {
+      controller.abort();
+      return jsonError('上游返回的不是直播流内容', 415);
+    }
+    body = peeked.body;
+    outHeaders.set('Content-Type', 'application/octet-stream');
+  } else {
+    outHeaders.set('Content-Type', contentType || 'video/mp2t');
+  }
   outHeaders.set('Cache-Control', 'no-store, no-transform');
   outHeaders.set('X-Accel-Buffering', 'no');
+  hardenProxyHeaders(outHeaders);
 
-  return new NextResponse(response.body, {
+  return new NextResponse(body, {
     status: response.status,
     headers: outHeaders,
   });

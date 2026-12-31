@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardAdminRequest, guardRequest } from '@/lib/api-guard';
 import { isSettingsOnlyAuth } from '@/lib/auth';
+import { isTrustedLocalRequest } from '@/lib/local-request';
 import {
   applyUpdateAndRestart,
   checkForUpdates,
@@ -10,17 +11,6 @@ import {
 } from '@/lib/auto-updater';
 
 export const runtime = 'nodejs';
-
-function isLocalDesktopLoopback(req: Request): boolean {
-  try {
-    if (req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip')) return false;
-    const hostHeader = (req.headers.get('host') || '').toLowerCase();
-    const hostName = hostHeader.split(':')[0];
-    return hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '[::1]';
-  } catch {
-    return false;
-  }
-}
 
 /**
  * GET /api/updater
@@ -51,7 +41,7 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   const allowLocalDesktop =
-    isSettingsOnlyAuth() && detectInstallTarget().canSelfUpdate && isLocalDesktopLoopback(req);
+    isSettingsOnlyAuth() && detectInstallTarget().canSelfUpdate && isTrustedLocalRequest(req);
   if (!allowLocalDesktop) {
     const guarded = guardAdminRequest(req);
     if (guarded) return guarded;

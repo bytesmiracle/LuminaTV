@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fetchUpstream } from './fetch-utils';
+import { assertSha256, fetchReleaseAsset } from './release-verify';
 import { checkUpstreamAllowed } from './ssrf';
 
 const execFileAsync = promisify(execFile);
@@ -87,7 +88,7 @@ export async function installOrUpdateYtDlp(): Promise<YtDlpStatus> {
 
 async function runInstallOrUpdateYtDlp(): Promise<YtDlpStatus> {
   const asset = getDownloadAssetName();
-  const originUrl = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`;
+  const { url: originUrl, sha256 } = await fetchReleaseAsset('yt-dlp/yt-dlp', asset, 'SHA2-256SUMS');
   const candidates = [
     originUrl,
     `https://gh-proxy.com/${originUrl}`,
@@ -107,6 +108,7 @@ async function runInstallOrUpdateYtDlp(): Promise<YtDlpStatus> {
         throw new Error('下载文件体积异常，可能被拦截');
       }
       fs.writeFileSync(tmpPath, buf);
+      await assertSha256(tmpPath, sha256);
       if (process.platform !== 'win32') {
         fs.chmodSync(tmpPath, 0o755);
       }

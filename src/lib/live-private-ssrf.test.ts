@@ -9,36 +9,23 @@ import { fetchUpstream } from './fetch-utils';
  * `allowPrivate: true`，而这个标志此前被原样交给受保护作用域，于是 #941 那层
  * 连接时 DNS 校验在直播路径上整层失效——预检放行、连接时不再复查。
  *
- * 复现形状就是 DNS Rebinding：两份解析器给出不同答案。
- * - 预检用 `node:dns/promises`（isBlockedByDNS）→ 这里让它解析失败，
- *   按现有语义「解析失败不阻断」，预检返回 ok；
- * - 连接时用 `node:dns` 的 callback lookup（safeLookup）→ 这里让它答 127.0.0.1。
- * 两份都 mock 掉，用例不依赖外网与真实 DNS，docker 构建里跑 npm test 也稳定。
+ * 复现形状就是 DNS Rebinding：预检与连接时得到不同答案。
+ * - 预检（isBlockedByDNS）→ 这里让它解析失败，按现有语义「解析失败不阻断」，预检返回 ok；
+ * - 连接时（safeLookup）→ 这里让它答 127.0.0.1。
+ * 解析器整体 mock 掉，用例不依赖外网与真实 DNS，docker 构建里跑 npm test 也稳定。
  */
 const REBIND_HOST = 'rebind.invalid';
 const SECRET = 'INTERNAL-SECRET-FROM-127.0.0.1';
 
-type LookupCallback = (
-  err: NodeJS.ErrnoException | null,
-  address?: unknown,
-  family?: number
-) => void;
+const answers = vi.hoisted(() => ({ calls: 0 }));
 
-vi.mock('node:dns', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const lookup = ((_hostname: string, options: unknown, callback?: LookupCallback) => {
-    const cb = (typeof options === 'function' ? options : callback) as LookupCallback;
-    cb(null, [{ address: '127.0.0.1', family: 4 }]);
-  }) as unknown as typeof import('node:dns').lookup;
-  return { ...actual, lookup, default: { ...(actual.default as object), lookup } };
-});
-
-vi.mock('node:dns/promises', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const lookup = () =>
-    Promise.reject(Object.assign(new Error('getaddrinfo ENOTFOUND rebind.invalid'), { code: 'ENOTFOUND' }));
-  return { ...actual, lookup, default: { ...(actual.default as object), lookup } };
-});
+vi.mock('./dns-resolve', () => ({
+  resolveHostAddresses: async () => {
+    // 首次为预检（解析失败），之后为连接层（答回环地址）
+    if (answers.calls++ === 0) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+    return [{ address: '127.0.0.1', family: 4 }];
+  },
+}));
 
 /** 取拒绝原因：.catch 会和成功值 Response 联成联合类型，断言 message 时反而报错 */
 async function rejection(promise: Promise<unknown>): Promise<Error> {
@@ -56,7 +43,9 @@ describe('直播口径的连接层 SSRF 校验 (#980)', () => {
   let savedNoProxy: string | undefined;
 
   beforeEach(async () => {
+    answers.calls = 0;
     delete process.env.LIVE_ALLOW_PRIVATE;
+    delete process.env.LIVE_ALLOW_LOOPBACK;
     // 本组用例专门验证连接层 Agent 的 DNS Rebinding 防线。#992 起只要环境里
     // 配了 HTTP(S)_PROXY，fetch 就会改用 ProxyAgent，连接层校验整层失效——
     // 用 NO_PROXY=* 强制直连，避免测试意图被宿主机的代理设置悄悄改写。
@@ -73,6 +62,7 @@ describe('直播口径的连接层 SSRF 校验 (#980)', () => {
 
   afterEach(async () => {
     delete process.env.LIVE_ALLOW_PRIVATE;
+    delete process.env.LIVE_ALLOW_LOOPBACK;
     if (savedNoProxy === undefined) delete process.env.NO_PROXY;
     else process.env.NO_PROXY = savedNoProxy;
     server.closeAllConnections();
@@ -98,9 +88,17 @@ describe('直播口径的连接层 SSRF 校验 (#980)', () => {
 
   it('LIVE_ALLOW_PRIVATE=1 时自建内网 IPTV 仍放行（不能把功能一起修没）', async () => {
     process.env.LIVE_ALLOW_PRIVATE = '1';
+    process.env.LIVE_ALLOW_LOOPBACK = '1'; // 测试服务只能监听本机
     const res = await fetchUpstream(url, { timeoutMs: 5000, retries: 0, allowPrivate: true });
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(SECRET);
+  });
+
+  it('只设 LIVE_ALLOW_PRIVATE=1 时，连接层仍拦截解析到本机的域名', async () => {
+    process.env.LIVE_ALLOW_PRIVATE = '1';
+    await expect(
+      fetchUpstream(url, { timeoutMs: 5000, retries: 0, allowPrivate: true })
+    ).rejects.toThrow(/连接目标被拒绝/);
   });
 
   it('开关只作用于直播口径：点播路径即使开了开关也仍然严格', async () => {

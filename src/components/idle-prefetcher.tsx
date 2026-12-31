@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
+import { livePlaylistsQuery } from '@/lib/live-playlists';
 import {
   canIdlePreCacheNow,
   enforceSmartCacheQuota,
@@ -20,13 +21,16 @@ import { allLiveSources, LIVE_PROBE_TTL_MS, useAppStore } from '@/lib/store';
 import { enforceQuota } from '@/lib/video-cache';
 import { useAuth } from './auth';
 
-const IDLE_THRESHOLD_MS = 3500;
-const STEP_INTERVAL_MS = 1400;
+const IDLE_THRESHOLD_MS = 15_000;
+const STEP_INTERVAL_MS = 5000;
 const TRAY_STEP_INTERVAL_MS = 4500;
 const TRAY_BUSY_BACKOFF_MS = 15_000;
 const FOREGROUND_BUSY_BACKOFF_MS = 10_000;
 const TRAY_ROUND_INTERVAL_MS = 180_000;
-const FOREGROUND_ROUND_INTERVAL_MS = 90_000;
+const FOREGROUND_ROUND_INTERVAL_MS = 10 * 60_000;
+/** 后台测活每轮 / 累计的频道数：直播页自己会测可见频道，这里只覆盖首屏 */
+const LIVE_PROBE_BATCH = 10;
+const LIVE_PROBE_TOTAL = 60;
 const PREFETCH_STALE_MS = 8 * 60 * 1000;
 const PLATFORMS = ['腾讯视频', '爱奇艺', '优酷', '芒果TV', '哔哩哔哩', 'Netflix'] as const;
 const SHORTS_PREWARM_CATEGORIES = ['all', 'liveaction', 'urban', 'ancient', 'anime2d3d'] as const;
@@ -66,7 +70,7 @@ function scheduleIdle(fn: () => void): () => void {
 
 /**
  * 全局空闲预加载器：
- * 当用户停止交互超过 3.5 秒且当前不在视频播放页（/watch）时，利用浏览器空闲时间
+ * 当用户停止交互超过 15 秒且当前不在视频播放页（/watch）时，利用浏览器空闲时间
  * 温和预热各子菜单路由（直播 / 点播发现 / 关于）、首页各分类片单、六大平台热播及直播频道列表，
  * 让切换子菜单接近本地应用的秒开体验；用户一旦恢复操作立即让出。
  */
@@ -193,18 +197,13 @@ export function IdlePrefetcher() {
         const state = useAppStore.getState();
         const enabledLive = allLiveSources(state).filter((s) => state.liveSelectedUrls.includes(s.url));
         if (enabledLive.length === 0) return;
-        const keySig = enabledLive.map((s) => s.url).join('|');
         const playlists = await queryClient.fetchQuery({
-          queryKey: ['livePlaylists', keySig],
-          queryFn: async () => {
-            const results = await Promise.allSettled(enabledLive.map((s) => api.livePlaylist(s.url)));
-            return enabledLive.map((source, i) => ({ source, result: results[i] }));
-          },
+          ...livePlaylistsQuery(queryClient, enabledLive, (url, signal) => api.livePlaylist(url, false, signal)),
           staleTime: PREFETCH_STALE_MS,
         });
         const now = Date.now();
         const cachedProbe = useAppStore.getState().liveProbeResults;
-        // 优先排列中文/央视/卫视/体育频道，分批每轮探活 20 个、累计保鲜 240 个，打开直播即满屏绿点
+        // 优先排列中文/央视/卫视/体育频道，分批探活，打开直播首屏即有绿点
         const unprobedRows: Array<{ url: string; prio: number }> = [];
         const seenLiveUrl = new Set<string>();
         let freshCount = 0;
@@ -224,8 +223,8 @@ export function IdlePrefetcher() {
           }
         }
         unprobedRows.sort((a, b) => a.prio - b.prio);
-        const remainingBudget = Math.max(0, 240 - freshCount);
-        const unprobed = unprobedRows.slice(0, Math.min(20, remainingBudget)).map((r) => r.url);
+        const remainingBudget = Math.max(0, LIVE_PROBE_TOTAL - freshCount);
+        const unprobed = unprobedRows.slice(0, Math.min(LIVE_PROBE_BATCH, remainingBudget)).map((r) => r.url);
         if (unprobed.length > 0 && !abortCtrl.signal.aborted) {
           const batch: Record<string, { ok: boolean; ms?: number; level?: 'segment' | 'manifest' | 'head'; error?: string; codec?: string; timedOut?: boolean; kbps?: number; timestamp: number }> = {};
           await api.liveProbeStream(

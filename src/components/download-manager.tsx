@@ -13,6 +13,14 @@ import {
   type DownloadProgress,
 } from '@/lib/m3u8-downloader';
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
+import {
+  ADD_BATCH_EVENT,
+  ADD_TASK_EVENT,
+  DOWNLOADS_UPDATED_EVENT,
+  SHOW_MANAGER_EVENT,
+  type AddDownloadPayload,
+} from '@/lib/download-events';
+import { markInterrupted } from '@/lib/download-status';
 import { createInvalidSaveTarget, DownloadTargetRegistry } from '@/lib/download-targets';
 import {
   createMemoryTarget,
@@ -38,17 +46,6 @@ import { Switch } from './settings-shared';
 const MAX_CONCURRENT_DOWNLOADS = 3;
 /** 进度落库节流间隔：整集动辄上千分片，逐片「写库 + 全量查询 + setState」会把长任务页面拖垮 */
 const PROGRESS_PERSIST_INTERVAL_MS = 1000;
-const ADD_TASK_EVENT = 'libretv:add-download';
-const ADD_BATCH_EVENT = 'libretv:add-batch-downloads';
-const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
-export const DOWNLOADS_UPDATED_EVENT = 'libretv:downloads-updated';
-
-export interface AddDownloadPayload {
-  url: string;
-  title: string;
-  format?: 'TS' | 'MP4';
-}
-
 /** 运行中的任务句柄（不进持久化） */
 interface RunningHandle {
   abort: AbortController;
@@ -76,7 +73,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const savedTargets = useRef(new Map<string, SaveTarget>());
 
   const refresh = useCallback(() => {
-    void db.downloads.orderBy('createdAt').reverse().toArray().then((rows) => {
+    void db.downloads.orderBy('createdAt').reverse().toArray().then((all) => {
+      const rows = markInterrupted(all, (id) => running.current.has(id));
       setTasks(rows);
       window.dispatchEvent(new CustomEvent(DOWNLOADS_UPDATED_EVENT, { detail: rows }));
     });
@@ -125,7 +123,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       // 极端情况下长任务被浏览器判定为无响应
       let lastPersistAt = 0;
       const onProgress = (p: DownloadProgress) => {
-        const status: DownloadStatus = p.status === 'done' ? 'completed' : p.status === 'error' ? 'error' : 'downloading';
+        const status: DownloadStatus = p.status === 'done' ? 'completed' : p.status === 'error' ? 'error' : pause.getPaused() ? 'paused' : 'downloading'; // 暂停后仍会有在途分片回报进度
         // 完成的那一刻就把落盘语义写进状态，避免「已完成」闪一下再变「待保存」
         const patch: Partial<DownloadTaskEntry> = status === 'completed'
           ? { finished: p.current, total: p.total, status, savedToDisk }
@@ -317,6 +315,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       await updateEntry(entry.id, { status: 'paused' });
       return;
     }
+    if (handle && entry.status === 'paused') {
+      // 任务仍在本页运行：原地恢复，沿用已选好的保存位置
+      handle.pause.resume();
+      await updateEntry(entry.id, { status: 'downloading' });
+      return;
+    }
     if (entry.status === 'paused' || entry.status === 'waiting' || entry.status === 'error') {
       // 恢复：需要用户手势内重选保存目标（浏览器限制）
       try {
@@ -369,6 +373,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const handle = running.current.get(entry.id);
     if (handle) {
       handle.abort.abort();
+      handle.pause.destroy(); // 唤醒暂停中的下载线程，让它看到中止信号后退出
       running.current.delete(entry.id);
     }
     // 排队中尚未启动的 writer、或正在下载的目标都要释放，否则 .crswap / 文件锁会残留。
@@ -509,22 +514,6 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       </div>
     </Drawer>
   );
-}
-
-/** 播放页等处调用：把一集加入下载队列（必须在用户手势内调用） */
-export function enqueueDownload(payload: AddDownloadPayload): void {
-  window.dispatchEvent(new CustomEvent(ADD_TASK_EVENT, { detail: payload }));
-}
-
-/** 批量选集下载（#976）：一次性将多集加入下载队列，无需逐集弹窗确认 */
-export function enqueueBatchDownloads(items: AddDownloadPayload[]): void {
-  if (items.length === 0) return;
-  window.dispatchEvent(new CustomEvent(ADD_BATCH_EVENT, { detail: items }));
-}
-
-/** header 等处调用：打开下载管理器 */
-export function requestShowDownloadManager(): void {
-  window.dispatchEvent(new CustomEvent(SHOW_MANAGER_EVENT));
 }
 
 /** 全局挂载点：根布局渲染一次，监听打开事件 */

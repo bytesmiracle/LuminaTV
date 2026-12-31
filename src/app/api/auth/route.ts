@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { SESSION_COOKIE, checkRateLimit, sessionFromCookieHeader, signSession, checkPassword, clearRateLimit, isPasswordConfigured } from '@/lib/auth';
+import { rateLimitKey } from '@/lib/local-request';
 
 export const runtime = 'nodejs';
 
@@ -11,11 +12,7 @@ export async function POST(req: Request) {
     );
   }
 
-  // 仅当部署者显式开启 TRUST_PROXY=1 时信任反代头，避免客户端伪造 X-Forwarded-For 绕过限流
-  const trustProxy = process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true';
-  const ip = trustProxy
-    ? (req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || 'direct')
-    : 'direct';
+  const ip = rateLimitKey(req);
   if (!checkRateLimit(ip)) {
     return NextResponse.json(
       { success: false, error: '尝试次数过多，请 10 分钟后再试' },

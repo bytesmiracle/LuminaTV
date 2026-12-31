@@ -2,8 +2,9 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/client-api';
+import { livePlaylistsPartialKey, livePlaylistsQuery, type LivePlaylistRow } from '@/lib/live-playlists';
 import { copyToClipboard } from '@/lib/clipboard';
 import { Header } from '@/components/header';
 import { SiteFooter } from '@/components/site-footer';
@@ -23,7 +24,7 @@ import { LiveEpgPanel } from '@/components/live-epg-panel';
 import { resolveChannelLogoUrl } from '@/lib/live-region';
 import { Spinner } from '@/components/states';
 import { useAuth } from '@/components/auth';
-import { LIVE_RESTORE_EVENT } from '@/components/global-mini-player';
+import { LIVE_RESTORE_EVENT } from '@/lib/mini-player';
 import {
   isDesktopApp,
   isStandalonePopup,
@@ -112,21 +113,24 @@ function LiveContent() {
     return allLiveSources({ liveEnvSources, liveSubscriptions }).filter((s) => selected.has(s.url));
   }, [liveSelectedUrls, liveEnvSources, liveSubscriptions]);
 
+  const queryClient = useQueryClient();
   const playlistsQuery = useQuery({
-    queryKey: ['livePlaylists', sources.map((s) => s.url).join('|')],
-    queryFn: async () => {
-      const results = await Promise.allSettled(sources.map((s) => api.livePlaylist(s.url)));
-      return sources.map((source, i) => ({ source, result: results[i] }));
-    },
+    ...livePlaylistsQuery(queryClient, sources, (url, signal) => api.livePlaylist(url, false, signal)),
     enabled: canView && sources.length > 0,
     staleTime: 10 * 60_000,
   });
+  // 订阅很多时先显示已返回的频道，不等最慢的那个
+  const { data: partialPlaylists } = useQuery<LivePlaylistRow<(typeof sources)[number]>[]>({
+    queryKey: livePlaylistsPartialKey(sources),
+    queryFn: skipToken,
+  });
+  const playlistRows = playlistsQuery.data ?? partialPlaylists;
 
   const { channels, failedCount } = useMemo(() => {
     const list: LiveChannelItem[] = [];
     const seen = new Set<string>();
     let failed = 0;
-    for (const { source, result } of playlistsQuery.data ?? []) {
+    for (const { source, result } of playlistRows ?? []) {
       if (result.status !== 'fulfilled') {
         failed++;
         continue;
@@ -138,7 +142,7 @@ function LiveContent() {
       }
     }
     return { channels: list, failedCount: failed };
-  }, [playlistsQuery.data]);
+  }, [playlistRows]);
 
   const currentUrl = searchParams.get('url') || '';
   const currentChannel = useMemo(() => {
@@ -329,6 +333,8 @@ function LiveContent() {
     if (!currentUrl) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+      // 播放窗口之上还开着设置、登录等弹窗时，方向键归弹窗使用
+      if (document.querySelector('[role="dialog"]:not([data-live-theater]), [role="alertdialog"]')) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
@@ -430,6 +436,7 @@ function LiveContent() {
       {showTheater && currentChannel && (
         <div
           role="dialog"
+          data-live-theater=""
           aria-modal="true"
           aria-label={`正在播放 ${currentChannel.name}`}
           className={cn(
@@ -490,7 +497,7 @@ function LiveContent() {
                     >
                       <span className="truncate">{ch.name}</span>
                       {ch.group && (
-                        <span className={cn('text-[11px] shrink-0', active ? 'text-on-accent/80' : 'text-white/50')}>
+                        <span className={cn('text-xs shrink-0', active ? 'text-on-accent/80' : 'text-white/50')}>
                           {ch.group}
                         </span>
                       )}
@@ -601,7 +608,7 @@ function LiveContent() {
                   }}
                 >
                   {copied ? (
-                    <span className="text-[10px] text-success">已复制</span>
+                    <span className="text-[11px] text-success">已复制</span>
                   ) : (
                     <Icon name="link" className="w-4 h-4" />
                   )}
@@ -633,7 +640,7 @@ function LiveContent() {
 
               {!tvActive && adjacentChannels.length > 0 && (
                 <div className="px-3 sm:px-4 py-2.5 border-t border-line bg-surface-raised/80 flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
-                  <span className="text-[11px] text-faint shrink-0 mr-1">快速换台：</span>
+                  <span className="text-xs text-faint shrink-0 mr-1">快速换台：</span>
                   {adjacentChannels.map((ch) => {
                     const isCur = ch.url === currentChannel.url;
                     return (

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import { Icon } from './icon';
+import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 
 /**
  * 通用右侧抽屉骨架：
@@ -18,10 +19,6 @@ import { Icon } from './icon';
 const EXIT_MS = 200;
 /** 把手下滑多少 CSS px 判定为「要关闭」（小于该值松手回弹） */
 const DRAG_CLOSE_PX = 64;
-
-/** 抽屉内可聚焦元素选择器 */
-const FOCUSABLE =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Drawer({
   open,
@@ -74,7 +71,6 @@ export function Drawer({
   const [entered, setEntered] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   // 切换面板时滚回顶部：新面板不应继承上一个面板的滚动位置
   useEffect(() => {
@@ -85,76 +81,27 @@ export function Drawer({
   // 退出：先回到初态，过渡结束后卸载并归还焦点
   useEffect(() => {
     if (open) {
-      // 非模态不抢焦点，焦点留在原处（播放页要保留播放器的快捷键控制）
-      if (modal) restoreFocusRef.current = document.activeElement as HTMLElement | null;
       setMounted(true);
       const raf = requestAnimationFrame(() => requestAnimationFrame(() => setEntered(true)));
       return () => cancelAnimationFrame(raf);
     }
     setEntered(false);
-    const timer = setTimeout(() => {
-      setMounted(false);
-      restoreFocusRef.current?.focus?.();
-      restoreFocusRef.current = null;
-    }, EXIT_MS);
+    const timer = setTimeout(() => setMounted(false), EXIT_MS);
     return () => clearTimeout(timer);
   }, [open, modal]);
 
-  // 打开期间锁定背景滚动（移动端可避免滚动穿透）；非模态不锁，页面照常可用
-  useEffect(() => {
-    if (!mounted || !modal) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [mounted, modal]);
+  // 模态：与其他弹窗共用焦点栈和滚动锁，叠加弹窗时只有最上层响应 Esc / Tab
+  useBodyScrollLock(mounted && modal);
+  useFocusTrap(mounted && modal, panelRef, { onEscape: onClose });
 
-  // 打开后把焦点移入抽屉，保证键盘用户不从背景页开始
+  // 非模态不抢焦点也不抢 Esc：焦点不在抽屉里时（如正在全屏看片）留给播放器
   useEffect(() => {
-    if (!mounted || !modal) return;
-    const panel = panelRef.current;
-    if (!panel) return;
-    const first = panel.querySelector<HTMLElement>(FOCUSABLE);
-    (first ?? panel).focus();
-  }, [mounted, modal]);
-
-  // Esc 关闭 + Tab 循环（焦点不逃逸到背景页面）
-  useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || modal) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // 抽屉内若有确认弹窗等上层对话框（role=alertdialog），Esc 交给它处理，避免一并关闭抽屉
-        if (document.querySelector('[role="alertdialog"]')) return;
-        // 非模态不抢 Esc：焦点不在抽屉里时（如正在全屏看片）留给播放器退出全屏
-        if (!modal && !panelRef.current?.contains(document.activeElement)) return;
-        e.stopPropagation();
-        onClose();
-        return;
-      }
-      if (e.key !== 'Tab' || !modal) return;
-      const panel = panelRef.current;
-      if (!panel) return;
-      const nodes = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-        (el) => el.getClientRects().length > 0 || el === document.activeElement
-      );
-      if (nodes.length === 0) {
-        e.preventDefault();
-        panel.focus();
-        return;
-      }
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey) {
-        if (active === first || !panel.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !panel.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
+      if (e.key !== 'Escape' || !panelRef.current?.contains(document.activeElement)) return;
+      if (document.querySelector('[role="alertdialog"], [role="listbox"]')) return;
+      e.stopPropagation();
+      onClose();
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
@@ -259,7 +206,7 @@ export function Drawer({
         <div className="shrink-0 px-4 py-2.5 border-b border-line flex items-center justify-between">
           <h2 className="font-semibold text-content">{title}</h2>
           <button
-            className="p-1.5 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+            className="tap inline-flex items-center justify-center p-1.5 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
             onClick={onClose}
             aria-label="关闭"
           >

@@ -166,21 +166,21 @@ describe('POST /api/search', () => {
     expect(failed).toMatchObject({ type: 'source', sourceKey: 'bad', ok: false, list: [], error: 'HTTP 500' });
     expect(done).toMatchObject({ type: 'done', list: good?.list, failures: [{ sourceKey: 'bad', error: 'HTTP 500' }] });
 
-    // 同一缓存同时服务 JSON 和流式客户端，不能重新引入原始杂项。
+    // 全部成功时才缓存；同一缓存同时服务 JSON 和流式客户端，不能重新引入原始杂项。
+    const goodOnly = { ...body, sources: [sources[0]] };
+    const firstDone = (await (await POST(makeRequest(goodOnly, true))).text()).trim().split('\n').map((line) => JSON.parse(line)).at(-1);
     const calls = fetchSpy.mock.calls.length;
-    const json = await POST(makeRequest(body));
-    const cached = await json.json() as SearchResponse;
-    expect(cached.list).toEqual(good?.list);
-    expect(cached.failures).toEqual(done?.type === 'done' ? done.failures : undefined);
-    const cachedStream = await POST(makeRequest(body, true));
-    expect((await cachedStream.text()).trim().split('\n').map((line) => JSON.parse(line))).toEqual([done]);
+    const cached = await (await POST(makeRequest(goodOnly))).json() as SearchResponse;
+    expect(cached).toMatchObject({ list: good?.list, failures: [] });
+    const cachedStream = await POST(makeRequest(goodOnly, true));
+    expect((await cachedStream.text()).trim().split('\n').map((line) => JSON.parse(line))).toEqual([firstDone]);
     expect(fetchSpy).toHaveBeenCalledTimes(calls);
 
     // 新地址走非缓存 JSON 分支，仍须得到相同的筛选结果。
     const fresh = await POST(makeRequest({ ...body, sources: sources.map((source) => ({ ...source, url: source.url + '/fresh' })) }));
     const freshData = await fresh.json() as SearchResponse;
     expect(freshData.list.map((item) => item.vodId)).toEqual(ids);
-    expect(freshData.failures).toEqual(cached.failures);
+    expect(freshData.failures).toEqual(done?.type === 'done' ? done.failures : undefined);
   });
 
   it('没有精确相关结果时，模糊结果保留且空标题被过滤', async () => {

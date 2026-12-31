@@ -173,7 +173,7 @@ export function YouTubeHubView() {
                 )}
               >
                 {ch.name}
-                <span className="ml-1.5 text-[10px] opacity-70">{ch.category}</span>
+                <span className="ml-1.5 text-[11px] opacity-70">{ch.category}</span>
               </button>
               <button
                 type="button"
@@ -217,14 +217,14 @@ export function YouTubeHubView() {
                   className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                 />
                 {v.views ? (
-                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-[11px] text-white/90 tabular-nums">
+                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-xs text-white/90 tabular-nums">
                     ▶ {formatViews(v.views)}
                   </span>
                 ) : null}
               </div>
               <div className="p-3 space-y-1 flex-1 flex flex-col justify-between">
                 <div className="text-sm font-semibold text-content line-clamp-2 leading-snug">{v.title}</div>
-                <div className="flex items-center justify-between text-[11px] text-faint pt-1">
+                <div className="flex items-center justify-between text-xs text-faint pt-1">
                   <span className="truncate">{v.channelName}</span>
                   <span className="shrink-0 tabular-nums">{v.published ? v.published.slice(0, 10) : ''}</span>
                 </div>

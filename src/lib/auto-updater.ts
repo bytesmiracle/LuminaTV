@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { getCurrentAppVersion, LUMINA_GITHUB_REPO } from './app-version';
+import { assertSha256, parseSha256Digest, sha256File } from './release-verify';
 
 export type UpdateState =
   | 'idle'
@@ -45,7 +46,9 @@ interface InstallTarget {
 interface InternalUpdater {
   status: UpdaterStatus;
   downloadedFilePath: string | null;
-  pendingDownload: { version: string; assetName: string; downloadUrl: string; expectedSize: number } | null;
+  /** 就绪安装包的 SHA-256，安装前再核对一次 */
+  downloadedSha256: string | null;
+  pendingDownload: { version: string; assetName: string; downloadUrl: string; expectedSize: number; sha256: string | null } | null;
   activeDownloadPromise: Promise<void> | null;
   activeCheckPromise: Promise<UpdaterStatus> | null;
 }
@@ -152,6 +155,7 @@ function getSingleton(): InternalUpdater {
         platform: process.platform,
       },
       downloadedFilePath: null,
+      downloadedSha256: null,
       pendingDownload: null,
       activeDownloadPromise: null,
       activeCheckPromise: null,
@@ -165,11 +169,12 @@ export function getUpdaterStatus(): UpdaterStatus {
   return { ...inst.status };
 }
 
-async function startBackgroundDownload(
+export async function startBackgroundDownload(
   version: string,
   assetName: string,
   downloadUrl: string,
-  expectedSize: number
+  expectedSize: number,
+  sha256: string | null
 ): Promise<void> {
   const inst = getSingleton();
   if (inst.activeDownloadPromise) return inst.activeDownloadPromise;
@@ -189,7 +194,14 @@ async function startBackgroundDownload(
     // 若本地已提前缓存完整安装包，直接标记就绪
     try {
       const st = await fsp.stat(finalPath);
-      if (st.isFile() && (expectedSize <= 0 || st.size === expectedSize) && st.size > 1024 * 1024) {
+      if (
+        sha256 &&
+        st.isFile() &&
+        (expectedSize <= 0 || st.size === expectedSize) &&
+        st.size > 1024 * 1024 &&
+        (await sha256File(finalPath)) === sha256
+      ) {
+        inst.downloadedSha256 = sha256;
         inst.downloadedFilePath = finalPath;
         inst.status = {
           ...inst.status,
@@ -215,7 +227,8 @@ async function startBackgroundDownload(
     };
 
     try {
-      const candidates = buildDownloadCandidates(downloadUrl);
+      // 没有官方摘要就无法识别镜像是否篡改，此时只允许 GitHub 直连
+      const candidates = sha256 ? buildDownloadCandidates(downloadUrl) : [downloadUrl];
       let lastErr: unknown = null;
       let succeeded = false;
 
@@ -271,6 +284,8 @@ async function startBackgroundDownload(
             throw new Error('更新包下载不完整');
           }
 
+          if (sha256) await assertSha256(partPath, sha256);
+          inst.downloadedSha256 = sha256 ?? (await sha256File(partPath));
           await fsp.rename(partPath, finalPath);
           inst.downloadedFilePath = finalPath;
           inst.pendingDownload = null;
@@ -318,11 +333,11 @@ async function startBackgroundDownload(
 }
 
 /** 若已发现新版本且处于等待闲时状态，触发后台静默下载 */
-export function triggerPendingDownload(): UpdaterStatus {
+export function triggerPendingDownload(force = false): UpdaterStatus {
   const inst = getSingleton();
-  if (inst.status.state === 'available' && inst.pendingDownload && !inst.activeDownloadPromise) {
-    const { version, assetName, downloadUrl, expectedSize } = inst.pendingDownload;
-    void startBackgroundDownload(version, assetName, downloadUrl, expectedSize);
+  if ((force || inst.status.state === 'available') && inst.pendingDownload && !inst.activeDownloadPromise) {
+    const { version, assetName, downloadUrl, expectedSize, sha256 } = inst.pendingDownload;
+    void startBackgroundDownload(version, assetName, downloadUrl, expectedSize, sha256);
   }
   return getUpdaterStatus();
 }
@@ -380,7 +395,7 @@ export async function checkForUpdates(
         name?: string;
         body?: string;
         html_url?: string;
-        assets?: Array<{ name: string; browser_download_url: string; size: number }>;
+        assets?: Array<{ name: string; browser_download_url: string; size: number; digest?: string | null }>;
       };
 
       const latestVersion = (data.tag_name || '').trim().replace(/^v/i, '');
@@ -412,9 +427,10 @@ export async function checkForUpdates(
           assetName: asset.name,
           downloadUrl: asset.browser_download_url,
           expectedSize: asset.size || 0,
+          sha256: parseSha256Digest(asset.digest),
         };
         if (allowDownload || force) {
-          void startBackgroundDownload(latestVersion, asset.name, asset.browser_download_url, asset.size || 0);
+          triggerPendingDownload(true);
         } else {
           inst.status.state = 'available';
           inst.status.progress = 0;
@@ -463,6 +479,18 @@ export async function applyUpdateAndRestart(): Promise<{ ok: boolean; message: s
 
   inst.status.state = 'applying';
   const pkgPath = inst.downloadedFilePath;
+  // 安装包放在公共临时目录，下载后可能被其他程序改动，执行前必须复核
+  try {
+    if (!inst.downloadedSha256) throw new Error('更新包缺少校验信息');
+    await assertSha256(pkgPath, inst.downloadedSha256);
+  } catch (err) {
+    await fsp.unlink(pkgPath).catch(() => {});
+    inst.downloadedFilePath = null;
+    inst.downloadedSha256 = null;
+    const message = `更新包校验失败，请重新检查更新：${err instanceof Error ? err.message : '未知错误'}`;
+    inst.status = { ...inst.status, state: 'error', error: message };
+    return { ok: false, message };
+  }
   const stamp = Date.now();
 
   if (target.kind === 'macos-app') {

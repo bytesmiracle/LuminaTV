@@ -2,6 +2,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { useShallow } from 'zustand/react/shallow';
 import type { QualityEntry, SourceConfig, LiveSourceConfig, SourceSearchOutcome } from './types';
 import { normalizeDoubanCategories, type DoubanCategory } from './douban-categories';
 import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks';
@@ -1067,6 +1068,11 @@ export async function hydrateLiveProbeResults(): Promise<void> {
 }
 
 /** 获取指定 key 的源配置；找不到时支持从 URL 参数兜底构造 */
+/** 只订阅列出的字段：其他状态（如每次测速写入的健康度）变化时不触发重渲染 */
+export function useAppFields<K extends keyof AppState>(...keys: K[]): Pick<AppState, K> {
+  return useAppStore(useShallow((s) => Object.fromEntries(keys.map((k) => [k, s[k]])) as Pick<AppState, K>));
+}
+
 export function resolveSource(
   store: Pick<AppState, 'customAPIs' | 'envSources'>,
   key: string,

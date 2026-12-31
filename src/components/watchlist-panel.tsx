@@ -69,7 +69,7 @@ export function WatchlistPanel({ open, onClose }: { open: boolean; onClose: () =
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center text-[10px] text-faint">
+                    <div className="w-full h-full flex items-center justify-center text-[11px] text-faint">
                       无图
                     </div>
                   )}
@@ -78,7 +78,7 @@ export function WatchlistPanel({ open, onClose }: { open: boolean; onClose: () =
                   <div className="text-sm font-semibold text-content truncate group-hover:text-accent transition-colors">
                     {item.title}
                   </div>
-                  <div className="flex items-center gap-1.5 mt-1 text-[11px] text-faint flex-wrap">
+                  <div className="flex items-center gap-1.5 mt-1 text-xs text-faint flex-wrap">
                     {item.rating && (
                       <span className="text-amber-500 font-medium tabular-nums">★ {item.rating}</span>
                     )}

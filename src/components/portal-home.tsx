@@ -35,6 +35,7 @@ import {
   type PortalLatestSnapshot,
 } from '@/lib/smart-cache';
 import { ProxyHint } from './proxy-hint';
+import { ErrorState } from './states';
 import { useGridColumns } from './use-grid-columns';
 
 interface PortalHomeProps {
@@ -332,7 +333,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
       {/* 优酷风左侧常驻频道栏（xl 及以上屏幕显示） */}
       <aside
         aria-label="频道导航"
-        className="hidden xl:flex flex-col gap-1 w-44 shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto scrollbar-thin px-3 py-4 border-r border-line/60 bg-surface/35"
+        className="hidden xl:flex flex-col gap-1 w-52 shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto scrollbar-thin px-3 py-4 border-r border-line/60 bg-surface/35"
       >
         {SIDEBAR_CHANNELS.map((ch, idx) => {
           const isHome = idx === 0;
@@ -351,7 +352,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   <span className="truncate">{ch.label}</span>
                 </span>
                 {ch.badge && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-danger/15 text-danger">
+                  <span className="shrink-0 whitespace-nowrap text-[11px] font-bold px-1.5 py-0.5 rounded bg-danger/15 text-danger">
                     {ch.badge}
                   </span>
                 )}
@@ -371,7 +372,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                 <span className="truncate">{ch.label}</span>
               </span>
               {ch.badge && (
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-accent/15 text-accent">
+                <span className="shrink-0 whitespace-nowrap text-[11px] font-bold px-1.5 py-0.5 rounded bg-accent/15 text-accent">
                   {ch.badge}
                 </span>
               )}
@@ -390,7 +391,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                 <Icon name="download" className="w-4 h-4 shrink-0 text-accent" />
                 <span className="truncate">链接解析</span>
               </span>
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-chip text-faint shrink-0">
+              <span className="shrink-0 whitespace-nowrap text-[11px] font-bold px-1.5 py-0.5 rounded bg-chip text-faint">
                 yt-dlp
               </span>
             </button>
@@ -408,7 +409,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
               <Icon name="bolt" className="w-4 h-4 shrink-0 text-accent" />
               <span className="truncate">进入 TV 模式</span>
             </span>
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-accent/15 text-accent shrink-0">
+            <span className="shrink-0 whitespace-nowrap text-[11px] font-bold px-1.5 py-0.5 rounded bg-accent/15 text-accent">
               TV
             </span>
           </button>
@@ -422,7 +423,11 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
         {/* 1. 优酷风全宽大焦点剧场（带清晰背景与底部海报切换条） */}
         <HeroCarousel
           items={heroItems}
-          loading={moviesQuery.isLoading && heroItems.length === 0}
+          loading={(moviesQuery.isLoading || tvQuery.isLoading) && heroItems.length === 0}
+          onRetry={() => {
+            void moviesQuery.refetch();
+            void tvQuery.refetch();
+          }}
           imageProxyMode={imageProxyMode}
           customImageProxy={customImageProxy}
           onPick={onPickTitle}
@@ -435,7 +440,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
               <Link
                 key={ch.label}
                 href={ch.href}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-card border border-line hover:border-accent/50 text-xs font-medium text-content transition-colors"
+                className="tap shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-card border border-line hover:border-accent/50 text-xs font-medium text-content transition-colors"
               >
                 {ch.href === '/live' && <span className="live-dot" aria-hidden />}
                 {ch.label}
@@ -445,7 +450,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                 key={ch.label}
                 type="button"
                 onClick={() => onOpenDiscover(ch.category)}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-card border border-line hover:border-accent/50 text-xs font-medium text-content transition-colors"
+                className="tap shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-card border border-line hover:border-accent/50 text-xs font-medium text-content transition-colors"
               >
                 {ch.label}
               </button>
@@ -472,7 +477,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   void clearAllHistory();
                 }}
                 className={cn(
-                  'shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs transition-colors',
+                  'tap shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs transition-colors',
                   confirmClearHistory
                     ? 'bg-danger text-white font-medium shadow-sm'
                     : 'text-faint hover:text-danger hover:bg-hover'
@@ -534,7 +539,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                           </div>
                         )}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                        <span className="absolute bottom-1.5 left-2 right-2 text-[11px] text-white/90 truncate">
+                        <span className="absolute bottom-1.5 left-2 right-2 text-xs text-white/90 truncate">
                           {h.totalEpisodes > 1 ? `第${h.episodeIndex + 1}集` : '正片'}
                           {h.playbackPosition > 0 ? ` · ${formatTime(h.playbackPosition)}` : ''}
                         </span>
@@ -557,7 +562,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                         e.stopPropagation();
                         void removeHistory(h.sourceKey, h.vodId);
                       }}
-                      className="touch-reveal absolute top-1.5 right-1.5 z-10 w-7 h-7 sm:w-6 sm:h-6 rounded-full bg-black/65 hover:bg-danger text-white/90 hover:text-white flex items-center justify-center backdrop-blur-sm transition-[opacity,background-color,color] shadow-sm"
+                      className="tap touch-reveal absolute top-1.5 right-1.5 z-10 w-7 h-7 sm:w-6 sm:h-6 rounded-full bg-black/65 hover:bg-danger text-white/90 hover:text-white flex items-center justify-center backdrop-blur-sm transition-[opacity,background-color,color] shadow-sm"
                     >
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.2} d="M6 18L18 6M6 6l12 12" />
@@ -582,7 +587,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                     type="button"
                     onClick={() => setActivePlatform(p.id)}
                     className={cn(
-                      'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
+                      'tap px-2.5 py-1 rounded-lg text-xs font-medium transition-colors',
                       activePlatform === p.id
                         ? 'bg-accent text-on-accent shadow-sm'
                         : 'bg-chip text-muted hover:text-content hover:bg-hover'
@@ -599,7 +604,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   type="button"
                   onClick={() => setPlatformKind('tv')}
                   className={cn(
-                    'px-2.5 py-0.5 rounded-md transition-colors',
+                    'tap px-2.5 py-0.5 rounded-md transition-colors',
                     platformKind === 'tv' ? 'bg-surface text-content font-semibold shadow-sm' : 'text-muted hover:text-content'
                   )}
                 >
@@ -609,7 +614,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   type="button"
                   onClick={() => setPlatformKind('movie')}
                   className={cn(
-                    'px-2.5 py-0.5 rounded-md transition-colors',
+                    'tap px-2.5 py-0.5 rounded-md transition-colors',
                     platformKind === 'movie' ? 'bg-surface text-content font-semibold shadow-sm' : 'text-muted hover:text-content'
                   )}
                 >
@@ -619,7 +624,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
               <button
                 type="button"
                 onClick={() => onOpenDiscover('__platform__')}
-                className="text-xs text-muted hover:text-accent transition-colors inline-flex items-center gap-0.5"
+                className="tap text-xs text-muted hover:text-accent transition-colors inline-flex items-center gap-0.5"
               >
                 更多 <span aria-hidden>›</span>
               </button>
@@ -636,6 +641,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                   <DoubanCard key={`${activePlatform}-${platformKind}-${item.id}`} item={item} onClick={() => onPickTitle(item.title)} />
                 ))}
             </div>
+          ) : platformHotQuery.isError ? (
+            <ErrorState message={`${activePlatform}热播榜加载失败`} onRetry={() => void platformHotQuery.refetch()} />
           ) : (
             <p className="text-xs text-faint py-4">
               {activePlatform} 暂无更多{platformKind === 'tv' ? '剧集' : '电影'}推荐，可切换其他平台或类型查看
@@ -700,7 +707,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                         {item.title}
                       </div>
                       {(item.year || item.typeName) && (
-                        <div className="text-[11px] text-faint truncate mt-0.5">
+                        <div className="text-xs text-faint truncate mt-0.5">
                           {[item.year, item.typeName].filter(Boolean).join(' · ')}
                         </div>
                       )}
@@ -710,13 +717,15 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
               </div>
             ) : !latestTrigger || latestQuery.isLoading ? (
               <RailSkeleton count={portalCols * 2} />
+            ) : latestQuery.isError ? (
+              <ErrorState message="最新入库加载失败，片源可能暂时无响应" onRetry={() => void latestQuery.refetch()} />
             ) : null}
             </section>
           </div>
         )}
 
         {/* 4.4 楼层：剧集速看（免费免登录一口气看完热剧全集解说） */}
-        {(recapDisplayItems.length > 0 || !recapTrigger || recapQuery.isLoading) && (
+        {(recapDisplayItems.length > 0 || !recapTrigger || recapQuery.isLoading || recapQuery.isError) && (
           <div ref={recapRef}>
             <section aria-label="剧集速看">
               <RailHeader
@@ -735,6 +744,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                     />
                   ))}
                 </div>
+              ) : recapQuery.isError ? (
+                <ErrorState message="剧集速看加载失败" onRetry={() => void recapQuery.refetch()} />
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
                   {Array.from({ length: 8 }).map((_, i) => (
@@ -753,7 +764,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
         )}
 
         {/* 4.5 楼层：电影解说（支持本地缓存秒开 + 后台静默更新） */}
-        {activeSources.length > 0 && (commentaryDisplayItems.length > 0 || !commentaryTrigger || commentaryQuery.isLoading) && (
+        {activeSources.length > 0 && (commentaryDisplayItems.length > 0 || !commentaryTrigger || commentaryQuery.isLoading || commentaryQuery.isError) && (
           <div ref={commentaryRef}>
             <section aria-label="电影解说">
               <RailHeader
@@ -817,7 +828,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
                         <div className="text-xs font-medium text-content truncate" title={item.title}>
                           {item.title}
                         </div>
-                        <div className="text-[11px] text-faint truncate mt-0.5">
+                        <div className="text-xs text-faint truncate mt-0.5">
                           {item.sourceName}
                           {item.year ? ` · ${item.year}` : ''}
                         </div>
@@ -828,6 +839,8 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
               </div>
             ) : !commentaryTrigger || commentaryQuery.isLoading ? (
               <RailSkeleton count={portalCols * 2} />
+            ) : commentaryQuery.isError ? (
+              <ErrorState message="电影解说加载失败，片源可能暂时无响应" onRetry={() => void commentaryQuery.refetch()} />
             ) : null}
             </section>
           </div>
@@ -840,6 +853,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           items={moviesQuery.data?.items ?? []}
           cols={portalCols}
           loading={moviesQuery.isLoading}
+          onRetry={moviesQuery.isError ? () => void moviesQuery.refetch() : undefined}
           onPick={onPickTitle}
           onMore={() => onOpenDiscover('电影')}
         />
@@ -851,6 +865,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
           items={tvQuery.data?.items ?? []}
           cols={portalCols}
           loading={tvQuery.isLoading}
+          onRetry={tvQuery.isError ? () => void tvQuery.refetch() : undefined}
           onPick={onPickTitle}
           onMore={() => onOpenDiscover('电视剧')}
         />
@@ -863,6 +878,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             items={animeQuery.data?.items ?? []}
             cols={portalCols}
             loading={!animeInView || animeQuery.isLoading}
+            onRetry={animeQuery.isError ? () => void animeQuery.refetch() : undefined}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover('动漫')}
           />
@@ -876,6 +892,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             items={varietyQuery.data?.items ?? []}
             cols={portalCols}
             loading={!varietyInView || varietyQuery.isLoading}
+            onRetry={varietyQuery.isError ? () => void varietyQuery.refetch() : undefined}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover('综艺')}
           />
@@ -889,6 +906,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             items={sportsQuery.data?.items ?? []}
             cols={portalCols}
             loading={!sportsInView || sportsQuery.isLoading}
+            onRetry={sportsQuery.isError ? () => void sportsQuery.refetch() : undefined}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover('体育')}
           />
@@ -902,6 +920,7 @@ export function PortalHome({ onPickTitle, onOpenDiscover }: PortalHomeProps) {
             items={topRatedQuery.data?.items ?? []}
             cols={portalCols}
             loading={!topRatedInView || topRatedQuery.isLoading}
+            onRetry={topRatedQuery.isError ? () => void topRatedQuery.refetch() : undefined}
             onPick={onPickTitle}
             onMore={() => onOpenDiscover('电影')}
           />
@@ -968,6 +987,7 @@ function CustomCategoryRail({
         items={query.data?.items ?? []}
         cols={cols}
         loading={!inView || query.isLoading}
+        onRetry={query.isError ? () => void query.refetch() : undefined}
         onPick={onPick}
         onMore={onMore}
       />
@@ -992,12 +1012,15 @@ interface HeroMediaInfo {
 function HeroCarousel({
   items,
   loading,
+  onRetry,
   imageProxyMode,
   customImageProxy,
   onPick,
 }: {
   items: DoubanItem[];
   loading: boolean;
+  /** 已结束加载但没有内容时的重试入口 */
+  onRetry: () => void;
   imageProxyMode: 'direct' | 'proxy' | 'custom';
   customImageProxy: string;
   onPick: (title: string) => void;
@@ -1083,9 +1106,16 @@ function HeroCarousel({
     return () => clearInterval(timer);
   }, [items.length, paused, effectivePaused, isVideoReady]);
 
-  if (loading || !current) {
+  if (loading) {
     return (
       <div className="h-[380px] sm:h-[460px] lg:h-[520px] rounded-2xl bg-chip animate-pulse border border-line" />
+    );
+  }
+  if (!current) {
+    return (
+      <div className="rounded-2xl border border-line bg-chip/60">
+        <ErrorState message="推荐内容加载失败，请检查网络后重试。搜索和直播不受影响。" onRetry={onRetry} />
+      </div>
     );
   }
 
@@ -1172,29 +1202,29 @@ function HeroCarousel({
         <div className="relative z-10 h-full flex flex-col justify-between p-5 sm:p-8 lg:p-10 pb-28 sm:pb-32 lg:pb-36">
           <div className="my-auto max-w-xl space-y-3">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-accent text-on-accent shadow-sm">
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-accent text-on-accent shadow-sm">
                 {current.isTv ? '热播剧集' : '院线热播'}
               </span>
               {current.rating && (
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/25 text-amber-200 border border-amber-400/35 backdrop-blur-sm">
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/25 text-amber-200 border border-amber-400/35 backdrop-blur-sm">
                   ★ 豆瓣 {current.rating}
                 </span>
               )}
               {media?.year && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/15 text-white/90 backdrop-blur-sm">
+                <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-white/15 text-white/90 backdrop-blur-sm">
                   {media.year}
                 </span>
               )}
               {media?.genres?.map((g) => (
                 <span
                   key={g}
-                  className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/10 text-white/80 backdrop-blur-sm"
+                  className="hidden sm:inline-block px-2 py-0.5 rounded-full text-xs font-medium bg-white/10 text-white/80 backdrop-blur-sm"
                 >
                   {g}
                 </span>
               ))}
               {isVideoReady && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/25 text-emerald-200 border border-emerald-400/35 backdrop-blur-sm">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/25 text-emerald-200 border border-emerald-400/35 backdrop-blur-sm">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                   预告预览中
                 </span>
@@ -1218,7 +1248,7 @@ function HeroCarousel({
               <button
                 type="button"
                 onClick={() => onPick(current.title)}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-on-accent text-sm font-bold shadow-lg shadow-black/30 transition-all hover:scale-[1.02] active:scale-[0.99]"
+                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl max-sm:min-h-11 bg-accent hover:bg-accent-hover text-on-accent text-sm font-bold shadow-lg shadow-black/30 transition-all hover:scale-[1.02] active:scale-[0.99]"
               >
                 <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden>
                   <path d="M8 5v14l11-7z" />
@@ -1228,7 +1258,7 @@ function HeroCarousel({
               <button
                 type="button"
                 onClick={() => setActiveIndex((i) => (i + 1) % items.length)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm font-medium backdrop-blur-md border border-white/15 transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl max-sm:min-h-11 bg-white/15 hover:bg-white/25 text-white text-sm font-medium backdrop-blur-md border border-white/15 transition-colors"
               >
                 换一部
               </button>
@@ -1243,7 +1273,7 @@ function HeroCarousel({
                   })
                 }
                 className={cn(
-                  'inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-medium backdrop-blur-md border transition-colors',
+                  'inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl max-sm:min-h-11 text-xs font-medium backdrop-blur-md border transition-colors',
                   isHeroSaved
                     ? 'bg-amber-500/25 text-amber-200 border-amber-400/40'
                     : 'bg-black/40 hover:bg-black/60 text-white/90 border-white/15'
@@ -1256,7 +1286,7 @@ function HeroCarousel({
                 onClick={() => setUserPaused((p) => !p)}
                 aria-label={userPaused ? '恢复自动轮播与预览' : '暂停自动轮播与预览'}
                 title={userPaused ? '恢复轮播与预览' : '暂停轮播与预览'}
-                className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-black/40 hover:bg-black/60 text-white/85 text-xs font-medium backdrop-blur-md border border-white/15 transition-colors"
+                className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl max-sm:min-h-11 bg-black/40 hover:bg-black/60 text-white/85 text-xs font-medium backdrop-blur-md border border-white/15 transition-colors"
               >
                 {userPaused ? '▶ 继续预览' : '⏸ 暂停'}
               </button>
@@ -1266,7 +1296,7 @@ function HeroCarousel({
                   onClick={() => setMuted((m) => !m)}
                   aria-label={muted ? '开启预告片声音' : '静音预告片'}
                   title={muted ? '开启声音' : '静音'}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/40 hover:bg-black/60 text-white/90 text-xs font-medium backdrop-blur-md border border-white/15 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl max-sm:min-h-11 bg-black/40 hover:bg-black/60 text-white/90 text-xs font-medium backdrop-blur-md border border-white/15 transition-colors"
                 >
                   {muted ? '🔇 开启声音' : '🔊 静音'}
                 </button>
@@ -1313,11 +1343,11 @@ function HeroCarousel({
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
                     {item.rating && (
-                      <span className="absolute top-1 right-1 px-1 py-0.5 rounded text-[9px] font-bold bg-black/65 text-amber-300 tabular-nums">
+                      <span className="absolute top-1 right-1 px-1 py-0.5 rounded text-[11px] font-bold bg-black/65 text-amber-300 tabular-nums">
                         {item.rating}
                       </span>
                     )}
-                    <div className="absolute inset-x-1.5 bottom-1 text-[11px] font-semibold text-white truncate drop-shadow">
+                    <div className="absolute inset-x-1.5 bottom-1 text-xs font-semibold text-white truncate drop-shadow">
                       {item.title}
                     </div>
                   </div>
@@ -1349,7 +1379,7 @@ function RailHeader({
       <button
         type="button"
         onClick={onMore}
-        className="text-xs text-muted hover:text-accent transition-colors shrink-0 inline-flex items-center gap-0.5"
+        className="tap text-xs text-muted hover:text-accent transition-colors shrink-0 inline-flex items-center gap-0.5"
       >
         更多
         <span aria-hidden>›</span>
@@ -1365,6 +1395,7 @@ function DoubanRail({
   cols = 8,
   maxRows = 2,
   loading,
+  onRetry,
   onPick,
   onMore,
 }: {
@@ -1374,6 +1405,8 @@ function DoubanRail({
   cols?: number;
   maxRows?: number;
   loading: boolean;
+  /** 仅在加载失败时传入 */
+  onRetry?: () => void;
   onPick: (title: string) => void;
   onMore: () => void;
 }) {
@@ -1389,6 +1422,8 @@ function DoubanRail({
             <DoubanCard key={item.id} item={item} onClick={() => onPick(item.title)} />
           ))}
         </div>
+      ) : onRetry ? (
+        <ErrorState message={`${title}加载失败`} onRetry={onRetry} />
       ) : null}
     </section>
   );

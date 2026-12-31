@@ -52,7 +52,7 @@ export function SectionTitle({ title, hint, extra }: { title: string; hint?: str
     <div className="flex items-center justify-between gap-2 mb-2.5">
       <div className="min-w-0">
         <h3 className="text-sm font-semibold text-content">{title}</h3>
-        {hint && <p className="text-[11px] text-faint truncate">{hint}</p>}
+        {hint && <p className="text-xs text-faint truncate">{hint}</p>}
       </div>
       {extra}
     </div>
@@ -195,7 +195,7 @@ export function TestBadge({
       {state?.status === 'done' && (
         <span
           className={cn(
-            'text-[10px] px-1.5 py-0.5 rounded',
+            'text-[11px] px-1.5 py-0.5 rounded',
             state.ok ? 'bg-success/15 text-success' : 'bg-danger/15 text-danger'
           )}
           title={state.ok ? `${state.ms}ms` : state.error}
@@ -229,7 +229,7 @@ export function HealthBadge({ sourceKey }: { sourceKey: string }) {
   if (inDisabledSub) {
     return (
       <span
-        className="text-[10px] px-1.5 py-0.5 rounded bg-warning/15 text-warning shrink-0"
+        className="text-[11px] px-1.5 py-0.5 rounded bg-warning/15 text-warning shrink-0"
         title="所属订阅已被停用，该源暂不参与搜索；到「数据源订阅」重新启用即可"
       >
         订阅已停用
@@ -248,7 +248,7 @@ export function HealthBadge({ sourceKey }: { sourceKey: string }) {
       <span className="flex items-center gap-1 shrink-0">
         <span
           className={cn(
-            'inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded',
+            'inline-flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded',
             permanent ? 'bg-danger/15 text-danger' : 'bg-warning/15 text-warning'
           )}
           title={
@@ -261,7 +261,7 @@ export function HealthBadge({ sourceKey }: { sourceKey: string }) {
           {permanent ? '已停用' : remainText}
         </span>
         <button
-          className="text-[10px] px-1.5 py-0.5 rounded text-muted hover:text-accent hover:bg-hover transition-colors"
+          className="text-[11px] px-1.5 py-0.5 rounded text-muted hover:text-accent hover:bg-hover transition-colors"
           aria-label="恢复此源"
           title="清除健康度记录，立即恢复参与搜索"
           onClick={() => {
@@ -277,7 +277,7 @@ export function HealthBadge({ sourceKey }: { sourceKey: string }) {
 
   if (entry.ok) {
     return (
-      <span className="text-[10px] px-1.5 py-0.5 rounded bg-success/15 text-success shrink-0" title={`上次搜索 ${entry.ms}ms`}>
+      <span className="text-[11px] px-1.5 py-0.5 rounded bg-success/15 text-success shrink-0" title={`上次搜索 ${entry.ms}ms`}>
         ✓ {entry.ms}ms
       </span>
     );
@@ -285,7 +285,7 @@ export function HealthBadge({ sourceKey }: { sourceKey: string }) {
   return (
     <span
       className={cn(
-        'text-[10px] px-1.5 py-0.5 rounded shrink-0',
+        'text-[11px] px-1.5 py-0.5 rounded shrink-0',
         entry.timedOut ? 'bg-warning/15 text-warning' : 'bg-danger/15 text-danger'
       )}
       title={entry.error}

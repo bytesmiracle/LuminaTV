@@ -212,3 +212,24 @@ describe('磁盘直写：没有可重放的产物', () => {
     expect(detectSavingCapability()).toBe('fs-access');
   });
 });
+
+describe('内存聚合：分片视图', () => {
+  it('分片只是大缓冲区的一段时，只写入这一段', async () => {
+    const click = vi.fn();
+    vi.stubGlobal('document', {
+      createElement: () => ({ click, remove: vi.fn() }),
+      body: { appendChild: vi.fn() },
+    });
+    let blob: Blob | undefined;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => {
+      blob = b as Blob;
+      return 'blob:view';
+    });
+    const target = createMemoryTarget('a.ts');
+    await target.write(new Uint8Array([1, 2, 3, 4, 5]).subarray(1, 3));
+    await target.close();
+    expect([...new Uint8Array(await blob!.arrayBuffer())]).toEqual([2, 3]);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+});

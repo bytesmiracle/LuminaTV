@@ -13,10 +13,12 @@ import {
 // 接管连接并跳过 safeLookup/ssrfConnect。用 NO_PROXY=* 固定测试口径。
 let savedNoProxy: string | undefined;
 beforeEach(() => {
+  process.env.LIVE_ALLOW_LOOPBACK = '1'; // 测试服务只能监听本机；点播口径不受此开关影响
   savedNoProxy = process.env.NO_PROXY;
   process.env.NO_PROXY = '*';
 });
 afterEach(() => {
+  delete process.env.LIVE_ALLOW_LOOPBACK;
   if (savedNoProxy === undefined) delete process.env.NO_PROXY;
   else process.env.NO_PROXY = savedNoProxy;
 });

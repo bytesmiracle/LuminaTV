@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { hardenProxyHeaders } from '@/lib/proxy-safety';
 import { guardRequest } from '@/lib/api-guard';
 import { fetchWithSafeRedirects, getCache, setCache } from '@/lib/fetch-utils';
 import { fetchNeteaseSongFees, isKnownTrialAudioUrl, isTrialFee } from '@/lib/music-filter';
@@ -442,7 +443,7 @@ export async function GET(req: Request) {
         }
         return new NextResponse(audioRes.body, {
           status: audioRes.status,
-          headers,
+          headers: hardenProxyHeaders(new Headers(headers)),
         });
       } catch {
         // 自动切换下一个节点

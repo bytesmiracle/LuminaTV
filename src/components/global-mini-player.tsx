@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import Hls from 'hls.js';
-import { useMiniPlayerStore, type MiniPlayerSession } from '@/lib/mini-player';
+import {
+  LIVE_RESTORE_EVENT,
+  MV_RESTORE_EVENT,
+  SHORTS_RESTORE_EVENT,
+  useMiniPlayerStore,
+  type MiniPlayerSession,
+} from '@/lib/mini-player';
 import {
   buildAccelProxyUrl,
   createHlsLoader,
@@ -31,10 +37,6 @@ import {
 const MIN_WIDTH = 260;
 const MAX_WIDTH = 760;
 const DEFAULT_WIDTH = 370;
-
-export const LIVE_RESTORE_EVENT = 'luminatv:live-restore-theater';
-export const MV_RESTORE_EVENT = 'luminatv:mv-restore-theater';
-export const SHORTS_RESTORE_EVENT = 'luminatv:shorts-restore-theater';
 
 function widthStorageKey(mode: 'vod' | 'live') {
   return `lumina-mini-player-width-${mode}`;
@@ -563,12 +565,12 @@ function MiniPlayerCard({
               isLive ? 'bg-rose-500 animate-pulse' : paused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
             }`}
           />
-          <span className="text-[10px] px-1 py-0.5 rounded bg-chip text-faint shrink-0">
+          <span className="text-[11px] px-1 py-0.5 rounded bg-chip text-faint shrink-0">
             {session.badgeLabel || (isLive ? '直播' : '点播')}
           </span>
           <span className="text-xs font-semibold text-content truncate">{session.title}</span>
           {session.episodeLabel && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-chip text-muted shrink-0 max-w-[76px] truncate">
+            <span className="text-[11px] px-1.5 py-0.5 rounded bg-chip text-muted shrink-0 max-w-[76px] truncate">
               {session.episodeLabel}
             </span>
           )}
@@ -577,7 +579,7 @@ function MiniPlayerCard({
           <button
             type="button"
             onClick={returnToFull}
-            className="btn-ghost btn-sm text-[11px] px-2 py-0.5"
+            className="btn-ghost btn-sm text-xs px-2 py-0.5"
             title={isLive ? '还原为直播大窗' : '回到完整播放页继续观看'}
           >
             {isLive ? '还原大窗' : '回到播放'}

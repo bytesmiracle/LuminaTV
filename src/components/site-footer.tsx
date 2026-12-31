@@ -103,7 +103,7 @@ export function SiteFooter() {
             className="group relative inline-flex items-center gap-1.5 font-medium text-muted hover:text-accent transition-colors"
           >
             <span>{BRAND.fullTitle}</span>
-            <span className="inline-flex items-center rounded-full border border-line bg-chip px-2 py-0.5 text-[11px] font-mono tabular-nums text-content group-hover:border-accent/40 group-hover:text-accent transition-colors">
+            <span className="inline-flex items-center rounded-full border border-line bg-chip px-2 py-0.5 text-xs font-mono tabular-nums text-content group-hover:border-accent/40 group-hover:text-accent transition-colors">
               v{appVersion}
             </span>
             <UpdateTip update={appUpdate} />

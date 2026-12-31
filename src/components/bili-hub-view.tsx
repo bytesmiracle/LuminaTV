@@ -198,12 +198,12 @@ export function BiliHubView() {
                     />
                   )}
                   {item.duration && (
-                    <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[11px] text-white tabular-nums">
+                    <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-xs text-white tabular-nums">
                       {item.duration}
                     </span>
                   )}
                   {item.playCount > 0 && (
-                    <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-[11px] text-white/90 tabular-nums">
+                    <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-xs text-white/90 tabular-nums">
                       ▶ {formatPlayCount(item.playCount)}
                     </span>
                   )}
@@ -212,7 +212,7 @@ export function BiliHubView() {
                   <div className="text-sm font-semibold text-content line-clamp-2 leading-snug">
                     {item.title}
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-faint pt-1">
+                  <div className="flex items-center justify-between gap-2 text-xs text-faint pt-1">
                     <span className="truncate">{item.author}</span>
                     {item.tname && <span className="shrink-0 px-1.5 py-0.5 rounded bg-chip">{item.tname}</span>}
                   </div>

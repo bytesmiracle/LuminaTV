@@ -234,7 +234,7 @@ export function HeaderUpdatePill() {
               <Icon name="close" className="w-3.5 h-3.5" />
             </button>
           </div>
-          <p className="mt-1.5 text-[11px] text-muted leading-relaxed">
+          <p className="mt-1.5 text-xs text-muted leading-relaxed">
             {status.canSelfUpdate
               ? '安装包已在后台闲时下载完成，点击即可自动更新并重启（保留全部配置）。'
               : '发现新版本，点击查看更新内容并下载安装。'}
@@ -243,7 +243,7 @@ export function HeaderUpdatePill() {
             <button
               type="button"
               onClick={dismissReadyToast}
-              className="px-2 py-1 rounded-md text-[11px] text-muted hover:text-content hover:bg-hover transition-colors"
+              className="px-2 py-1 rounded-md text-xs text-muted hover:text-content hover:bg-hover transition-colors"
             >
               稍后再说
             </button>
@@ -253,7 +253,7 @@ export function HeaderUpdatePill() {
                 dismissReadyToast();
                 setDialogOpen(true);
               }}
-              className="px-2.5 py-1 rounded-md text-[11px] bg-chip text-content hover:bg-hover transition-colors"
+              className="px-2.5 py-1 rounded-md text-xs bg-chip text-content hover:bg-hover transition-colors"
             >
               查看详情
             </button>
@@ -265,7 +265,7 @@ export function HeaderUpdatePill() {
                   setDialogOpen(true);
                   void handleApply();
                 }}
-                className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-accent text-on-accent hover:bg-accent-hover transition-colors"
+                className="px-2.5 py-1 rounded-md text-xs font-medium bg-accent text-on-accent hover:bg-accent-hover transition-colors"
               >
                 立即更新
               </button>
@@ -312,7 +312,7 @@ export function HeaderUpdatePill() {
 
               {isDownloading && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
+                  <div className="flex items-center justify-between text-xs text-faint tabular-nums">
                     <span>正在后台静默下载安装包...</span>
                     <span>
                       {formatMB(status.downloadedBytes)}

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Header } from '@/components/header';
-import { MV_RESTORE_EVENT } from '@/components/global-mini-player';
+import { MV_RESTORE_EVENT } from '@/lib/mini-player';
 import { EmptyState, LoadingState } from '@/components/states';
 import { useToast } from '@/components/toast';
 import { Icon } from '@/components/icon';
@@ -1230,12 +1230,12 @@ export default function MusicPage() {
                             />
                           )}
                           {mv.durationMs > 0 && (
-                            <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[11px] text-white tabular-nums">
+                            <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-xs text-white tabular-nums">
                               {formatMvDuration(mv.durationMs)}
                             </span>
                           )}
                           {mv.playCount > 0 && (
-                            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-[11px] text-white/90 tabular-nums">
+                            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-xs text-white/90 tabular-nums">
                               ▶ {formatPlayCount(mv.playCount)}
                             </span>
                           )}
@@ -1505,7 +1505,7 @@ export default function MusicPage() {
         <aside className="hidden lg:flex w-[228px] shrink-0 flex-col border-r border-line/70 bg-surface-raised/40 px-3 py-5 justify-between sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto scrollbar-thin">
           <div className="space-y-6">
             <div>
-              <p className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
+              <p className="px-3 mb-2 text-xs font-semibold uppercase tracking-wider text-faint">
                 发现音乐
               </p>
               <nav className="space-y-1">
@@ -1546,7 +1546,7 @@ export default function MusicPage() {
             </div>
 
             <div>
-              <p className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
+              <p className="px-3 mb-2 text-xs font-semibold uppercase tracking-wider text-faint">
                 我的音乐
               </p>
               <nav className="space-y-1">
@@ -1565,7 +1565,7 @@ export default function MusicPage() {
                 >
                   <span>我的收藏</span>
                   {favorites.length > 0 && (
-                    <span className="text-[11px] tabular-nums opacity-80">{favorites.length}</span>
+                    <span className="text-xs tabular-nums opacity-80">{favorites.length}</span>
                   )}
                 </button>
               </nav>
@@ -1585,13 +1585,13 @@ export default function MusicPage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold text-content truncate">{currentTrack.name}</p>
-                  <p className="text-[11px] text-faint truncate">{currentTrack.artist}</p>
+                  <p className="text-xs text-faint truncate">{currentTrack.artist}</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setLyricsOpen(!lyricsOpen)}
                   className={cn(
-                    'shrink-0 text-[11px] px-2 py-1 rounded-md transition-colors',
+                    'shrink-0 text-xs px-2 py-1 rounded-md transition-colors',
                     lyricsOpen ? 'bg-accent text-on-accent' : 'bg-accent/15 text-accent hover:bg-accent hover:text-white'
                   )}
                   title="展开/收起同步歌词"
@@ -1607,7 +1607,7 @@ export default function MusicPage() {
                       style={{ width: `${Math.min(100, (currentTime / duration) * 100)}%` }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-faint tabular-nums">
+                  <div className="flex items-center justify-between text-[11px] text-faint tabular-nums">
                     <span className="truncate text-accent/85 max-w-[110px]">
                       {(() => {
                         for (let i = lyrics.length - 1; i >= 0; i--) {
@@ -1776,7 +1776,7 @@ export default function MusicPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-content">扩展音源设置（可选）</h2>
-                  <p className="text-[11px] text-faint mt-0.5">
+                  <p className="text-xs text-faint mt-0.5">
                     内置音源已接入云端每日自动测活节点与全曲兜底，不配置也能直接畅听与下载；仅在需导入第三方洛雪 <code className="text-accent">.js</code> 无损脚本或自建节点时配置。
                   </p>
                 </div>
@@ -1795,7 +1795,7 @@ export default function MusicPage() {
                   <div className="flex items-center gap-2">
                     <span className="font-semibold text-content">洛雪自定义音源 (.js)</span>
                     {activeLxScript && (
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[10px]">
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-[11px]">
                         当前启用：{activeLxScript.name}
                       </span>
                     )}
@@ -1864,7 +1864,7 @@ export default function MusicPage() {
                       onChange={(e) => setLxCodeDraft(e.target.value)}
                       rows={6}
                       placeholder="//@name 我的洛雪音源&#10;//@version 1.0.0&#10;const { EVENT_NAMES, on, send, request } = globalThis.lx..."
-                      className="input w-full py-2 font-mono text-[11px] leading-relaxed"
+                      className="input w-full py-2 font-mono text-xs leading-relaxed"
                     />
                     <div className="flex justify-end gap-2">
                       <button
@@ -1890,7 +1890,7 @@ export default function MusicPage() {
                 )}
 
                 {lxScripts.length === 0 ? (
-                  <p className="text-[11px] text-faint">
+                  <p className="text-xs text-faint">
                     暂未添加洛雪音源脚本。导入后可配合内置网易云 / B站音乐 / Audius 使用，自动保留并解锁更多 VIP 与无损曲目。
                   </p>
                 ) : (
@@ -1910,23 +1910,23 @@ export default function MusicPage() {
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold text-content">{sc.name}</span>
                               {sc.version && (
-                                <span className="px-1.5 py-0.5 rounded bg-chip text-[10px] text-faint">
+                                <span className="px-1.5 py-0.5 rounded bg-chip text-[11px] text-faint">
                                   {sc.version}
                                 </span>
                               )}
-                              {sc.author && <span className="text-[11px] text-faint">by {sc.author}</span>}
+                              {sc.author && <span className="text-xs text-faint">by {sc.author}</span>}
                               {sc.supportedSources?.map((code) => (
                                 <span
                                   key={code}
-                                  className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[10px]"
+                                  className="px-1.5 py-0.5 rounded bg-accent/15 text-accent text-[11px]"
                                 >
                                   {LX_SOURCE_LABELS[code] || code}
                                 </span>
                               ))}
                             </div>
-                            {sc.description && <p className="text-[11px] text-muted line-clamp-1">{sc.description}</p>}
+                            {sc.description && <p className="text-xs text-muted line-clamp-1">{sc.description}</p>}
                             {testRes && (
-                              <p className={cn('text-[11px]', testRes.ok ? 'text-emerald-400' : 'text-rose-400')}>
+                              <p className={cn('text-xs', testRes.ok ? 'text-emerald-400' : 'text-rose-400')}>
                                 {testRes.msg}
                               </p>
                             )}
@@ -2032,7 +2032,7 @@ export default function MusicPage() {
               </div>
 
               <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-surface/70 text-accent border border-accent/25">
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-0.5 rounded-full bg-surface/70 text-accent border border-accent/25">
                   {selectedAlbum
                     ? `专辑 · ${selectedAlbum.releaseYear || '精选'}`
                     : selectedArtist
@@ -2175,7 +2175,7 @@ export default function MusicPage() {
                   </button>
                 </div>
 
-                <span className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
+                <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
                   ✓ 免费可商用 · 免署名（Mixkit Free License）
                 </span>
               </div>
@@ -2206,7 +2206,7 @@ export default function MusicPage() {
               </div>
 
               {activeQuery && materialTranslated && (
-                <p className="text-[11px] text-faint">
+                <p className="text-xs text-faint">
                   已自动将中文关键词「{activeQuery}」映射为 <code className="text-accent">{materialTranslated}</code> 进行检索 · 点击任意条目即可试听或下载 MP3
                 </p>
               )}
@@ -2258,7 +2258,7 @@ export default function MusicPage() {
                         <p className="text-xs font-semibold text-content truncate group-hover:text-accent">
                           {al.name}
                         </p>
-                        <p className="text-[11px] text-faint truncate mt-0.5">
+                        <p className="text-xs text-faint truncate mt-0.5">
                           {al.releaseYear || '专辑'}
                           {al.trackCount > 0 ? ` · ${al.trackCount}首` : ''}
                         </p>
@@ -2302,7 +2302,7 @@ export default function MusicPage() {
                       <p className={cn('text-xs font-semibold truncate', isCurrent ? 'text-accent' : 'text-content')}>
                         {t.name}
                       </p>
-                      <p className="text-[11px] text-faint truncate mt-0.5">{t.artist}</p>
+                      <p className="text-xs text-faint truncate mt-0.5">{t.artist}</p>
                     </div>
                   );
                 })}
@@ -2329,7 +2329,7 @@ export default function MusicPage() {
                         )}
                       >
                         {feed.name}
-                        <span className="ml-1.5 opacity-70 text-[10px]">{feed.category}</span>
+                        <span className="ml-1.5 opacity-70 text-[11px]">{feed.category}</span>
                       </button>
                       {isCustom && (
                         <button
@@ -2474,16 +2474,16 @@ export default function MusicPage() {
                           </span>
                         </div>
                         {mv.playCount > 0 && (
-                          <span className="absolute top-2 right-2 text-[10px] px-2 py-0.5 rounded-full bg-black/55 text-white/90 backdrop-blur tabular-nums">
+                          <span className="absolute top-2 right-2 text-[11px] px-2 py-0.5 rounded-full bg-black/55 text-white/90 backdrop-blur tabular-nums">
                             ▶ {formatPlayCount(mv.playCount)}
                           </span>
                         )}
                         {mv.durationMs > 0 && (
-                          <span className="absolute bottom-2 right-2 text-[10px] px-1.5 py-0.5 rounded bg-black/65 text-white/90 tabular-nums">
+                          <span className="absolute bottom-2 right-2 text-[11px] px-1.5 py-0.5 rounded bg-black/65 text-white/90 tabular-nums">
                             {formatMvDuration(mv.durationMs)}
                           </span>
                         )}
-                        <span className="absolute bottom-2 left-2 text-[10px] px-1.5 py-0.5 rounded bg-accent/85 text-on-accent font-medium">
+                        <span className="absolute bottom-2 left-2 text-[11px] px-1.5 py-0.5 rounded bg-accent/85 text-on-accent font-medium">
                           MV
                         </span>
                       </div>
@@ -2503,7 +2503,7 @@ export default function MusicPage() {
                           >
                             {mv.artist}
                           </button>
-                          {mv.briefDesc && <span className="truncate text-[11px] opacity-75">{mv.briefDesc}</span>}
+                          {mv.briefDesc && <span className="truncate text-xs opacity-75">{mv.briefDesc}</span>}
                         </div>
                       </div>
                     </div>
@@ -2588,16 +2588,16 @@ export default function MusicPage() {
                             {t.name}
                           </span>
                           {activeTab === 'materials' ? (
-                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                            <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
                               免费商用
                             </span>
                           ) : activeQuery ? (
-                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-chip text-faint">
+                            <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-chip text-faint">
                               {MUSIC_PLATFORM_LABELS[t.source]}
                             </span>
                           ) : null}
                           {t.isVip && activeLxScript && (
-                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                            <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
                               洛雪无损
                             </span>
                           )}

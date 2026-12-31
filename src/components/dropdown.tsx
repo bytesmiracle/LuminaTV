@@ -151,7 +151,7 @@ export function Dropdown({
                       {o.label}
                     </span>
                     {o.hint && (
-                      <span className="block truncate whitespace-nowrap text-[11px] text-faint">{o.hint}</span>
+                      <span className="block truncate whitespace-nowrap text-xs text-faint">{o.hint}</span>
                     )}
                   </span>
                   {isSelected && <Icon name="check" className="ml-auto w-3.5 h-3.5 shrink-0 text-accent" />}

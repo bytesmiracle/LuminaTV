@@ -6,6 +6,8 @@
  * 把几十 MB 甚至更多内容一次性读进内存拖垮 Node 进程。
  */
 
+/** 单集 / 单频道的 m3u8（长片约 1MB） */
+export const MAX_VOD_PLAYLIST_BYTES = 8 * 1024 * 1024;
 export const MAX_LIVE_PLAYLIST_BYTES = 20 * 1024 * 1024;
 export const MAX_XMLTV_COMPRESSED_BYTES = 48 * 1024 * 1024;
 

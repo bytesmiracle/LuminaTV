@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { assertSha256 } from './release-verify';
 
 const execFileAsync = promisify(execFile);
 
@@ -80,14 +81,18 @@ export async function getFfmpegStatus(): Promise<FfmpegStatus> {
   };
 }
 
-function getFfmpegStaticAssetName(): string | null {
-  const p = process.platform;
-  const a = process.arch;
-  if (p === 'win32') return a === 'ia32' ? 'ffmpeg-win32-ia32' : 'ffmpeg-win32-x64';
-  if (p === 'darwin') return a === 'arm64' ? 'ffmpeg-darwin-arm64' : 'ffmpeg-darwin-x64';
-  if (p === 'linux') return a === 'arm64' ? 'ffmpeg-linux-arm64' : 'ffmpeg-linux-x64';
-  return null;
-}
+/**
+ * 固定版本与官方 Release 公布的 SHA-256：下载走第三方镜像也无法被替换。
+ * 升级版本时须从 GitHub Release 同步更新全部摘要。
+ */
+const FFMPEG_RELEASE = 'b6.1.1';
+const FFMPEG_SHA256: Record<string, string> = {
+  'win32-x64': '04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00',
+  'darwin-arm64': 'a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584',
+  'darwin-x64': 'ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894',
+  'linux-arm64': '6bb182d0d75d23028db82e9e4f723ca69b853d055698486e6984ddb2c06fb8ce',
+  'linux-x64': 'e7e7fb30477f717e6f55f9180a70386c62677ef8a4d4d1a5d948f4098aa3eb99',
+};
 
 let installInFlight: Promise<FfmpegStatus> | null = null;
 
@@ -105,12 +110,15 @@ async function runInstallFfmpeg(): Promise<FfmpegStatus> {
   if (existing) {
     return { installed: true, binPath: existing, platform: `${process.platform}/${os.arch()}` };
   }
-  const asset = getFfmpegStaticAssetName();
-  if (!asset) {
+  // Windows ARM 没有原生构建，沿用 x64 版（系统自带转译）
+  const arch = process.platform === 'win32' && process.arch === 'arm64' ? 'x64' : process.arch;
+  const target = `${process.platform}-${arch}`;
+  const sha256 = FFMPEG_SHA256[target];
+  if (!sha256) {
     throw new Error(`暂不支持当前系统架构（${process.platform}/${process.arch}）自动安装，请手动安装 ffmpeg`);
   }
 
-  const originUrl = `https://github.com/eugeneware/ffmpeg-static/releases/latest/download/${asset}`;
+  const originUrl = `https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_RELEASE}/ffmpeg-${target}`;
   const mirrors = [
     `https://gh-proxy.com/${originUrl}`,
     `https://ghfast.top/${originUrl}`,
@@ -144,6 +152,8 @@ async function runInstallFfmpeg(): Promise<FfmpegStatus> {
         lastErr = '下载文件不完整';
         continue;
       }
+      // 必须先校验再运行探测
+      await assertSha256(tmpPath, sha256);
       if (process.platform !== 'win32') {
         fs.chmodSync(tmpPath, 0o755);
       }

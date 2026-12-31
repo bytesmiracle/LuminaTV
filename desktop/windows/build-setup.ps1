@@ -37,6 +37,8 @@ function Sign-Binary([string]$FilePath, $Cert) {
 
 $appStageDir = Join-Path $SrcDir "app"
 if (Test-Path $appStageDir) {
+  & node (Join-Path $repoRoot "scripts\prepare-package-env.mjs") $appStageDir
+  if ($LASTEXITCODE -ne 0) { throw "prepare-package-env failed with exit code $LASTEXITCODE" }
   [System.IO.File]::WriteAllText((Join-Path $appStageDir "lumina-version.txt"), $Version, (New-Object System.Text.UTF8Encoding $false))
 }
 

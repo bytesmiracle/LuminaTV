@@ -1,6 +1,7 @@
 'use client';
 
 import type { SearchResponse, SearchStreamEvent, SourceSearchOutcome, VideoDetail, DoubanResponse, BangumiCalendarResponse, AuthStatusResponse, SourceConfig, SearchResultItem, LivePlaylistResponse, LiveEpgResponse, SourceListPayload, QualityProbeItem, QualityProbeResult } from './types';
+import { settleSearch } from './search-retry';
 
 /**
  * 客户端 API 封装。401 时触发全局事件打开登录框，
@@ -474,16 +475,22 @@ async function searchStream(
     throwForAuthStatus(res);
     if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
 
-    // done 事件缺失（流被截断）时退化为空结果，不让整次搜索报错
-    let final: SearchResponse = { list: [], failures: [] };
-    await consumeNdjson<SearchStreamEvent>(res, (event) => {
-      if (event.type === 'source') {
-        onSource(event);
-      } else if (event.type === 'done') {
-        final = { list: event.list, failures: event.failures };
-      }
-    });
-    return final;
+    const outcomes: SourceSearchOutcome[] = [];
+    let final: SearchResponse | null = null;
+    try {
+      await consumeNdjson<SearchStreamEvent>(res, (event) => {
+        if (event.type === 'source') {
+          outcomes.push(event);
+          onSource(event);
+        } else if (event.type === 'done') {
+          final = { list: event.list, failures: event.failures };
+        }
+      });
+    } catch (err) {
+      if (signal?.aborted || outcomes.length === 0) throw err;
+    }
+    // 流被截断：保留已收到的结果，没等到的源记为失败，由界面提供重试
+    return final ?? settleSearch(outcomes, sources.map((s) => s.key), '连接中断');
   }
 
 export type { SearchResponse, SearchResultItem };

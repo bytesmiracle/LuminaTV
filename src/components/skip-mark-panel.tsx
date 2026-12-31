@@ -274,7 +274,7 @@ export function SkipMarkPanel({
       panelStyle={mobileMaxHeight ? { maxHeight: mobileMaxHeight } : undefined}
       footer={
         <div>
-          <p className="mb-1.5 text-[11px] text-muted">记录（会先暂停在当前画面）</p>
+          <p className="mb-1.5 text-xs text-muted">记录（会先暂停在当前画面）</p>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -319,7 +319,7 @@ export function SkipMarkPanel({
             <span className="text-muted"> / {formatTime(clock.duration)}</span>
             {clock.paused && <span className="ml-1 text-muted">· 已暂停</span>}
           </p>
-          <p className="mt-1 text-[11px] text-muted">
+          <p className="mt-1 text-xs text-muted">
             已标记 {segments.length} 段 · 按剧名对本剧各集与同名资源生效 · 片尾记的是「距结尾多长」，
             各集时长不一样也会各自倒算起点
           </p>
@@ -377,9 +377,9 @@ export function SkipMarkPanel({
                     />
                     <span className="text-muted">[{label}]</span>
                     <span className="font-mono text-muted">{describeRange(seg, range)}</span>
-                    {notApplied && <span className="shrink-0 text-[10px] text-faint">本集不生效</span>}
+                    {notApplied && <span className="shrink-0 text-[11px] text-faint">本集不生效</span>}
                   </span>
-                  {isCurrent && <span className="shrink-0 text-[10px] text-accent">当前</span>}
+                  {isCurrent && <span className="shrink-0 text-[11px] text-accent">当前</span>}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-1">
                   <button
@@ -431,7 +431,7 @@ export function SkipMarkPanel({
             {autoSkipSegments ? '已开启' : '已关闭'}
           </span>
         </div>
-        <p className="mt-1 text-[11px] leading-relaxed text-muted">
+        <p className="mt-1 text-xs leading-relaxed text-muted">
           {autoSkipSegments
             ? '命中片头/中段自动跳段，片尾结束本集（是否连播看「自动连播」）。'
             : '命中片段只显示按钮，不自动跳。'}
@@ -439,7 +439,7 @@ export function SkipMarkPanel({
         </p>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
         <span>进度条色带：</span>
         {SEGMENT_TYPES.map((t) => (
           <span key={t} className="inline-flex items-center gap-1">

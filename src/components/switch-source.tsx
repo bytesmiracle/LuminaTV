@@ -4,15 +4,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/client-api';
 import type { SourceConfig, SearchResultItem } from '@/lib/types';
+import { matchEpisodeIndex } from '@/lib/failover';
 import { buildWatchUrl, cn } from '@/lib/utils';
-import { useAppStore, resolveSource } from '@/lib/store';
+import { useAppFields, resolveSource } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
 import { isVodEntryFailed } from '@/lib/source-rank';
 import { useToast } from './toast';
 import { Icon } from './icon';
 import { SmartImage } from './smart-image';
 import { EmptyState, LoadingState } from './states';
-import { useFocusTrap } from './use-focus-trap';
+import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 import { QualityBadge } from './quality-badge';
 import { useQualityProbe } from './use-quality-probe';
 
@@ -52,7 +53,14 @@ export function SwitchSourceModal({
   currentIndex: number;
   onClose: () => void;
 }) {
-  const store = useAppStore();
+  const store = useAppFields(
+    'customAPIs',
+    'customImageProxy',
+    'envSources',
+    'imageProxyMode',
+    'selectedKeys',
+    'yellowFilter',
+  );
   const router = useRouter();
   const { toast } = useToast();
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -70,7 +78,8 @@ export function SwitchSourceModal({
   const panelRef = useRef<HTMLDivElement>(null);
 
   // 打开时把焦点移入弹窗、Tab 圈闭在弹窗内、关闭后归还焦点
-  useFocusTrap(true, panelRef);
+  useFocusTrap(true, panelRef, { onEscape: onClose });
+  useBodyScrollLock(true);
 
   const sources = useMemo(() => {
     // selectedKeys 可能含历史残留的重复 key：按 key 去重，避免同源重复搜索/测速与 React key 撞车
@@ -83,22 +92,6 @@ export function SwitchSourceModal({
         return true;
       });
   }, [store]);
-
-  useEffect(() => {
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.body.style.overflow = prev;
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -247,7 +240,9 @@ export function SwitchSourceModal({
       toast('该源无可用播放资源', 'warning');
       return;
     }
-    const targetIndex = currentIndex < c.episodes ? currentIndex : 0;
+    const matched = matchEpisodeIndex(currentIndex, c.episodes);
+    if (matched === null) toast(`该源只有 ${c.episodes} 集，没有第 ${currentIndex + 1} 集，将从第 1 集播放`, 'warning');
+    const targetIndex = matched ?? 0;
     onClose();
     router.push(
       buildWatchUrl({
@@ -481,7 +476,7 @@ export function SwitchSourceModal({
                         </div>
                         {c.result.remarks && (
                           <p
-                            className="mt-0.5 pl-3.5 text-[11px] text-faint truncate"
+                            className="mt-0.5 pl-3.5 text-xs text-faint truncate"
                             title={c.result.remarks}
                           >
                             {c.result.remarks}
@@ -499,7 +494,7 @@ export function SwitchSourceModal({
                           onRetry={() => retry([c.result])}
                         />
                         {isCurrent && (
-                          <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-accent/20 text-accent">
+                          <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-accent/20 text-accent">
                             播放中
                           </span>
                         )}
@@ -520,7 +515,7 @@ export function SwitchSourceModal({
 
                       <div className="shrink-0 flex items-center gap-1.5">
                         {isCurrent ? (
-                          <span className="text-[11px] text-accent/90 font-medium">当前源</span>
+                          <span className="text-xs text-accent/90 font-medium">当前源</span>
                         ) : c.ok ? (
                           <button
                             type="button"
@@ -542,7 +537,7 @@ export function SwitchSourceModal({
                                   e.stopPropagation();
                                   switchTo(c);
                                 }}
-                                className="px-2 py-1 rounded-md text-[11px] text-warning bg-warning/10 hover:bg-warning/20 transition-colors"
+                                className="px-2 py-1 rounded-md text-xs text-warning bg-warning/10 hover:bg-warning/20 transition-colors"
                                 title="测速未通过，但已拿到剧集列表，可尝试播放"
                               >
                                 仍尝试
@@ -555,7 +550,7 @@ export function SwitchSourceModal({
                                 e.stopPropagation();
                                 void retest(c);
                               }}
-                              className="px-2 py-1 rounded-md text-[11px] text-muted bg-chip hover:bg-hover hover:text-content transition-colors disabled:opacity-50"
+                              className="px-2 py-1 rounded-md text-xs text-muted bg-chip hover:bg-hover hover:text-content transition-colors disabled:opacity-50"
                             >
                               {retestingKey === key ? '重测中...' : '重测'}
                             </button>
@@ -565,7 +560,7 @@ export function SwitchSourceModal({
                     </div>
 
                     {!c.ok && c.error && (
-                      <p className="text-[11px] text-faint/90 truncate -mt-1" title={c.error}>
+                      <p className="text-xs text-faint/90 truncate -mt-1" title={c.error}>
                         原因：{c.error}
                       </p>
                     )}

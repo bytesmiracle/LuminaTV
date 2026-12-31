@@ -90,12 +90,12 @@ export function DramaRecapCard({
           剧集速看
         </span>
         {item.duration && (
-          <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-medium tabular-nums">
+          <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-white text-[11px] font-medium tabular-nums">
             {item.duration}
           </span>
         )}
         {plays && (
-          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/65 text-white/90 text-[10px]">
+          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/65 text-white/90 text-[11px]">
             {plays}
           </span>
         )}
@@ -107,7 +107,7 @@ export function DramaRecapCard({
         >
           {item.title}
         </div>
-        <div className="text-[11px] text-faint truncate mt-1 flex items-center justify-between gap-2">
+        <div className="text-xs text-faint truncate mt-1 flex items-center justify-between gap-2">
           <span className="truncate">{item.author}</span>
           {item.year && <span className="shrink-0 tabular-nums">{item.year}</span>}
         </div>
@@ -239,7 +239,7 @@ export function DramaRecapView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-content font-medium">一口气看完 · 全集剧集速看</span>
-            <span className="text-[11px] text-faint">免费免登录 · 720P 流畅直播 · 支持分P选集</span>
+            <span className="text-xs text-faint">免费免登录 · 720P 流畅直播 · 支持分P选集</span>
           </div>
           <form onSubmit={submitSearch} className="flex items-center gap-1.5 w-full sm:w-auto">
             <input

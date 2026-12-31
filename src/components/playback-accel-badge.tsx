@@ -137,7 +137,7 @@ export function PlaybackAccelBadge({
         title={`${info.full}（点击查看缓冲与加速详情）`}
         className={cn(
           'inline-flex items-center gap-1 rounded-full border backdrop-blur-md transition-colors tabular-nums select-none',
-          compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-[11px]',
+          compact ? 'px-1.5 py-0.5 text-[11px]' : 'px-2 py-0.5 text-xs',
           info.accelerated
             ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/30'
             : 'bg-black/55 border-white/15 text-white/80 hover:text-white hover:bg-black/75'
@@ -161,7 +161,7 @@ export function PlaybackAccelBadge({
         <div
           className={cn(
             'absolute top-full mt-1.5 z-[70] rounded-xl border border-white/15 bg-black/90 backdrop-blur-md text-white/90 shadow-2xl',
-            compact ? 'w-56 p-2 text-[10px] space-y-1' : 'w-64 p-3 text-[11px] space-y-1.5',
+            compact ? 'w-56 p-2 text-[11px] space-y-1' : 'w-64 p-3 text-xs space-y-1.5',
             align === 'right' ? 'right-0' : 'left-0'
           )}
         >
@@ -169,7 +169,7 @@ export function PlaybackAccelBadge({
             <span className="font-semibold text-white">⚡ 播放加速与缓冲状态</span>
             <span
               className={cn(
-                'px-1.5 py-0.5 rounded text-[10px] font-medium',
+                'px-1.5 py-0.5 rounded text-[11px] font-medium',
                 info.accelerated ? 'bg-emerald-500/25 text-emerald-300' : 'bg-white/10 text-white/70'
               )}
             >

@@ -20,6 +20,12 @@ import { shouldPrefetch } from './video-prefetcher';
 
 const SMART_CACHE_CHANGED_EVENT = 'luminatv:smart-cache-changed';
 const TOUCH_DEBOUNCE_MS = 25_000;
+/**
+ * 缓存总量的上界估计：写入只做累加（覆盖同名条目会高估），估计值超限或太久没核对
+ * 才整表扫描，避免每次写入都把所有条目读进内存。
+ */
+const QUOTA_RESCAN_MS = 10 * 60 * 1000;
+let quotaEstimate: { bytes: number; scannedAt: number } | null = null;
 const touchCacheTimers = new Map<string, number>();
 
 export interface SmartCacheHit<T> {
@@ -259,7 +265,14 @@ export async function setSmartCache(
       hitCount: 1,
       expiresAt: now + ttl,
     });
-    await enforceSmartCacheQuota(settings);
+    if (quotaEstimate) quotaEstimate.bytes += bytes;
+    if (
+      !quotaEstimate ||
+      quotaEstimate.bytes > settings.metadataMaxBytes ||
+      now - quotaEstimate.scannedAt > QUOTA_RESCAN_MS
+    ) {
+      await enforceSmartCacheQuota(settings);
+    }
     notifySmartCacheChanged();
   } catch {
     /* IndexedDB 不可用时静默降级 */
@@ -319,6 +332,7 @@ export async function enforceSmartCacheQuota(
     }
 
     let totalBytes = alive.reduce((sum, item) => sum + item.bytes, 0);
+    quotaEstimate = { bytes: totalBytes, scannedAt: now };
     if (totalBytes <= conf.metadataMaxBytes) {
       if (removed > 0) notifySmartCacheChanged();
       return removed;
@@ -341,6 +355,7 @@ export async function enforceSmartCacheQuota(
       totalBytes -= item.bytes;
       overDelete.push(item.key);
     }
+    quotaEstimate = { bytes: totalBytes, scannedAt: now };
 
     if (overDelete.length > 0) {
       await db.mediaCache.bulkDelete(overDelete);
@@ -387,6 +402,7 @@ export async function clearExpiredAllCaches(): Promise<{ smartRemoved: number; s
 export async function clearAllSmartCache(): Promise<void> {
   try {
     await db.mediaCache.clear();
+    quotaEstimate = null;
     notifySmartCacheChanged();
   } catch { /* 忽略 */ }
 }

@@ -666,7 +666,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       {!error && (
         <div className="absolute top-3 right-3 flex items-center gap-1.5 bg-black/60 px-2 py-1 rounded-full pointer-events-none">
           <span className="live-dot" />
-          <span className="text-[10px] font-semibold text-white tracking-wider">LIVE</span>
+          <span className="text-[11px] font-semibold text-white tracking-wider">LIVE</span>
         </div>
       )}
       {/* 换台 OSD：频道名（全屏内同样可见） */}

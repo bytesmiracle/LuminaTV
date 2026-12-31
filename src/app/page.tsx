@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Header } from '@/components/header';
 import { RecommendSection } from '@/components/douban-section';
 import { PortalHome } from '@/components/portal-home';
@@ -18,9 +18,10 @@ import {
   isAdultSourceConfig,
 } from '@/lib/store';
 import { api } from '@/lib/client-api';
-import type { SearchResultItem, SourceSearchOutcome } from '@/lib/types';
+import { mergeRetriedSearch, settleSearch } from '@/lib/search-retry';
+import type { SearchResponse, SearchResultItem, SourceSearchOutcome } from '@/lib/types';
 import { SearchHistoryDropdown, useSearchHistory } from '@/components/search-history';
-import { cn, formatDisableTtl, validateSourceUrl } from '@/lib/utils';
+import { cn, validateSourceUrl } from '@/lib/utils';
 import { isRelevant, normalizeTitle } from '@/lib/cms-parser';
 import { isAdultContentItem } from '@/lib/adult-filter';
 import { qualityKey } from '@/lib/quality';
@@ -117,7 +118,7 @@ function groupMatchesQuality(
   });
 }
 import { useToast } from '@/components/toast';
-import { EmptyState } from '@/components/states';
+import { EmptyState, ErrorState } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { SiteFooter } from '@/components/site-footer';
 
@@ -127,6 +128,15 @@ import { SiteFooter } from '@/components/site-footer';
  */
 /** 搜索结果分批渲染的批大小：一次挂载上千张卡片会明显掉帧 */
 const RESULT_PAGE_SIZE = 60;
+/** 搜索超过这个时长仍未完成时，说明原因并提供停止入口 */
+const SLOW_SEARCH_MS = 5000;
+
+/** 按三档相关性排序（精确 > 相关 > 模糊） */
+function sortByRelevance(items: SearchResultItem[], query: string): SearchResultItem[] {
+  const exact = normalizeTitle(query);
+  const rankOf = (name: string) => (normalizeTitle(name) === exact ? 0 : isRelevant(name, query) ? 1 : 2);
+  return [...items].sort((a, b) => rankOf(a.name || '') - rankOf(b.name || ''));
+}
 
 export default function HomePage() {
   return (
@@ -173,6 +183,7 @@ function HomeContent() {
   const [adultRegion, setAdultRegion] = useState<AdultRegionFilter>('all');
   const [sortMode, setSortMode] = useState<SearchSortMode>('relevance');
   const [includeFuzzy, setIncludeFuzzy] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
@@ -234,8 +245,19 @@ function HomeContent() {
 
   const searchAdultFilter = !adultSourcesEnabled || yellowFilter;
 
+  // 逐源结算即更新：滚动健康度。临时停用只在页面汇总里显示，逐条弹提示会遮住搜索框
+  const recordOutcome = (outcome: SourceSearchOutcome) => {
+    for (const ev of useAppStore.getState().recordSourceHealth([outcome])) {
+      if (ev.permanent) toast(`「${sourceName(ev.key)}」多次失败，已停止参与搜索，可在设置中恢复`, 'warning');
+    }
+  };
+
+  const queryClient = useQueryClient();
+  const searchKey = ['search', urlQuery, querySourceSignature, searchAdultFilter];
+  /** 本次搜索实际发出的源（停用中的已剔除） */
+  const requestedKeysRef = useRef<string[]>([]);
   const searchQuery = useQuery({
-    queryKey: ['search', urlQuery, querySourceSignature, searchAdultFilter],
+    queryKey: searchKey,
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
     queryFn: ({ signal }) => {
       setStreamedOutcomes([]);
@@ -244,20 +266,14 @@ function HomeContent() {
       const sources = querySources.filter(
         (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
       );
+      requestedKeysRef.current = sources.map((s) => s.key);
       if (sources.length === 0) return { list: [], failures: [] };
       return api.search(urlQuery.slice(0, 100), sources, searchAdultFilter, {
         signal,
-        // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
+        // 结果边搜边渲染
         onSource: (outcome) => {
           setStreamedOutcomes((prev) => [...prev, outcome]);
-          for (const ev of useAppStore.getState().recordSourceHealth([outcome])) {
-            toast(
-              ev.permanent
-                ? `「${sourceName(ev.key)}」多次失败，已停止参与搜索，可在设置中恢复`
-                : `「${sourceName(ev.key)}」连续超时/失败，已停用 ${formatDisableTtl(ev.ttlMs ?? 0)}`,
-              'warning'
-            );
-          }
+          recordOutcome(outcome);
         },
       });
     },
@@ -291,18 +307,54 @@ function HomeContent() {
   };
 
   const isSearching = Boolean(urlQuery) && searchQuery.isFetching && !searchQuery.data;
+
+  const [slowSearch, setSlowSearch] = useState(false);
+  useEffect(() => {
+    setSlowSearch(false);
+    if (!isSearching) return;
+    const t = window.setTimeout(() => setSlowSearch(true), SLOW_SEARCH_MS);
+    return () => window.clearTimeout(t);
+  }, [isSearching, urlQuery]);
+
+  /** 停止等待：保留已返回的结果，剩余的源计入失败，之后可以单独重试 */
+  const stopWaiting = async () => {
+    const settled = settleSearch(streamedOutcomes, requestedKeysRef.current, '已停止等待');
+    await queryClient.cancelQueries({ queryKey: searchKey });
+    queryClient.setQueryData<SearchResponse>(searchKey, {
+      ...settled,
+      list: sortByRelevance(settled.list, urlQuery),
+    });
+  };
+
+  const [retrying, setRetrying] = useState(false);
+  const retryFailedSources = async () => {
+    const keys = failures.map((f) => f.sourceKey);
+    const sources = querySources.filter((s) => keys.includes(s.key));
+    if (sources.length === 0 || retrying) return;
+    setRetrying(true);
+    try {
+      const res = await api.search(urlQuery.slice(0, 100), sources, searchAdultFilter, {
+        // 手动重试只记成功：不因用户多点几次就把源停用
+        onSource: (outcome) => outcome.ok && recordOutcome(outcome),
+      });
+      queryClient.setQueryData<SearchResponse>(searchKey, (prev) => {
+        if (!prev) return prev;
+        const merged = mergeRetriedSearch(prev, res, keys);
+        return { ...merged, list: sortByRelevance(merged.list, urlQuery) };
+      });
+      const recovered = sources.length - res.failures.length;
+      toast(recovered > 0 ? `${recovered} 个源已恢复` : '这些源仍然没有响应', recovered > 0 ? 'success' : 'warning');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '重试失败', 'error');
+    } finally {
+      setRetrying(false);
+    }
+  };
   // 聚合数据未就绪时，用已结算源的结果增量渲染，并实时按三档相关性排序（精确 > 相关 > 模糊）
   const streamedList = useMemo(() => {
     const items = streamedOutcomes.flatMap((o) => o.list);
     if (!urlQuery || items.length <= 1) return items;
-    const exact = normalizeTitle(urlQuery);
-    const rankOf = (name: string) => {
-      const n = normalizeTitle(name);
-      if (n === exact) return 0;
-      if (isRelevant(name, urlQuery)) return 1;
-      return 2;
-    };
-    return [...items].sort((a, b) => rankOf(a.name || '') - rankOf(b.name || ''));
+    return sortByRelevance(items, urlQuery);
   }, [streamedOutcomes, urlQuery]);
   const list = useMemo(
     () => searchQuery.data?.list ?? (isSearching ? streamedList : []),
@@ -570,7 +622,7 @@ function HomeContent() {
                 {input && (
                   <button
                     type="button"
-                    className="shrink-0 self-center mr-1 p-1.5 rounded-full text-faint hover:text-content hover:bg-hover transition-colors"
+                    className="tap shrink-0 self-center inline-flex items-center justify-center p-1.5 rounded-full text-faint hover:text-content hover:bg-hover transition-colors"
                     onClick={() => {
                       if (urlQuery) {
                         clearSearchToDiscover();
@@ -625,7 +677,7 @@ function HomeContent() {
                 “<span className="text-content">{urlQuery}</span>” 的搜索结果
                 {isSearching ? (
                   <span className="text-faint">
-                    （已就绪 {streamedOutcomes.length}/{querySources.length} 个源…）
+                    （已就绪 {streamedOutcomes.length}/{requestedKeysRef.current.length || querySources.length} 个源…）
                   </span>
                 ) : (
                   searchQuery.data && (
@@ -674,23 +726,58 @@ function HomeContent() {
               </div>
             </div>
 
+            {isSearching && slowSearch && (
+              <div
+                role="status"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-chip px-3 py-2 text-sm text-muted"
+              >
+                <span>
+                  片源响应较慢，还在等 {Math.max(0, requestedKeysRef.current.length - streamedOutcomes.length)} 个源
+                  {streamedOutcomes.some((o) => o.list.length > 0) && '，已返回的结果可以直接点开'}
+                </span>
+                <button type="button" data-tv-focus="1" onClick={() => void stopWaiting()} className="btn-ghost btn-sm">
+                  停止等待
+                </button>
+              </div>
+            )}
+
             {!tvActive && failures.length > 0 && (
-              <div className="mb-3 text-xs bg-chip rounded-lg px-3 py-2 flex flex-wrap gap-x-3 gap-y-1">
-                <span className="text-faint">{isSearching ? '以下源暂时无响应：' : '部分点播源请求失败：'}</span>
-                {failures.map((f) => (
-                  <span key={f.sourceKey} className={f.timedOut ? 'text-warning' : 'text-faint'}>
-                    {f.timedOut ? '⏱' : '✗'} {sourceName(f.sourceKey)}
-                    {f.timedOut ? ' 超时' : ''}
-                  </span>
-                ))}
+              <div className="mb-3 text-xs bg-chip rounded-lg px-3 py-2 flex items-start justify-between gap-3">
+                {/* 失败的源可能有几十个，名单默认收起，不把搜索结果挤出首屏 */}
+                <details className="min-w-0 flex-1">
+                  <summary className="cursor-pointer py-1 text-muted">
+                    {failures.length} 个源{isSearching ? '暂时没有返回结果' : '请求失败'}
+                  </summary>
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                    {failures.map((f) => (
+                      <span key={f.sourceKey} className={f.timedOut ? 'text-warning' : 'text-faint'} title={f.error}>
+                        {sourceName(f.sourceKey)}
+                        {f.timedOut ? ' 超时' : ''}
+                      </span>
+                    ))}
+                  </div>
+                </details>
+                {!isSearching && (
+                  <button
+                    type="button"
+                    onClick={() => void retryFailedSources()}
+                    disabled={retrying}
+                    className="btn-ghost btn-sm shrink-0"
+                  >
+                    {retrying ? '正在重试…' : `重试失败源（${failures.length}）`}
+                  </button>
+                )}
               </div>
             )}
 
             {!tvActive && disabledSources.length > 0 && (
-              <div className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
-                {disabledSources.length} 个源因连续超时/失败已暂停参与搜索（临时停用的到期自动恢复，
-                长期停用的需在设置中手动恢复）：{disabledSources.map((key) => sourceName(key)).join('、')}
-              </div>
+              <details className="mb-3 text-xs text-faint bg-chip rounded-lg px-3 py-2">
+                <summary className="cursor-pointer py-1 text-muted">
+                  {disabledSources.length} 个源因连续超时或失败，暂不参与搜索
+                </summary>
+                <p className="mt-1">临时停用的到期自动恢复，长期停用的需在设置中手动恢复：</p>
+                <p className="mt-1">{disabledSources.map((key) => sourceName(key)).join('、')}</p>
+              </details>
             )}
 
             {!tvActive && offSubscriptionSources.length > 0 && (
@@ -706,7 +793,25 @@ function HomeContent() {
               <>
                 {/* 二次多维过滤面板（TV 模式隐藏复杂多排小标签，直接展示大搜索卡片） */}
                 {!tvActive && (
-                <div className="bg-surface/60 border border-line rounded-xl px-3.5 py-3 mb-4 space-y-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  aria-expanded={filtersOpen}
+                  aria-controls="search-filters"
+                  className={cn('tap sm:hidden btn-ghost w-full mb-3', hasSecondaryFilters && '!text-accent')}
+                >
+                  <Icon name="filter" className="w-4 h-4" />
+                  {filtersOpen ? '收起筛选' : hasSecondaryFilters ? '筛选（已启用）' : '筛选与排序'}
+                </button>
+                )}
+                {!tvActive && (
+                <div
+                  id="search-filters"
+                  className={cn(
+                    'bg-surface/60 border border-line rounded-xl px-3.5 py-3 mb-4 space-y-2.5 text-xs',
+                    !filtersOpen && 'max-sm:hidden'
+                  )}
+                >
                   {availableTypes.length > 1 && (
                     <div className="flex items-start gap-2">
                       <span className="text-faint shrink-0 pt-1 w-11">类型:</span>
@@ -715,7 +820,7 @@ function HomeContent() {
                           type="button"
                           onClick={() => setTypeFilter('all')}
                           className={cn(
-                            'px-2.5 py-1 rounded-md transition-colors',
+                            'tap px-2.5 py-1 rounded-md transition-colors',
                             typeFilter === 'all'
                               ? 'bg-accent text-on-accent font-medium'
                               : 'text-muted hover:text-content hover:bg-hover'
@@ -729,7 +834,7 @@ function HomeContent() {
                             type="button"
                             onClick={() => setTypeFilter(t.name)}
                             className={cn(
-                              'px-2.5 py-1 rounded-md transition-colors',
+                              'tap px-2.5 py-1 rounded-md transition-colors',
                               typeFilter === t.name
                                 ? 'bg-accent text-on-accent font-medium'
                                 : 'text-muted hover:text-content hover:bg-hover'
@@ -750,7 +855,7 @@ function HomeContent() {
                           type="button"
                           onClick={() => setYearFilter('all')}
                           className={cn(
-                            'px-2.5 py-1 rounded-md transition-colors',
+                            'tap px-2.5 py-1 rounded-md transition-colors',
                             yearFilter === 'all'
                               ? 'bg-accent text-on-accent font-medium'
                               : 'text-muted hover:text-content hover:bg-hover'
@@ -764,7 +869,7 @@ function HomeContent() {
                             type="button"
                             onClick={() => setYearFilter(y.year)}
                             className={cn(
-                              'px-2.5 py-1 rounded-md transition-colors',
+                              'tap px-2.5 py-1 rounded-md transition-colors',
                               yearFilter === y.year
                                 ? 'bg-accent text-on-accent font-medium'
                                 : 'text-muted hover:text-content hover:bg-hover'
@@ -785,7 +890,7 @@ function HomeContent() {
                           type="button"
                           onClick={() => setAreaFilter('all')}
                           className={cn(
-                            'px-2.5 py-1 rounded-md transition-colors',
+                            'tap px-2.5 py-1 rounded-md transition-colors',
                             areaFilter === 'all'
                               ? 'bg-accent text-on-accent font-medium'
                               : 'text-muted hover:text-content hover:bg-hover'
@@ -799,7 +904,7 @@ function HomeContent() {
                             type="button"
                             onClick={() => setAreaFilter(a.area)}
                             className={cn(
-                              'px-2.5 py-1 rounded-md transition-colors',
+                              'tap px-2.5 py-1 rounded-md transition-colors',
                               areaFilter === a.area
                                 ? 'bg-accent text-on-accent font-medium'
                                 : 'text-muted hover:text-content hover:bg-hover'
@@ -820,7 +925,7 @@ function HomeContent() {
                           type="button"
                           onClick={() => setSourceFilter('all')}
                           className={cn(
-                            'px-2.5 py-1 rounded-md transition-colors',
+                            'tap px-2.5 py-1 rounded-md transition-colors',
                             sourceFilter === 'all'
                               ? 'bg-accent text-on-accent font-medium'
                               : 'text-muted hover:text-content hover:bg-hover'
@@ -834,7 +939,7 @@ function HomeContent() {
                             type="button"
                             onClick={() => setSourceFilter(s.key)}
                             className={cn(
-                              'px-2.5 py-1 rounded-md transition-colors',
+                              'tap px-2.5 py-1 rounded-md transition-colors',
                               sourceFilter === s.key
                                 ? 'bg-accent text-on-accent font-medium'
                                 : 'text-muted hover:text-content hover:bg-hover'
@@ -861,7 +966,7 @@ function HomeContent() {
                             type="button"
                             onClick={() => setStatusFilter(opt.value)}
                             className={cn(
-                              'px-2.5 py-1 rounded-md transition-colors',
+                              'tap px-2.5 py-1 rounded-md transition-colors',
                               statusFilter === opt.value
                                 ? 'bg-accent text-on-accent font-medium'
                                 : 'text-muted hover:text-content hover:bg-hover'
@@ -888,7 +993,7 @@ function HomeContent() {
                             type="button"
                             onClick={() => setQualityFilter(opt.value)}
                             className={cn(
-                              'px-2.5 py-1 rounded-md transition-colors',
+                              'tap px-2.5 py-1 rounded-md transition-colors',
                               qualityFilter === opt.value
                                 ? 'bg-accent text-on-accent font-medium'
                                 : 'text-muted hover:text-content hover:bg-hover'
@@ -908,7 +1013,7 @@ function HomeContent() {
                           type="button"
                           onClick={() => setSortMode(opt.value)}
                           className={cn(
-                            'px-2.5 py-1 rounded-md transition-colors',
+                            'tap px-2.5 py-1 rounded-md transition-colors',
                             sortMode === opt.value
                               ? 'bg-accent text-on-accent font-medium'
                               : 'text-muted hover:text-content hover:bg-hover'
@@ -947,7 +1052,7 @@ function HomeContent() {
                               type="button"
                               onClick={() => setAdultFilter(opt.value)}
                               className={cn(
-                                'px-2.5 py-1 rounded-md transition-colors',
+                                'tap px-2.5 py-1 rounded-md transition-colors',
                                 adultFilter === opt.value
                                   ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30 font-medium'
                                   : 'text-muted hover:text-content hover:bg-hover'
@@ -975,7 +1080,7 @@ function HomeContent() {
                                 type="button"
                                 onClick={() => setAdultRegion(opt.value)}
                                 className={cn(
-                                  'px-2.5 py-1 rounded-md transition-colors',
+                                  'tap px-2.5 py-1 rounded-md transition-colors',
                                   adultRegion === opt.value
                                     ? 'bg-pink-500/20 text-pink-400 border border-pink-500/30 font-medium'
                                     : 'text-muted hover:text-content hover:bg-hover'
@@ -1024,6 +1129,12 @@ function HomeContent() {
               </>
             ) : isSearching ? (
               <ResultsSkeleton />
+            ) : searchQuery.isError ? (
+              <ErrorState
+                message={`搜索失败：${searchQuery.error.message}`}
+                onRetry={() => void searchQuery.refetch()}
+                className="!py-16"
+              />
             ) : fuzzyGroups.length > 0 ? (
               <EmptyState
                 icon="search"
@@ -1043,8 +1154,8 @@ function HomeContent() {
             ) : (
               <EmptyState
                 icon="search"
-                title="没有找到匹配的结果"
-                description="请尝试其他关键词或更换点播源"
+                title={failures.length > 0 ? `已响应的源里没有找到，另有 ${failures.length} 个源未响应` : '没有找到匹配的结果'}
+                description={failures.length > 0 ? '可点上方「重试失败源」再试一次' : '请尝试其他关键词或更换点播源'}
                 className="!py-16"
               />
             )}

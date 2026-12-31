@@ -1,21 +1,43 @@
 'use client';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import dynamic from 'next/dynamic';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ToastProvider } from './toast';
 import { AuthProvider } from './auth';
 import { IdlePrefetcher } from './idle-prefetcher';
-import { GlobalMiniPlayer } from './global-mini-player';
-import { GlobalMusicBar } from './global-music-bar';
 import { ThemeProvider } from './theme';
-import { GlobalDownloadManager } from './download-manager';
-import { YtDlpModal } from './ytdlp-modal';
+import { DeferredMount } from './deferred-mount';
 import { TvShell } from './tv-shell';
 import { useAppStore, hydrateLiveProbeResults } from '@/lib/store';
 import { api, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
-import { isStandalonePopup } from '@/lib/desktop-window';
+import { isDesktopApp, isStandalonePopup } from '@/lib/desktop-window';
+import { ADD_BATCH_EVENT, ADD_TASK_EVENT, SHOW_MANAGER_EVENT } from '@/lib/download-events';
+import { useMiniPlayerStore } from '@/lib/mini-player';
+import { useMusicStore } from '@/lib/music-store';
+
+// 小窗带着 hls.js、音乐条带着解析脚本运行器：有内容要播时才下载
+const GlobalMiniPlayer = dynamic(() => import('./global-mini-player').then((m) => m.GlobalMiniPlayer), { ssr: false });
+const GlobalMusicBar = dynamic(() => import('./global-music-bar').then((m) => m.GlobalMusicBar), { ssr: false });
+
+const DOWNLOAD_EVENTS = [ADD_TASK_EVENT, ADD_BATCH_EVENT, SHOW_MANAGER_EVENT] as const;
+const YTDLP_EVENTS = ['lumina:open-ytdlp'] as const;
+const loadDownloadManager = () => import('./download-manager').then((m) => m.GlobalDownloadManager);
+const loadYtDlpModal = () => import('./ytdlp-modal').then((m) => m.YtDlpModal);
+
+function GlobalPlayers() {
+  const hasMini = useMiniPlayerStore((s) => Boolean(s.vod || s.live));
+  const hasMusic = useMusicStore((s) => Boolean(s.currentTrack));
+  // 桌面版主界面要随时接收独立音乐窗口的同步消息，始终挂载
+  return (
+    <>
+      {hasMini && <GlobalMiniPlayer />}
+      {(hasMusic || isDesktopApp()) && <GlobalMusicBar />}
+    </>
+  );
+}
 
 export function Providers({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -66,12 +88,11 @@ export function Providers({ children }: { children: ReactNode }) {
         <ToastProvider>
           {/* 全站常驻：下载事件监听（enqueueDownload）依赖它存在——
               挂在 Header 里会让 /watch 等不渲染 Header 的页面派发的事件凭空丢失 */}
-          <GlobalDownloadManager />
-          <YtDlpModal />
+          <DeferredMount events={DOWNLOAD_EVENTS} load={loadDownloadManager} idleMs={8000} />
+          <DeferredMount events={YTDLP_EVENTS} load={loadYtDlpModal} />
           <AuthProvider>
             {!suppressGlobalChrome && <IdlePrefetcher />}
-            {!suppressGlobalChrome && <GlobalMiniPlayer />}
-            {!suppressGlobalChrome && <GlobalMusicBar />}
+            {!suppressGlobalChrome && <GlobalPlayers />}
             {!suppressGlobalChrome && <TvShell />}
             {children}
           </AuthProvider>

@@ -2,6 +2,8 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Icon } from './icon';
+import { useBodyScrollLock, useFocusTrap } from './use-focus-trap';
 import { api, onUnauthorized, STATUS_QUERY_KEY } from '@/lib/client-api';
 import { applyEnvPresets } from '@/lib/subscription-sync';
 import type { AuthStatusResponse } from '@/lib/types';
@@ -199,19 +201,25 @@ function LoginModal({
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [initial, setInitial] = useState<{ password?: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    let cancelled = false;
+    api.status().then(
+      (s) => {
+        if (!cancelled && s.initialPasswordActive) setInitial({ password: s.initialPassword });
+      },
+      () => {}
+    );
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [onClose]);
+  useBodyScrollLock(true);
+  useFocusTrap(true, panelRef, { initialFocusRef: inputRef, onEscape: onClose });
 
   const submit = async () => {
     if (!password.trim() || loading) return;
@@ -238,11 +246,21 @@ function LoginModal({
       }}
     >
       <div
-        className="bg-surface-raised rounded-xl p-6 w-full max-w-sm mx-4 shadow-2xl"
+        ref={panelRef}
+        tabIndex={-1}
+        className="relative bg-surface-raised rounded-xl p-6 w-full max-w-sm mx-4 shadow-2xl outline-none"
         role="dialog"
         aria-modal="true"
         aria-label={setupRequired ? '需要配置密码' : '访问验证'}
       >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭"
+          className="absolute top-2 right-2 w-11 h-11 flex items-center justify-center rounded-lg text-muted hover:text-content hover:bg-hover transition-colors"
+        >
+          <Icon name="close" className="w-5 h-5" />
+        </button>
         {setupRequired ? (
           <>
             <h2 className="text-lg font-semibold text-content mb-3">需要配置密码</h2>
@@ -259,6 +277,19 @@ function LoginModal({
             <p className="text-sm text-muted mb-4">
               {settingsOnlyAuth ? '进入源管理与系统设置需验证密码（日常观影免登录）' : '请输入密码继续访问'}
             </p>
+            {initial && (
+              <p className="text-sm text-content bg-surface rounded-lg px-3 py-2 mb-4 leading-relaxed">
+                {initial.password ? (
+                  <>
+                    初始密码：<code className="text-accent select-text">{initial.password}</code>
+                    <br />
+                    <span className="text-muted">仅在本机显示，可在「设置 → 安全与密码」中修改</span>
+                  </>
+                ) : (
+                  '初始密码请在运行 LuminaTV 的电脑上打开「设置」查看'
+                )}
+              </p>
+            )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -272,9 +303,11 @@ function LoginModal({
                 onChange={(e) => setPassword(e.target.value)}
                 className="input w-full"
                 placeholder="密码"
+                aria-label="密码"
+                aria-invalid={Boolean(error)}
                 autoComplete="current-password"
               />
-              {error && <p className="mt-2 text-sm text-danger">{error}</p>}
+              {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
               <button type="submit" className="btn-primary w-full mt-4" disabled={loading || !password.trim()}>
                 {loading ? '验证中...' : '进入'}
               </button>

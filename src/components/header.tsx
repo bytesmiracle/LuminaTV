@@ -1,13 +1,13 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { ThemeToggle } from './theme';
-import { SourceManagerDrawer } from './source-manager';
 import { HistoryPanel } from './history-panel';
 import { WatchlistPanel } from './watchlist-panel';
-import { requestShowDownloadManager } from './download-manager';
+import { requestShowDownloadManager } from '@/lib/download-events';
 import { Icon, type IconName } from './icon';
 import { SearchHistoryDropdown, useSearchHistory } from './search-history';
 import { HeaderUpdatePill } from './update-banner';
@@ -17,6 +17,9 @@ import { BRAND } from '@/lib/brand';
 import { useWatchlistStore } from '@/lib/watchlist';
 import { useAuth } from './auth';
 import { cn } from '@/lib/utils';
+
+/** 设置中心体积较大，首次打开时才下载 */
+const SourceManagerDrawer = dynamic(() => import('./source-manager').then((m) => m.SourceManagerDrawer), { ssr: false });
 
 /** 独立子组件读取 URL tab 参数，避免静态页（如 /about）缺少 Suspense 边界 */
 function DiscoverNavLink({ pathname }: { pathname: string }) {
@@ -125,7 +128,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <Link
               href="/about"
               title={`光影 LuminaTV v${getCurrentAppVersion()}`}
-              className="hidden md:inline-flex items-center rounded-full border border-line/80 bg-chip/70 px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-faint hover:text-accent hover:border-accent/40 transition-colors"
+              className="hidden md:inline-flex items-center rounded-full border border-line/80 bg-chip/70 px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-faint hover:text-accent hover:border-accent/40 transition-colors"
             >
               v{getCurrentAppVersion()}
             </Link>
@@ -224,7 +227,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
                 </svg>
                 {watchlistCount > 0 && (
-                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-accent text-on-accent text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-accent text-on-accent text-[11px] font-bold flex items-center justify-center tabular-nums">
                     {watchlistCount > 99 ? '99+' : watchlistCount}
                   </span>
                 )}
@@ -314,7 +317,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <div className="mt-1.5 flex items-center justify-between rounded-lg bg-chip px-3 py-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs text-muted">外观主题</span>
-                <span className="text-[10px] font-mono text-faint tabular-nums">v{getCurrentAppVersion()}</span>
+                <span className="text-[11px] font-mono text-faint tabular-nums">v{getCurrentAppVersion()}</span>
               </div>
               <ThemeToggle />
             </div>
@@ -322,7 +325,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
         )}
       </header>
 
-      <SourceManagerDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {settingsOpen && <SourceManagerDrawer open onClose={() => setSettingsOpen(false)} />}
       <HistoryPanel open={historyOpen} onClose={() => setHistoryOpen(false)} />
       <WatchlistPanel open={watchlistOpen} onClose={() => setWatchlistOpen(false)} />
     </>
@@ -357,7 +360,7 @@ function IconButton({
 }) {
   return (
     <button
-      className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className="tap inline-flex items-center justify-center p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
       title={label}
       aria-label={label}
       aria-expanded={expanded}
@@ -387,7 +390,7 @@ function MenuRow({
       href={href}
       onClick={onNavigate}
       className={cn(
-        'flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm transition-colors',
+        'flex items-center gap-2 rounded-lg px-3 min-h-11 text-sm transition-colors',
         active ? 'bg-hover text-content' : 'text-muted hover:bg-hover hover:text-content'
       )}
     >
@@ -411,7 +414,7 @@ function MenuAction({
     <button
       type="button"
       onClick={onClick}
-      className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm text-muted hover:bg-hover hover:text-content transition-colors text-left"
+      className="flex items-center gap-2 rounded-lg px-3 min-h-11 text-sm text-muted hover:bg-hover hover:text-content transition-colors text-left"
     >
       <Icon name={icon} className="w-4 h-4 shrink-0" />
       {children}

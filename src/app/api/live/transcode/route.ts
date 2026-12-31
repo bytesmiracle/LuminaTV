@@ -7,6 +7,8 @@ import {
   spawnLiveTranscode,
   type LiveTranscodeMode,
 } from '@/lib/ffmpeg-live';
+import { isTrustedLocalRequest } from '@/lib/local-request';
+import { streamProcessOutput } from '@/lib/process-stream';
 import { checkLiveUrlAllowed } from '@/lib/ssrf';
 
 export const runtime = 'nodejs';
@@ -63,32 +65,7 @@ export async function GET(req: Request) {
   }
   req.signal.addEventListener('abort', killProc, { once: true });
 
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      let closed = false;
-      const safeClose = () => {
-        if (closed) return;
-        closed = true;
-        try { controller.close(); } catch { /* 忽略 */ }
-      };
-      proc.stdout.on('data', (chunk: Buffer) => {
-        if (closed) return;
-        try {
-          controller.enqueue(new Uint8Array(chunk));
-        } catch {
-          killProc();
-          safeClose();
-        }
-      });
-      proc.stdout.on('end', safeClose);
-      proc.stdout.on('error', safeClose);
-      proc.on('exit', safeClose);
-      proc.on('error', safeClose);
-    },
-    cancel() {
-      killProc();
-    },
-  });
+  const stream = streamProcessOutput(proc);
 
   return new Response(stream, {
     status: 200,
@@ -110,9 +87,7 @@ export async function POST(req: Request) {
   if (guarded) return guarded;
 
   // 额外校验：仅限本机回环请求（防止局域网其他访客误触发下载）
-  const host = (req.headers.get('host') || '').toLowerCase();
-  const isLocal = host.startsWith('127.0.0.1:') || host.startsWith('localhost:') || host === '127.0.0.1' || host === 'localhost' || host.startsWith('[::1]');
-  if (!isLocal) {
+  if (!isTrustedLocalRequest(req)) {
     return jsonError('仅支持在服务端本机安装解码器组件', 403);
   }
 

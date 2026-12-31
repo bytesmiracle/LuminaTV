@@ -401,18 +401,18 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
           )
         )}
         {isProbing && probeProgress && (
-          <span className="text-[10px] text-faint whitespace-nowrap">
+          <span className="text-[11px] text-faint whitespace-nowrap">
             探测中 {formatProbeProgress(probeProgress)}
           </span>
         )}
         {probeHint && (
-          <span className="text-[10px] text-faint">{probeHint}</span>
+          <span className="text-[11px] text-faint">{probeHint}</span>
         )}
         {probeResults.size > 0 && !isProbing && (
           <>
             <button
               className={cn(
-                'shrink-0 px-2 py-0.5 rounded-full text-[10px] whitespace-nowrap transition-colors border',
+                'shrink-0 px-2 py-0.5 rounded-full text-[11px] whitespace-nowrap transition-colors border',
                 aliveFilter === 'green'
                   ? 'bg-accent text-on-accent border-accent'
                   : 'bg-chip text-muted border-line hover:text-content hover:bg-hover'
@@ -424,7 +424,7 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
             </button>
             <button
               className={cn(
-                'shrink-0 px-2 py-0.5 rounded-full text-[10px] whitespace-nowrap transition-colors border',
+                'shrink-0 px-2 py-0.5 rounded-full text-[11px] whitespace-nowrap transition-colors border',
                 aliveFilter === 'ok'
                   ? 'bg-accent text-on-accent border-accent'
                   : 'bg-chip text-muted border-line hover:text-content hover:bg-hover'
@@ -550,7 +550,7 @@ function GroupRow({
         <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
       </svg>
       <span className="flex-1 min-w-0 truncate text-xs font-medium text-content">{label}</span>
-      <span className="shrink-0 text-[10px] text-faint tabular-nums">{count}</span>
+      <span className="shrink-0 text-[11px] text-faint tabular-nums">{count}</span>
     </button>
   );
 }
@@ -641,7 +641,7 @@ const ChannelRow = memo(function ChannelRow({
               onExhausted={() => setLogoFailed(true)}
             />
           ) : (
-            <span className="text-[10px] text-faint">{channel.name.slice(0, 1)}</span>
+            <span className="text-[11px] text-faint">{channel.name.slice(0, 1)}</span>
           )}
         </div>
         <div className="flex-1 min-w-0">
@@ -657,7 +657,7 @@ const ChannelRow = memo(function ChannelRow({
             </span>
             {isHevc && (
               <span
-                className="shrink-0 rounded-full bg-warning/15 px-1.5 text-[10px] font-medium text-warning"
+                className="shrink-0 rounded-full bg-warning/15 px-1.5 text-[11px] font-medium text-warning"
                 title="H.265 编码：测活通过但 Chromium 内核通常无法解码，建议用 Edge/Safari"
               >
                 H.265
@@ -665,7 +665,7 @@ const ChannelRow = memo(function ChannelRow({
             )}
           </div>
           {channel.group && (
-            <div className="text-[10px] text-faint truncate">{channel.group}</div>
+            <div className="text-[11px] text-faint truncate">{channel.group}</div>
           )}
         </div>
         {/* 测速结果列：延迟 + 速率胶囊（绿=快且流畅，黄=慢/弱验证/超时，红=失效） */}
@@ -673,7 +673,7 @@ const ChannelRow = memo(function ChannelRow({
           <div
             title={probeTitle}
             className={cn(
-              'shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums leading-tight text-right',
+              'shrink-0 px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums leading-tight text-right',
               !probe.ok
                 ? probe.timedOut
                   ? 'bg-warning/15 text-warning'

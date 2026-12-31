@@ -69,18 +69,20 @@
 html,
 body {
   @apply bg-page text-content antialiased;
+}
+
+/* 只有操作控件和播放画面禁止选中（避免连点、拖动时误选），片名、简介、报错都可以复制 */
+button,
+[role='button'],
+nav,
+video,
+.art-video-player {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
-
-/* 输入框、代码块与显式声明 .select-text 的区域保留文本选择与复制 */
-input,
-textarea,
-[contenteditable='true'],
-pre,
-code,
-.select-text {
+button .select-text,
+[role='button'] .select-text {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -200,10 +202,31 @@ body {
  */
 @media (pointer: coarse) {
   .btn-sm {
-    @apply min-h-[40px] px-3;
+    @apply min-h-[44px] px-3;
   }
   .chip {
-    @apply min-h-[34px] px-2.5;
+    @apply min-h-[36px] px-2.5;
+  }
+}
+/* 手机上的主要操作：可点区域不小于 44px（TV 遥控模式不需要） */
+@media (pointer: coarse), (max-width: 640px) {
+  html:not([data-tv='1']) .tap {
+    min-width: 44px;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+/* 系统开启「减弱动态效果」时，全站动画与过渡立即完成（加载转圈保留，否则像卡死） */
+@media (prefers-reduced-motion: reduce) {
+  *:not(.animate-spin),
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

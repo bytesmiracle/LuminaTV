@@ -9,7 +9,7 @@ import type { SearchResultItem, VideoDetail } from '@/lib/types';
 import { buildWatchUrl } from '@/lib/utils';
 import { formatRemarks } from '@/lib/remarks';
 import { SmartImage } from './smart-image';
-import { useAppStore, resolveSource } from '@/lib/store';
+import { useAppFields, resolveSource } from '@/lib/store';
 import { useMiniPlayerStore } from '@/lib/mini-player';
 import {
   appendStandaloneParam,
@@ -33,7 +33,13 @@ import { Icon } from './icon';
  */
 
 export function DetailModal({ item, onClose }: { item: SearchResultItem | null; onClose: () => void }) {
-  const store = useAppStore();
+  const store = useAppFields(
+    'customAPIs',
+    'customImageProxy',
+    'envSources',
+    'imageProxyMode',
+    'proxyPlayback',
+  );
   const tvActive = useTvMode();
   const router = useRouter();
   const { toast } = useToast();

@@ -40,7 +40,7 @@ export default function ErrorPage({
           }}
           retryLabel={isChunkError ? '刷新页面' : '重试'}
         />
-        <div className="text-[11px] text-faint/90 max-w-md text-center space-y-1 break-all">
+        <div className="text-xs text-faint/90 max-w-md text-center space-y-1 break-all">
           <p>
             当前版本：LuminaTV v{LUMINA_APP_VERSION}
             {typeof navigator !== 'undefined' && /Chrome\/([\d.]+)/.exec(navigator.userAgent)

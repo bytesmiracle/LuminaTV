@@ -216,7 +216,7 @@ export function TvShell() {
             <span className="w-2.5 h-2.5 rounded-full bg-accent shadow-[0_0_10px_rgba(245,158,11,0.75)] shrink-0" />
             <div className="min-w-0">
               <div className="text-base font-bold text-content leading-tight truncate">光影 TV</div>
-              <div className="text-[11px] text-accent/90 font-medium">遥控大屏模式</div>
+              <div className="text-xs text-accent/90 font-medium">遥控大屏模式</div>
             </div>
           </div>
 
@@ -270,7 +270,7 @@ export function TvShell() {
                   {item.badge && (
                     <span
                       className={cn(
-                        'text-[10px] px-1.5 py-0.5 rounded font-semibold shrink-0',
+                        'text-[11px] px-1.5 py-0.5 rounded font-semibold shrink-0',
                         isActive ? 'bg-black/20 text-on-accent' : 'bg-accent/15 text-accent'
                       )}
                     >
@@ -328,7 +328,7 @@ export function TvShell() {
       {!hideRail && (
         <div
           aria-hidden
-          className="fixed bottom-3 right-4 z-30 pointer-events-none px-3 py-1.5 rounded-full bg-black/75 border border-white/10 text-[11px] text-white/80 backdrop-blur-sm"
+          className="fixed bottom-3 right-4 z-30 pointer-events-none px-3 py-1.5 rounded-full bg-black/75 border border-white/10 text-xs text-white/80 backdrop-blur-sm"
         >
           方向键移动 · OK 确认 · 返回键回左侧导航
         </div>

@@ -2,6 +2,15 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { POST } from './route';
 import { SESSION_COOKIE, signSession } from '@/lib/auth';
 
+// *.test 域名不存在，走真实 DNS 会在慢网络下把用例拖到超时
+vi.mock('node:dns/promises', () => ({
+  default: {
+    resolve4: async () => ['93.184.216.34'],
+    resolve6: async () => [],
+    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+  },
+}));
+
 /**
  * 测活接口单测：流式 NDJSON、codec 解析、内容校验、结果缓存、内网放行。
  * 上游一律用 mock fetch，不产生真实网络请求。
@@ -260,9 +269,9 @@ describe('POST /api/live/probe', () => {
 
     const segmentCalls = seen.filter((s) => s.url.includes('seg1.ts'));
     expect(segmentCalls.length).toBeGreaterThan(0);
-    // 可达性检查 bytes=0-1（收到响应头即 cancel）+ 吞吐采样 bytes=0-131071
+    // 可达性检查 bytes=0-1（收到响应头即 cancel）+ 吞吐采样 bytes=0-327679
     expect(segmentCalls.some((c) => c.range === 'bytes=0-1')).toBe(true);
-    expect(segmentCalls.every((c) => c.range === 'bytes=0-1' || c.range === 'bytes=0-131071')).toBe(true);
+    expect(segmentCalls.every((c) => c.range === 'bytes=0-1' || c.range === 'bytes=0-327679')).toBe(true);
   });
 
   it('未开启 LIVE_ALLOW_PRIVATE 时拒绝内网地址', async () => {

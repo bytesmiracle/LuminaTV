@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useAppStore } from '@/lib/store';
+import { useAppFields, useAppStore } from '@/lib/store';
 import { useToast } from './toast';
 import { api } from '@/lib/client-api';
 import { formatRelativeTime, hostnameOf, validateSourceUrl, cn } from '@/lib/utils';
@@ -35,7 +35,13 @@ interface LiveRow {
 }
 
 export function LiveSourceManager() {
-  const store = useAppStore();
+  const store = useAppFields(
+    'addLiveSubscription',
+    'liveEnvSources',
+    'liveSelectedUrls',
+    'liveSubscriptions',
+    'updateLiveSubscription',
+  );
   const { toast } = useToast();
   const [adding, setAdding] = useState(false);
   /** 正在编辑的手动源 URL（与「添加」共用同一表单） */
@@ -217,7 +223,7 @@ export function LiveSourceManager() {
                   {f.label}
                 </button>
               ))}
-              <span className="ml-auto text-[11px] text-faint">显示 {rows.length} 个</span>
+              <span className="ml-auto text-xs text-faint">显示 {rows.length} 个</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button className="btn-ghost btn-sm" onClick={toggleAll} disabled={rows.length === 0}>
@@ -263,13 +269,13 @@ export function LiveSourceManager() {
                         <div className="text-sm font-medium text-content truncate">
                           {row.label}
                           {row.preset && (
-                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-chip text-faint align-middle">
+                            <span className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded bg-chip text-faint align-middle">
                               部署者预置
                             </span>
                           )}
                           {fromSubscription && (
                             <span
-                              className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent align-middle"
+                              className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded bg-accent/10 text-accent align-middle"
                               title={`来自 ${row.fromSubscriptions.length} 个数据源订阅；删除单个订阅不影响此源，仅当不再被任何订阅引用时才会移除`}
                             >
                               订阅

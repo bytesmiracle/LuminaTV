@@ -18,11 +18,9 @@ const PROXY_ENV_KEYS = [
 ] as const;
 
 // 让预检的 DNS 查询稳定返回公网地址，测试不依赖外网 DNS
-vi.mock('node:dns/promises', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const lookup = () => Promise.resolve([{ address: '93.184.216.34', family: 4 }]);
-  return { ...actual, lookup, default: { ...(actual.default as object), lookup } };
-});
+vi.mock('./dns-resolve', () => ({
+  resolveHostAddresses: async () => [{ address: '93.184.216.34', family: 4 }],
+}));
 
 let savedEnv: Record<string, string | undefined>;
 

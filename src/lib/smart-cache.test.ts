@@ -164,3 +164,24 @@ describe('CacheSettings & SmartCache 淘汰策略', () => {
     expect(sum.shortsFeeds).toBe(1);
   });
 });
+
+describe('写入开销', () => {
+  const opts = { kind: 'vod-detail' as const, category: 'x' };
+
+  it('连续写入不会每次都读取整张缓存表', async () => {
+    await setSmartCache('warm', 1, opts);
+    const spy = vi.spyOn(db.mediaCache, 'toArray');
+    for (let i = 0; i < 20; i++) await setSmartCache(`k${i}`, 'v', opts);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it('累计超出上限时仍会淘汰，重复写同一条不虚增', async () => {
+    saveCacheSettings({ ...DEFAULT_CACHE_SETTINGS, metadataMaxBytes: 8 * 1024 * 1024 });
+    const big = 'x'.repeat(1024 * 1024); // 每条约 2MB
+    for (let i = 0; i < 10; i++) await setSmartCache('same', big, opts);
+    expect(memMediaCache.size).toBe(1);
+    for (let i = 0; i < 6; i++) await setSmartCache(`big${i}`, big, opts);
+    expect((await getSmartCacheSummary()).bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
+  });
+});

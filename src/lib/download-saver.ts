@@ -77,7 +77,7 @@ export function createMemoryTarget(filename: string, confirmOverBytes = 500 * 10
     // aborted 单独判：取消后 done 也为真，但那时绝不能把空产物发给浏览器。
     if (aborted || url) return;
     done = true;
-    const blob = new Blob(chunks.map((c) => c.buffer as ArrayBuffer));
+    const blob = new Blob(chunks as BlobPart[]);
     // Blob 已持有全部字节，分片数组就地释放（Chromium 的大 Blob 由 blob storage 兜底，
     // 不一定继续占 JS 堆），这样保留可重存的产物不会等于把整集再背一份。
     chunks.length = 0;

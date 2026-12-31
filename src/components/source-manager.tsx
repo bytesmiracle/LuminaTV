@@ -38,7 +38,7 @@ import {
 } from '@/lib/smart-cache';
 import { EmptyState, Spinner } from './states';
 import { useSourceProbe } from './use-source-probe';
-import { allLiveSources, isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, resolveSource, subKeyPrefix, useAppStore } from '@/lib/store';
+import { allLiveSources, isInDisabledSubscription, isSourceDisabled, keyBelongsToSubscription, resolveSource, subKeyPrefix, useAppFields, useAppStore } from '@/lib/store';
 import type { SourceConfig } from '@/lib/types';
 import { useToast } from './toast';
 import { formatRelativeTime, hostnameOf, validateSourceUrl, cn } from '@/lib/utils';
@@ -155,7 +155,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-content leading-tight">设置中心</h2>
-                <span className="inline-flex items-center rounded-full border border-line bg-chip px-2 py-0.5 text-[11px] font-mono tabular-nums text-muted">
+                <span className="inline-flex items-center rounded-full border border-line bg-chip px-2 py-0.5 text-xs font-mono tabular-nums text-muted">
                   v{getCurrentAppVersion()}
                 </span>
               </div>
@@ -182,7 +182,7 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
             <div className="flex md:flex-col gap-1 md:gap-4 min-w-max md:min-w-0">
               {SETTINGS_NAV.map((group) => (
                 <div key={group.group} className="flex md:flex-col gap-1">
-                  <div className="hidden md:block px-2.5 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted/80">
+                  <div className="hidden md:block px-2.5 pb-1 text-xs font-medium uppercase tracking-wider text-muted/80">
                     {group.group}
                   </div>
                   {group.items.map((item) => {
@@ -317,7 +317,7 @@ function SecurityPanel({ onLocked }: { onLocked: () => void }) {
             <input
               type="password"
               className="input w-full"
-              placeholder="输入当前密码（默认 123456）"
+              placeholder="输入当前密码"
               autoComplete="current-password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
@@ -348,7 +348,7 @@ function SecurityPanel({ onLocked }: { onLocked: () => void }) {
         </div>
         {error && <p className="text-xs text-danger">{error}</p>}
         <div className="flex items-center justify-between pt-1">
-          <span className="text-[11px] text-muted">修改后立即生效并自动写入配置文件，无需重启</span>
+          <span className="text-xs text-muted">修改后立即生效并自动写入配置文件，无需重启</span>
           <button
             type="submit"
             className="btn-primary btn-sm"
@@ -431,7 +431,7 @@ function UpdaterStatusCard() {
       <div className="flex items-center justify-between gap-2">
         <div>
           <SectionTitle title="版本与自动更新" />
-          <p className="text-[11px] text-muted mt-0.5">
+          <p className="text-xs text-muted mt-0.5">
             当前版本：<span className="font-mono font-semibold text-content">v{status?.currentVersion || getCurrentAppVersion()}</span>
             {status?.latestVersion && ` · 最新版本：v${status.latestVersion}`}
           </p>
@@ -447,11 +447,11 @@ function UpdaterStatusCard() {
       </div>
 
       {status?.state === 'up-to-date' && (
-        <p className="text-[11px] text-emerald-400">当前已是最新版本，检测到新版本后将自动在后台静默预下载。</p>
+        <p className="text-xs text-emerald-400">当前已是最新版本，检测到新版本后将自动在后台静默预下载。</p>
       )}
       {status?.state === 'downloading' && (
         <div className="space-y-1.5">
-          <div className="flex justify-between text-[11px] text-muted tabular-nums">
+          <div className="flex justify-between text-xs text-muted tabular-nums">
             <span>正在后台下载新版本 v{status.latestVersion}...</span>
             <span>{status.progress}%</span>
           </div>
@@ -461,10 +461,10 @@ function UpdaterStatusCard() {
         </div>
       )}
       {status?.error && (
-        <p className="text-[11px] text-danger">{status.error}</p>
+        <p className="text-xs text-danger">{status.error}</p>
       )}
       {!status?.canSelfUpdate && status?.selfUpdateHint && (
-        <p className="text-[11px] text-amber-400">{status.selfUpdateHint}</p>
+        <p className="text-xs text-amber-400">{status.selfUpdateHint}</p>
       )}
       {status?.state === 'ready' && status.latestVersion && status.canSelfUpdate && (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-3 py-2">
@@ -504,7 +504,16 @@ const VOD_FILTERS: { id: VodFilter; label: string }[] = [
 ];
 
 function VodSourcesPanel() {
-  const store = useAppStore();
+  const store = useAppFields(
+    'addCustomApi',
+    'customAPIs',
+    'envSources',
+    'selectedKeys',
+    'setSelectedKeys',
+    'sourceHealth',
+    'updateCustomApi',
+    'yellowFilter',
+  );
   const { toast } = useToast();
   const [editing, setEditing] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -616,7 +625,7 @@ function VodSourcesPanel() {
                   {f.label}
                 </button>
               ))}
-              <span className="ml-auto text-[11px] text-faint">显示 {filtered.length} 个</span>
+              <span className="ml-auto text-xs text-faint">显示 {filtered.length} 个</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button className="btn-ghost btn-sm" onClick={toggleAll} disabled={filtered.length === 0}>
@@ -637,7 +646,7 @@ function VodSourcesPanel() {
               )}
             </div>
             {progress && (
-              <div className="flex items-center gap-2 text-[11px] text-muted">
+              <div className="flex items-center gap-2 text-xs text-muted">
                 <div className="flex-1 h-1.5 bg-chip rounded-full overflow-hidden">
                   <div
                     className="h-full bg-accent transition-[width] duration-200"
@@ -771,13 +780,13 @@ function VodSourceRow({
             {api.name}
             {api.isAdult && <span className="text-pink-400 text-xs ml-1">(18+)</span>}
             {isEnv && (
-              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-chip text-faint align-middle">
+              <span className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded bg-chip text-faint align-middle">
                 部署者预置
               </span>
             )}
             {fromSubscription && (
               <span
-                className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent align-middle"
+                className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded bg-accent/10 text-accent align-middle"
                 title="来自数据源订阅，重新同步时此源的名称/地址会以订阅内容为准"
               >
                 订阅
@@ -842,7 +851,18 @@ function VodSourceRow({
 // —— 偏好设置面板 ——
 
 function PlaybackPanel() {
-  const store = useAppStore();
+  const store = useAppFields(
+    'adFilter',
+    'autoSkipSegments',
+    'autoplayNext',
+    'clearAllSkipMarks',
+    'miniPlayerAutoPlay',
+    'miniProgressBar',
+    'proxyPlayback',
+    'skipMarks',
+    'updateSettings',
+    'volumeBoost',
+  );
   const { toast } = useToast();
   const [clearMarksOpen, setClearMarksOpen] = useState(false);
   const markCount = Object.keys(store.skipMarks).length;
@@ -1162,7 +1182,11 @@ function VideoCachePanel() {
 }
 
 function ImagePanel() {
-  const store = useAppStore();
+  const store = useAppFields(
+    'coverAspect',
+    'imageProxyMode',
+    'updateSettings',
+  );
   const mode = store.imageProxyMode;
   const description: Record<'direct' | 'proxy' | 'custom', string> = {
     direct: '原站直连；豆瓣封面自动换公共镜像，仍失败回退内置代理。最省服务器流量',
@@ -1226,7 +1250,14 @@ function CustomProxyInput() {
 }
 
 function HomePanel() {
-  const store = useAppStore();
+  const store = useAppFields(
+    'adultSourcesEnabled',
+    'doubanEnabled',
+    'recommendSource',
+    'tvMode',
+    'updateSettings',
+    'yellowFilter',
+  );
   return (
     <section>
       <SectionTitle title="首页与内容过滤" />
@@ -1319,7 +1350,7 @@ function DoubanCategoryEditor() {
       <div className="flex items-start justify-between gap-2">
         <div>
           <p className="text-xs font-medium text-content">自定义推荐栏目</p>
-          <p className="text-[10px] text-faint mt-0.5">留空则使用内置分类；需把上方「推荐数据源」设为豆瓣才生效</p>
+          <p className="text-[11px] text-faint mt-0.5">留空则使用内置分类；需把上方「推荐数据源」设为豆瓣才生效</p>
         </div>
         <button
           type="button"
@@ -1332,7 +1363,7 @@ function DoubanCategoryEditor() {
       </div>
 
       {categories.length === 0 ? (
-        <p className="text-[10px] text-faint">当前使用内置分类（热门 / 华语 / 韩国 / 美剧 …）</p>
+        <p className="text-[11px] text-faint">当前使用内置分类（热门 / 华语 / 韩国 / 美剧 …）</p>
       ) : (
         <div className="space-y-1.5">
           {categories.map((c, i) => (
@@ -1394,7 +1425,7 @@ function DoubanCategoryEditor() {
       {categories.length > 0 && (
         <button
           type="button"
-          className="text-[10px] text-muted hover:text-content"
+          className="text-[11px] text-muted hover:text-content"
           onClick={() => replace([])}
         >
           清空并恢复内置分类
@@ -1427,7 +1458,18 @@ const REFRESH_OPTIONS: DropdownOption[] = [
  * - 分享：「导出数据源」输出 LibreTV 订阅 JSON（全量），「导出 TVBox」输出 TVBox 配置 JSON（已勾选启用的源）。
  */
 function SourceSubscriptions() {
-  const store = useAppStore();
+  const store = useAppFields(
+    'customAPIs',
+    'envSources',
+    'liveEnvSources',
+    'liveSelectedUrls',
+    'liveSubscriptions',
+    'selectedKeys',
+    'setSubscriptionEnabled',
+    'setSubscriptionRefreshDays',
+    'sourceHealth',
+    'subscriptions',
+  );
   const { toast } = useToast();
   const [subUrl, setSubUrl] = useState('');
   // 每个订阅独立的同步状态，允许多个订阅并行同步（此前单值状态会串台）
@@ -1680,7 +1722,7 @@ function SourceSubscriptions() {
               直接订阅
             </button>
           </div>
-          <p className="mt-1.5 text-[11px] text-faint leading-relaxed">
+          <p className="mt-1.5 text-xs text-faint leading-relaxed">
             已发布到 {published.provider}（{published.sources} 个点播源、{published.liveSources} 个直播源）。
             链接内容公开可读，粘贴板也可能随时清理——长期使用建议自行托管。
           </p>
@@ -1740,29 +1782,29 @@ function SourceSubscriptions() {
                       {sub.lastSync && ` · 同步于 ${formatRelativeTime(sub.lastSync)}`}
                     </div>
                     <div className="mt-1 flex items-center gap-1 flex-wrap">
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent">点播 {vodCount}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-accent/10 text-accent">直播 {liveCount}</span>
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-accent/10 text-accent">点播 {vodCount}</span>
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-accent/10 text-accent">直播 {liveCount}</span>
                       {sub.enabled === false && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning/15 text-warning">已停用</span>
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-warning/15 text-warning">已停用</span>
                       )}
                       {sub.lastStatus === 'error' ? (
                         <span
-                          className="text-[10px] px-1.5 py-0.5 rounded bg-danger/15 text-danger"
+                          className="text-[11px] px-1.5 py-0.5 rounded bg-danger/15 text-danger"
                           title={sub.lastError}
                         >
                           上次同步失败
                         </span>
                       ) : sub.lastStatus === 'ok' && sub.lastCounts ? (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-success/15 text-success">
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-success/15 text-success">
                           上次导入 {sub.lastCounts.vod} 点播 / {sub.lastCounts.live} 直播
                         </span>
                       ) : null}
                     </div>
                     {sub.lastStatus === 'error' && sub.lastError && (
-                      <p className="text-[11px] text-danger mt-1 break-all">{sub.lastError}</p>
+                      <p className="text-xs text-danger mt-1 break-all">{sub.lastError}</p>
                     )}
                     {/* 自动刷新：默认「手动」，显式设了周期才会在打开站点时静默刷新 */}
-                    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px] text-faint">
+                    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-xs text-faint">
                       <Icon name="clock" className="w-3 h-3 shrink-0" />
                       <span>自动刷新</span>
                       <Dropdown
@@ -1772,7 +1814,7 @@ function SourceSubscriptions() {
                         }
                         options={REFRESH_OPTIONS}
                         ariaLabel="自动刷新周期"
-                        className="[&>button]:!py-0.5 [&>button]:!pl-2 [&>button]:!pr-1.5 [&>button]:text-[11px]"
+                        className="[&>button]:!py-0.5 [&>button]:!pl-2 [&>button]:!pr-1.5 [&>button]:text-xs"
                       />
                       {paused ? (
                         <span className="text-warning">

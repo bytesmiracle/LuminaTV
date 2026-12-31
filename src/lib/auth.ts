@@ -12,8 +12,13 @@ import crypto from 'node:crypto';
 export const SESSION_COOKIE = 'ltv_session';
 const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 天
 
+/** 安装包 .env 中的占位符，首次启动时替换为随机密码（见 initial-password.ts） */
+export const AUTO_PASSWORD = 'auto-generate';
+
 export function getPassword(): string {
-  return process.env.PASSWORD || '';
+  const password = process.env.PASSWORD || '';
+  // 占位符是公开的，未能替换时按「未配置密码」处理，绝不能当成密码使用
+  return password.trim() === AUTO_PASSWORD ? '' : password;
 }
 
 export function isPasswordConfigured(): boolean {

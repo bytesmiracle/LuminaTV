@@ -37,12 +37,13 @@ import {
   DOWNLOADS_UPDATED_EVENT,
   enqueueBatchDownloads,
   enqueueDownload,
-} from '@/components/download-manager';
+} from '@/lib/download-events';
 import { Icon } from '@/components/icon';
 import { WindowControls } from '@/components/window-controls';
 import { useTvMode } from '@/components/tv-shell';
 import { useAuth } from '@/components/auth';
-import { isSourceDisabled, resolveSource, useAppStore } from '@/lib/store';
+import { matchEpisodeIndex } from '@/lib/failover';
+import { isSourceDisabled, resolveSource, useAppFields, useAppStore } from '@/lib/store';
 import { useMiniPlayerStore } from '@/lib/mini-player';
 import {
   appendStandaloneParam,
@@ -91,7 +92,22 @@ export default function WatchPage() {
 function WatchContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const store = useAppStore();
+  const store = useAppFields(
+    'adFilter',
+    'autoSkipSegments',
+    'autoplayNext',
+    'customAPIs',
+    'customImageProxy',
+    'danmakuEnabled',
+    'danmakuOpacity',
+    'envSources',
+    'imageProxyMode',
+    'miniProgressBar',
+    'proxyPlayback',
+    'skipMarks',
+    'updateSettings',
+    'volumeBoost',
+  );
   const { canView, checked: authChecked, passwordRequired, settingsOnlyAuth, openLogin, retryStatus } = useAuth();
   const { toast } = useToast();
 
@@ -631,8 +647,8 @@ function WatchContent() {
         for (const cand of fallbackPool) {
           try {
             const detail = await api.detail(cand.vodId, cand.source, controller.signal);
-            if (detail.episodes.length > 0) {
-              const targetIdx = currentIndex < detail.episodes.length ? currentIndex : 0;
+            const targetIdx = matchEpisodeIndex(currentIndex, detail.episodes.length);
+            if (targetIdx !== null) {
               chosen = {
                 source: cand.source,
                 vodId: cand.vodId,
@@ -647,7 +663,7 @@ function WatchContent() {
         }
 
         if (!chosen) {
-          setFailoverState({ status: 'exhausted', reason: '候选源均暂无可用播放流' });
+          setFailoverState({ status: 'exhausted', reason: `候选源均没有可播放的第 ${currentIndex + 1} 集` });
           setRightTab('sources');
           toast('所有候选来源均暂不可播，可在右侧列表中点击重试', 'error');
           return;
@@ -1028,7 +1044,7 @@ function WatchContent() {
                   type="button"
                   disabled={prev < 0}
                   onClick={() => goEpisode(prev)}
-                  className="inline-flex btn-ghost btn-sm text-[11px] sm:text-xs !px-2 disabled:opacity-40"
+                  className="inline-flex btn-ghost btn-sm text-xs sm:text-xs !px-2 disabled:opacity-40"
                   title="上一集（Alt+←）"
                 >
                   上集
@@ -1037,7 +1053,7 @@ function WatchContent() {
                   type="button"
                   disabled={next < 0}
                   onClick={() => goEpisode(next)}
-                  className="inline-flex btn-ghost btn-sm text-[11px] sm:text-xs !px-2 disabled:opacity-40"
+                  className="inline-flex btn-ghost btn-sm text-xs sm:text-xs !px-2 disabled:opacity-40"
                   title="下一集（Alt+→）"
                 >
                   下集
@@ -1187,7 +1203,7 @@ function WatchContent() {
                   )}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-accent text-on-accent">
+                    <span className="shrink-0 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-accent text-on-accent">
                       摸鱼小窗
                     </span>
                     <span className="text-xs font-medium text-white truncate">{videoTitle}</span>
@@ -1197,7 +1213,7 @@ function WatchContent() {
                       type="button"
                       onClick={togglePinned}
                       className={cn(
-                        'px-1.5 py-0.5 rounded text-[11px] transition-colors',
+                        'px-1.5 py-0.5 rounded text-xs transition-colors',
                         pinned ? 'bg-accent text-on-accent font-medium' : 'bg-white/15 hover:bg-white/25 text-white'
                       )}
                       title={pinned ? '取消置顶' : '置顶'}
@@ -1207,7 +1223,7 @@ function WatchContent() {
                     <button
                       type="button"
                       onClick={restoreFromMiniWindow}
-                      className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-[11px] text-white"
+                      className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-accent text-xs text-white"
                       title="恢复剧场大窗"
                     >
                       恢复大窗
@@ -1503,14 +1519,14 @@ function WatchContent() {
                   <button
                     type="submit"
                     disabled={!danmakuDraft.trim()}
-                    className="btn-ghost btn-sm !h-7 !px-2 text-[11px] disabled:opacity-40"
+                    className="btn-ghost btn-sm !h-7 !px-2 text-xs disabled:opacity-40"
                   >
                     发送
                   </button>
                 </form>
               )}
 
-              <span className="hidden xl:inline text-[11px] text-faint ml-auto">
+              <span className="hidden xl:inline text-xs text-faint ml-auto">
                 空格 暂停 · ←/→ 5s · F 全屏 · Alt+←/→ 切集 · Esc 缩为小窗
               </span>
             </div>
@@ -1635,7 +1651,7 @@ function WatchContent() {
                   </div>
 
                   {batchMode && episodes.length > 0 && (
-                    <div className="shrink-0 mb-2.5 rounded-xl border border-accent/35 bg-accent/5 p-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                    <div className="shrink-0 mb-2.5 rounded-xl border border-accent/35 bg-accent/5 p-2 flex flex-wrap items-center justify-between gap-1.5 text-xs">
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -1668,7 +1684,7 @@ function WatchContent() {
                           setBatchSelected([]);
                           setBatchMode(false);
                         }}
-                        className="btn-primary btn-sm text-[11px] disabled:opacity-40"
+                        className="btn-primary btn-sm text-xs disabled:opacity-40"
                       >
                         下载选中 ({batchSelected.length})
                       </button>
@@ -1781,7 +1797,7 @@ function WatchContent() {
                         {videoInfo?.typeName && <span className="tag bg-chip text-muted">{videoInfo.typeName}</span>}
                         {videoInfo?.remarks && <span className="tag bg-accent/15 text-accent">{videoInfo.remarks}</span>}
                       </div>
-                      <p className="text-[11px] text-faint pt-1">当前来源：{source?.name || '直连播放'}</p>
+                      <p className="text-xs text-faint pt-1">当前来源：{source?.name || '直连播放'}</p>
                     </div>
                   </div>
 
@@ -1851,7 +1867,7 @@ function WatchContent() {
                 className="w-full h-full object-contain"
               />
             </div>
-            <p className="text-[11px] text-faint leading-relaxed">
+            <p className="text-xs text-faint leading-relaxed">
               同一 Wi-Fi 下用 iPhone 相机或微信扫码，直接从当前进度接着看
             </p>
             <button
@@ -1923,7 +1939,7 @@ function EpisodeButton({
       {label && <span className="flex-1 min-w-0 break-words">{label}</span>}
       {group && <span className="shrink-0 opacity-75">{group}</span>}
       {badge && (
-        <span className={cn('absolute top-0.5 right-1 text-[9px] font-bold leading-none', badge.cls)}>
+        <span className={cn('absolute top-0.5 right-1 text-[11px] font-bold leading-none', badge.cls)}>
           {badge.text}
         </span>
       )}

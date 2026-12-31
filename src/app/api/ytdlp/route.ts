@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardAdminRequest, guardRequest } from '@/lib/api-guard';
+import { isTrustedLocalRequest } from '@/lib/local-request';
 import {
   extractWithYtDlp,
   getYtDlpStatus,
@@ -8,11 +9,6 @@ import {
 } from '@/lib/ytdlp';
 
 export const runtime = 'nodejs';
-
-function isLocalHostRequest(req: Request): boolean {
-  const host = (req.headers.get('host') || '').toLowerCase();
-  return host.startsWith('127.0.0.1') || host.startsWith('localhost') || host.startsWith('[::1]');
-}
 
 export async function GET(req: Request) {
   const guarded = guardRequest(req);
@@ -38,7 +34,7 @@ export async function POST(req: Request) {
       body.action === 'install' ||
       body.browserCookies === 'edge' ||
       body.browserCookies === 'chrome';
-    if (sensitive && !isLocalHostRequest(req)) {
+    if (sensitive && !isTrustedLocalRequest(req)) {
       const adminGuard = guardAdminRequest(req);
       if (adminGuard) return adminGuard;
     }

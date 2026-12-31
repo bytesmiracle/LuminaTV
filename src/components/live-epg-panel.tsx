@@ -70,10 +70,10 @@ export function LiveEpgPanel({ epgUrl, tvgId }: { epgUrl?: string; tvgId?: strin
       {current ? (
         <div className="bg-card border border-line rounded-lg p-3">
           <div className="flex items-center gap-2 mb-1.5">
-            <span className="text-[10px] font-semibold text-danger bg-danger/10 px-1.5 py-0.5 rounded-full">
+            <span className="text-[11px] font-semibold text-danger bg-danger/10 px-1.5 py-0.5 rounded-full">
               正在播出
             </span>
-            <span className="text-[10px] text-faint">
+            <span className="text-[11px] text-faint">
               {fmtTime(current.start)} - {fmtTime(current.stop)}
             </span>
           </div>
@@ -94,7 +94,7 @@ export function LiveEpgPanel({ epgUrl, tvgId }: { epgUrl?: string; tvgId?: strin
               style={{ width: `${progress}%` }}
             />
           </div>
-          <div className="flex justify-between text-[10px] text-faint mt-1">
+          <div className="flex justify-between text-[11px] text-faint mt-1">
             <span>{fmtTime(current.start)}</span>
             <span>{Math.round(progress)}%</span>
             <span>{fmtTime(current.stop)}</span>
