@@ -10,21 +10,41 @@ function formatMB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function isIdleForBackgroundDownload(): boolean {
+  if (typeof document === 'undefined') return true;
+  // 若页面上有视频正在播放，视为忙时，先不抢占播放带宽，等暂停/切回首页再自动下载
+  const videos = document.querySelectorAll('video');
+  for (const v of Array.from(videos)) {
+    if (!v.paused && !v.ended && v.readyState >= 2) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const PERIODIC_CHECK_MS = 2 * 60 * 60 * 1000;
+
 /**
- * 首页顶部自动更新胶囊 + 一键重启更新弹窗：
+ * 首页顶部自动更新胶囊 + 后台闲时下载 + 下载完成右下角轻提示 + 一键重启更新弹窗：
  * - 无新版本时完全隐身（不占任何空间）；
- * - 后台发现新版本后自动静默预下载，顶栏显示下载进度；
- * - 预下载完成后变为醒目「新版本 vX.Y.Z · 点击更新」按钮，点击即可一键替换并重启生效。
+ * - 启动 12 秒后静默检查，并每 2 小时自动复检；
+ * - 若当前正在看片则暂缓下载，待闲时自动在后台静默预下载（含国内镜像自动回退）；
+ * - 预下载完成后在顶栏点亮按钮，并在右下角弹出一次轻提示，点击即可一键替换并重启生效。
  */
 export function HeaderUpdatePill() {
   const [status, setStatus] = useState<UpdaterStatus | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [toastDismissed, setToastDismissed] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState('');
 
-  const fetchStatus = useCallback(async (force = false) => {
+  const fetchStatus = useCallback(async (force = false, allowDownload?: boolean) => {
     try {
-      const res = await fetch(force ? '/api/updater?force=1' : '/api/updater', { cache: 'no-store' });
+      const idle = allowDownload ?? (force || isIdleForBackgroundDownload());
+      const params = new URLSearchParams();
+      if (force) params.set('force', '1');
+      params.set('idle', idle ? '1' : '0');
+      const res = await fetch(`/api/updater?${params.toString()}`, { cache: 'no-store' });
       if (!res.ok) return;
       const data = (await res.json()) as UpdaterStatus;
       setStatus(data);
@@ -33,22 +53,61 @@ export function HeaderUpdatePill() {
     }
   }, []);
 
-  // 延迟 4 秒后检查更新，不抢占首屏加载带宽
+  // 启动 12 秒后静默检查一次（不抢占首屏加载），之后每 2 小时自动检查
   useEffect(() => {
     const initial = window.setTimeout(() => {
       void fetchStatus(false);
-    }, 4000);
-    return () => window.clearTimeout(initial);
+    }, 12_000);
+    const periodic = window.setInterval(() => {
+      void fetchStatus(false);
+    }, PERIODIC_CHECK_MS);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(periodic);
+    };
   }, [fetchStatus]);
 
-  // 后台下载中时每 2.5 秒轮询一次进度，下载完即停止高频轮询
+  // 发现新版本但当时正在看片（available 状态）：每 60 秒检测一次是否进入闲时，进入闲时立即自动后台下载
+  useEffect(() => {
+    if (status?.state !== 'available') return;
+    const t = window.setInterval(() => {
+      if (isIdleForBackgroundDownload()) {
+        void fetchStatus(false, true);
+      }
+    }, 60_000);
+    return () => window.clearInterval(t);
+  }, [status?.state, fetchStatus]);
+
+  // 后台下载中时每 3 秒轮询一次进度，下载完即停止高频轮询
   useEffect(() => {
     if (status?.state !== 'downloading') return;
     const t = window.setInterval(() => {
-      void fetchStatus(false);
-    }, 2500);
+      void fetchStatus(false, true);
+    }, 3000);
     return () => window.clearInterval(t);
   }, [status?.state, fetchStatus]);
+
+  // 同步当前版本是否已在本会话关闭过右下角轻提示
+  useEffect(() => {
+    if (!status?.latestVersion) return;
+    try {
+      const key = `lumina-update-toast-dismissed:${status.latestVersion}`;
+      setToastDismissed(sessionStorage.getItem(key) === '1');
+    } catch {
+      setToastDismissed(false);
+    }
+  }, [status?.latestVersion]);
+
+  const dismissReadyToast = useCallback(() => {
+    setToastDismissed(true);
+    if (status?.latestVersion) {
+      try {
+        sessionStorage.setItem(`lumina-update-toast-dismissed:${status.latestVersion}`, '1');
+      } catch {
+        // 忽略隐私模式存储限制
+      }
+    }
+  }, [status?.latestVersion]);
 
   const handleApply = async () => {
     setApplying(true);
@@ -91,6 +150,7 @@ export function HeaderUpdatePill() {
 
   if (!status || !status.latestVersion) return null;
   if (
+    status.state !== 'available' &&
     status.state !== 'downloading' &&
     status.state !== 'ready' &&
     status.state !== 'applying' &&
@@ -99,9 +159,11 @@ export function HeaderUpdatePill() {
     return null;
   }
 
+  const isAvailable = status.state === 'available';
   const isReady = status.state === 'ready';
   const isDownloading = status.state === 'downloading';
   const isError = status.state === 'error';
+  const showReadyToast = isReady && !dialogOpen && !toastDismissed && !applying;
 
   return (
     <>
@@ -118,10 +180,12 @@ export function HeaderUpdatePill() {
         )}
         title={
           isReady
-            ? `新版本 v${status.latestVersion} 已预下载就绪，点击更新并重启`
-            : isError
-              ? `新版本 v${status.latestVersion} 下载遇到问题，点击重试或查看原因`
-              : `正在后台下载新版本 v${status.latestVersion}（${status.progress}%）`
+            ? `新版本 v${status.latestVersion} 已在后台闲时下载完成，点击更新并重启`
+            : isAvailable
+              ? `发现新版本 v${status.latestVersion}，将在空闲时自动后台下载`
+              : isError
+                ? `新版本 v${status.latestVersion} 下载遇到问题，点击重试或查看原因`
+                : `正在后台静默下载新版本 v${status.latestVersion}（${status.progress}%）`
         }
       >
         <span
@@ -138,12 +202,77 @@ export function HeaderUpdatePill() {
           <span className="tabular-nums">
             v{status.latestVersion} 下载中 {status.progress}%
           </span>
+        ) : isAvailable ? (
+          <span>新版本 v{status.latestVersion}</span>
         ) : isError ? (
           <span>新版本 v{status.latestVersion} · 点击重试</span>
         ) : (
           <span>新版本 v{status.latestVersion} · 点击更新</span>
         )}
       </button>
+
+      {/* 后台闲时预下载完成后，在右下角弹出一次不打扰观看的轻量更新卡片 */}
+      {showReadyToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed right-4 bottom-4 z-[65] w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-accent/40 bg-surface-raised/95 backdrop-blur-md shadow-2xl p-3.5 text-xs animate-fade-in"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span className="font-semibold text-content truncate">
+                新版本 v{status.latestVersion} 已就绪
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={dismissReadyToast}
+              aria-label="稍后提醒"
+              className="p-0.5 rounded text-faint hover:text-content hover:bg-hover transition-colors"
+            >
+              <Icon name="close" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <p className="mt-1.5 text-[11px] text-muted leading-relaxed">
+            {status.canSelfUpdate
+              ? '安装包已在后台闲时下载完成，点击即可自动更新并重启（保留全部配置）。'
+              : '发现新版本，点击查看更新内容并下载安装。'}
+          </p>
+          <div className="mt-2.5 flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={dismissReadyToast}
+              className="px-2 py-1 rounded-md text-[11px] text-muted hover:text-content hover:bg-hover transition-colors"
+            >
+              稍后再说
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                dismissReadyToast();
+                setDialogOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-md text-[11px] bg-chip text-content hover:bg-hover transition-colors"
+            >
+              查看详情
+            </button>
+            {status.canSelfUpdate && (
+              <button
+                type="button"
+                onClick={() => {
+                  dismissReadyToast();
+                  setDialogOpen(true);
+                  void handleApply();
+                }}
+                className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-accent text-on-accent hover:bg-accent-hover transition-colors"
+              >
+                立即更新
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {dialogOpen && (
         <div
@@ -246,17 +375,27 @@ export function HeaderUpdatePill() {
                   </button>
                 )}
 
+                {isAvailable && status.canSelfUpdate && (
+                  <button
+                    type="button"
+                    onClick={() => void fetchStatus(false, true)}
+                    className="btn-primary btn-sm"
+                  >
+                    立即后台下载
+                  </button>
+                )}
+
                 {isError && status.canSelfUpdate && (
                   <button
                     type="button"
-                    onClick={() => void fetchStatus(true)}
+                    onClick={() => void fetchStatus(true, true)}
                     className="btn-primary btn-sm"
                   >
                     重新下载安装包
                   </button>
                 )}
 
-                {status.canSelfUpdate && !isError ? (
+                {status.canSelfUpdate && !isError && !isAvailable ? (
                   <button
                     type="button"
                     disabled={!isReady || applying}

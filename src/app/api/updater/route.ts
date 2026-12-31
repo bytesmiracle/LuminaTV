@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { guardAdminRequest, guardRequest } from '@/lib/api-guard';
 import { isSettingsOnlyAuth } from '@/lib/auth';
-import { applyUpdateAndRestart, checkForUpdates, detectInstallTarget, getUpdaterStatus } from '@/lib/auto-updater';
+import {
+  applyUpdateAndRestart,
+  checkForUpdates,
+  detectInstallTarget,
+  getUpdaterStatus,
+  triggerPendingDownload,
+} from '@/lib/auto-updater';
 
 export const runtime = 'nodejs';
 
@@ -26,9 +32,13 @@ export async function GET(req: Request) {
   if (guarded) return guarded;
   const url = new URL(req.url);
   const force = url.searchParams.get('force') === '1';
+  const idle = url.searchParams.get('idle') !== '0';
   const current = getUpdaterStatus();
+  if (current.state === 'available' && idle) {
+    return NextResponse.json(triggerPendingDownload());
+  }
   if (force || current.state === 'idle' || (current.checkedAt && Date.now() - current.checkedAt > 30 * 60 * 1000)) {
-    const updated = await checkForUpdates(force);
+    const updated = await checkForUpdates(force, { allowDownload: idle || force });
     return NextResponse.json(updated);
   }
   return NextResponse.json(current);
@@ -58,6 +68,14 @@ export async function POST(req: Request) {
     return NextResponse.json(result, { status: result.ok ? 200 : 400 });
   }
 
-  const status = await checkForUpdates(true);
+  if (body.action === 'download') {
+    const status = triggerPendingDownload();
+    if (status.state === 'idle' || status.state === 'error') {
+      return NextResponse.json(await checkForUpdates(true, { allowDownload: true }));
+    }
+    return NextResponse.json(status);
+  }
+
+  const status = await checkForUpdates(true, { allowDownload: true });
   return NextResponse.json(status);
 }

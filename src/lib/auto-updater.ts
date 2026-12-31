@@ -11,6 +11,7 @@ export type UpdateState =
   | 'idle'
   | 'checking'
   | 'up-to-date'
+  | 'available'
   | 'downloading'
   | 'ready'
   | 'applying'
@@ -44,12 +45,22 @@ interface InstallTarget {
 interface InternalUpdater {
   status: UpdaterStatus;
   downloadedFilePath: string | null;
+  pendingDownload: { version: string; assetName: string; downloadUrl: string; expectedSize: number } | null;
   activeDownloadPromise: Promise<void> | null;
   activeCheckPromise: Promise<UpdaterStatus> | null;
 }
 
 const CHECK_TTL_MS = 30 * 60 * 1000;
 const UPDATES_BASE_DIR = path.join(os.tmpdir(), 'luminatv-updates');
+const GITHUB_MIRROR_PREFIXES = ['https://gh-proxy.com/', 'https://ghfast.top/'];
+
+/** 为 GitHub Release 资源构建直连 + 国内镜像回退下载候选列表 */
+export function buildDownloadCandidates(rawUrl: string): string[] {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return [];
+  if (!/^https:\/\/github\.com\//i.test(trimmed)) return [trimmed];
+  return [trimmed, ...GITHUB_MIRROR_PREFIXES.map((prefix) => `${prefix}${trimmed}`)];
+}
 
 /** 语义化版本比较：latest > current 返回 true */
 export function isNewerVersion(latestRaw: string, currentRaw: string): boolean {
@@ -141,6 +152,7 @@ function getSingleton(): InternalUpdater {
         platform: process.platform,
       },
       downloadedFilePath: null,
+      pendingDownload: null,
       activeDownloadPromise: null,
       activeCheckPromise: null,
     };
@@ -203,67 +215,86 @@ async function startBackgroundDownload(
     };
 
     try {
-      const dlAbort = new AbortController();
-      let stallTimer: ReturnType<typeof setTimeout> | null = null;
-      const bumpStall = () => {
-        if (stallTimer) clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => {
-          dlAbort.abort(new Error('下载安装包超时，请检查网络或代理设置'));
-        }, 30_000);
-      };
-      const overallTimer = setTimeout(() => {
-        dlAbort.abort(new Error('下载安装包总耗时过长，请稍后重试'));
-      }, 240_000);
-      bumpStall();
+      const candidates = buildDownloadCandidates(downloadUrl);
+      let lastErr: unknown = null;
+      let succeeded = false;
 
-      try {
-        const res = await fetch(downloadUrl, {
-          headers: {
-            'User-Agent': `LuminaTV/${getCurrentAppVersion()}`,
-            Accept: 'application/octet-stream',
-          },
-          redirect: 'follow',
-          signal: dlAbort.signal,
-        });
-        if (!res.ok || !res.body) {
-          throw new Error(`下载更新包失败（HTTP ${res.status}）`);
-        }
-        const total = Number(res.headers.get('content-length') || expectedSize || 0);
-        inst.status.totalBytes = total;
-
-        let downloaded = 0;
-        const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
-        nodeStream.on('data', (chunk: Buffer) => {
-          bumpStall();
-          downloaded += chunk.length;
-          inst.status.downloadedBytes = downloaded;
-          if (total > 0) {
-            inst.status.progress = Math.min(99, Math.round((downloaded / total) * 100));
-          }
-        });
-
-        const ws = fs.createWriteStream(partPath);
-        await pipeline(nodeStream, ws);
-
-        const st = await fsp.stat(partPath);
-        if (total > 0 && st.size < total * 0.95) {
-          await fsp.unlink(partPath).catch(() => {});
-          throw new Error('更新包下载不完整，请稍后重试');
-        }
-
-        await fsp.rename(partPath, finalPath);
-        inst.downloadedFilePath = finalPath;
-        inst.status = {
-          ...inst.status,
-          state: 'ready',
-          progress: 100,
-          downloadedBytes: st.size,
-          totalBytes: st.size,
-          error: undefined,
+      for (const candidateUrl of candidates) {
+        const dlAbort = new AbortController();
+        let stallTimer: ReturnType<typeof setTimeout> | null = null;
+        const bumpStall = () => {
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            dlAbort.abort(new Error('下载安装包超时，正在切换线路重试'));
+          }, 20_000);
         };
-      } finally {
-        if (stallTimer) clearTimeout(stallTimer);
-        clearTimeout(overallTimer);
+        const overallTimer = setTimeout(() => {
+          dlAbort.abort(new Error('下载安装包总耗时过长，请稍后重试'));
+        }, 240_000);
+        bumpStall();
+
+        try {
+          await fsp.unlink(partPath).catch(() => {});
+          const res = await fetch(candidateUrl, {
+            headers: {
+              'User-Agent': `LuminaTV/${getCurrentAppVersion()}`,
+              Accept: 'application/octet-stream',
+            },
+            redirect: 'follow',
+            signal: dlAbort.signal,
+          });
+          if (!res.ok || !res.body) {
+            throw new Error(`下载更新包失败（HTTP ${res.status}）`);
+          }
+          const total = Number(res.headers.get('content-length') || expectedSize || 0);
+          inst.status.totalBytes = total;
+          inst.status.downloadedBytes = 0;
+          inst.status.progress = 0;
+
+          let downloaded = 0;
+          const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
+          nodeStream.on('data', (chunk: Buffer) => {
+            bumpStall();
+            downloaded += chunk.length;
+            inst.status.downloadedBytes = downloaded;
+            if (total > 0) {
+              inst.status.progress = Math.min(99, Math.round((downloaded / total) * 100));
+            }
+          });
+
+          const ws = fs.createWriteStream(partPath);
+          await pipeline(nodeStream, ws);
+
+          const st = await fsp.stat(partPath);
+          if (total > 0 && st.size < total * 0.95) {
+            await fsp.unlink(partPath).catch(() => {});
+            throw new Error('更新包下载不完整');
+          }
+
+          await fsp.rename(partPath, finalPath);
+          inst.downloadedFilePath = finalPath;
+          inst.pendingDownload = null;
+          inst.status = {
+            ...inst.status,
+            state: 'ready',
+            progress: 100,
+            downloadedBytes: st.size,
+            totalBytes: st.size,
+            error: undefined,
+          };
+          succeeded = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          await fsp.unlink(partPath).catch(() => {});
+        } finally {
+          if (stallTimer) clearTimeout(stallTimer);
+          clearTimeout(overallTimer);
+        }
+      }
+
+      if (!succeeded) {
+        throw lastErr instanceof Error ? lastErr : new Error('后台下载更新失败');
       }
     } catch (err) {
       await fsp.unlink(partPath).catch(() => {});
@@ -286,18 +317,38 @@ async function startBackgroundDownload(
   return task;
 }
 
-export async function checkForUpdates(force = false): Promise<UpdaterStatus> {
+/** 若已发现新版本且处于等待闲时状态，触发后台静默下载 */
+export function triggerPendingDownload(): UpdaterStatus {
+  const inst = getSingleton();
+  if (inst.status.state === 'available' && inst.pendingDownload && !inst.activeDownloadPromise) {
+    const { version, assetName, downloadUrl, expectedSize } = inst.pendingDownload;
+    void startBackgroundDownload(version, assetName, downloadUrl, expectedSize);
+  }
+  return getUpdaterStatus();
+}
+
+export async function checkForUpdates(
+  force = false,
+  options: { allowDownload?: boolean } = {}
+): Promise<UpdaterStatus> {
+  const allowDownload = options.allowDownload ?? true;
   const inst = getSingleton();
   const now = Date.now();
   const target = detectInstallTarget();
   inst.status.canSelfUpdate = target.canSelfUpdate;
   inst.status.selfUpdateHint = target.hint;
 
+  // 若已处于等待闲时下载状态且现在进入闲时，直接启动后台下载
+  if (inst.status.state === 'available' && allowDownload && inst.pendingDownload) {
+    return triggerPendingDownload();
+  }
+
   // 已在下载、已就绪、正在应用或缓存未过期时直接返回当前状态
   if (
     inst.status.state === 'downloading' ||
     inst.status.state === 'applying' ||
     (!force && inst.status.state === 'ready') ||
+    (!force && inst.status.state === 'available') ||
     (!force && inst.status.checkedAt && now - inst.status.checkedAt < CHECK_TTL_MS)
   ) {
     return getUpdaterStatus();
@@ -354,10 +405,23 @@ export async function checkForUpdates(force = false): Promise<UpdaterStatus> {
         return getUpdaterStatus();
       }
 
-      // 有新版本：支持自更新且找到对应平台安装包时，立即在后台静默预下载
+      // 有新版本：支持自更新且找到对应平台安装包时，闲时自动后台静默预下载；忙时先标记 available 待闲时拉取
       if (asset && target.canSelfUpdate) {
-        void startBackgroundDownload(latestVersion, asset.name, asset.browser_download_url, asset.size || 0);
+        inst.pendingDownload = {
+          version: latestVersion,
+          assetName: asset.name,
+          downloadUrl: asset.browser_download_url,
+          expectedSize: asset.size || 0,
+        };
+        if (allowDownload || force) {
+          void startBackgroundDownload(latestVersion, asset.name, asset.browser_download_url, asset.size || 0);
+        } else {
+          inst.status.state = 'available';
+          inst.status.progress = 0;
+          inst.status.totalBytes = asset.size || 0;
+        }
       } else {
+        inst.pendingDownload = null;
         inst.status.state = 'ready';
         inst.status.progress = 100;
       }
@@ -429,6 +493,7 @@ if [ -d "$MNT_PATH/LuminaTV.app" ]; then
   mv "$APP_PATH" "$APP_PATH.bak"
   if ditto "$MNT_PATH/LuminaTV.app" "$APP_PATH"; then
     xattr -cr "$APP_PATH" >/dev/null 2>&1 || true
+    codesign --verify --deep "$APP_PATH" >/dev/null 2>&1 || codesign --force --deep --sign - --identifier com.luminatv.app "$APP_PATH" >/dev/null 2>&1 || true
     rm -rf "$APP_PATH.bak"
   else
     rm -rf "$APP_PATH"
