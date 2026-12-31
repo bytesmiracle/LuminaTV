@@ -103,7 +103,7 @@
 docker run -d --name luminatv \
   -p 2026:8080 \
   -e PASSWORD=你的管理密码 \
-  -e AUTH_SCOPE=settings \
+  -e AUTH_MODE=settings \
   --restart unless-stopped \
   ghcr.io/bytesmiracle/luminatv:latest
 ```
