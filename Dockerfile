@@ -19,12 +19,15 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=8080
 ENV HOSTNAME=0.0.0.0
 
-# 非 root 用户
-RUN addgroup -S nodejs && adduser -S nextjs -G nodejs
+# 非 root 用户 + 内置 ffmpeg（支持广电 MPEG-2 / AVS+ 直播流自动转码）
+RUN apk add --no-cache ffmpeg \
+  && addgroup -S nodejs \
+  && adduser -S nextjs -G nodejs
 
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
+COPY --from=builder /app/sources ./sources
 
 USER nextjs
 

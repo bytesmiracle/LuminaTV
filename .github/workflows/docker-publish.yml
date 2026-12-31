@@ -24,8 +24,8 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  # Docker Hub 双发布目标（固定仓库，无需按 owner 推导）
-  DOCKERHUB_IMAGE: docker.io/bestzwei/libretv
+  # Docker Hub 双发布目标（配置 DOCKER_USERNAME / DOCKER_PASSWORD secrets 后自动同步，未配置时仅发布 GHCR）
+  DOCKERHUB_IMAGE: docker.io/bytesmiracle/luminatv
 
 jobs:
   # 先跑类型检查与单测，避免把坏版本推成镜像

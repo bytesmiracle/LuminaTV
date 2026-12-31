@@ -1,19 +1,21 @@
 services:
-  libretv:
+  luminatv:
     build: .
-    # 版本管理：镜像 tag 与 package.json 的 version 保持一致
-    # - 使用者：不设置 LIBRETV_IMAGE 即拉取 ghcr.io/librespark/libretv:latest（首次部署用 docker compose pull）
+    # 版本管理：推送 v* tag 时由 GitHub Actions 自动构建 amd64 + arm64 多架构镜像到 GHCR
+    # - 使用者：不设置 LUMINA_IMAGE 即拉取 ghcr.io/bytesmiracle/luminatv:latest（docker compose pull && docker compose up -d）
     # - 开发者：docker compose up -d --build 会在本地构建并打上同名 tag
-    # - 需要固定版本时设置 LIBRETV_IMAGE=ghcr.io/librespark/libretv:<版本>
-    image: ${LIBRETV_IMAGE:-ghcr.io/librespark/libretv:latest}
-    container_name: libretv
+    # - 固定版本：LUMINA_IMAGE=ghcr.io/bytesmiracle/luminatv:1.2.12
+    image: ${LUMINA_IMAGE:-ghcr.io/bytesmiracle/luminatv:latest}
+    container_name: luminatv
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "2026:8080"
     # 无状态服务：观看历史在浏览器 IndexedDB、设置在 localStorage，无需挂载卷
     environment:
-      # 必填：访问密码（在 .env 中设置，缺失时 compose 启动即报错提醒）
+      # 必填：管理密码（在 .env 中设置，缺失时 compose 启动即报错提醒）
       - PASSWORD=${PASSWORD:?请在 .env 中设置 PASSWORD}
+      # 鉴权范围：settings（默认，观影免登录、仅进设置需密码）或 all（全站需登录）
+      - AUTH_SCOPE=${AUTH_SCOPE:-settings}
       # 可选：会话/代理签名密钥（多实例部署建议显式设置：openssl rand -hex 32）
       # - PROXY_SECRET=your-secret
       # 可选：Cookie Secure 策略覆盖（true=强制开启 / false=强制关闭；不设置时按请求协议自动推导，HTTP 部署无需配置）
