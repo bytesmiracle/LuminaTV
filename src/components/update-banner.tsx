@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { UpdaterStatus } from '@/lib/auto-updater';
 import { cn } from '@/lib/utils';
 import { Icon } from './icon';
@@ -211,79 +212,84 @@ export function HeaderUpdatePill() {
         )}
       </button>
 
-      {/* 后台闲时预下载完成后，在右下角弹出一次不打扰观看的轻量更新卡片 */}
-      {showReadyToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed right-4 bottom-4 z-[65] w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-accent/40 bg-surface-raised/95 backdrop-blur-md shadow-2xl p-3.5 text-xs animate-fade-in"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-              <span className="font-semibold text-content truncate">
-                新版本 v{status.latestVersion} 已就绪
-              </span>
+      {/* 后台闲时预下载完成后，在右下角弹出一次不打扰观看的轻量更新卡片（Portal 到 body，避免被 sticky header 的 backdrop-filter 裁切） */}
+      {showReadyToast &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed right-4 bottom-4 z-[65] w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-accent/40 bg-surface-raised/95 backdrop-blur-md shadow-2xl p-3.5 text-xs animate-fade-in"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="font-semibold text-content truncate">
+                  新版本 v{status.latestVersion} 已就绪
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={dismissReadyToast}
+                aria-label="稍后提醒"
+                className="p-0.5 rounded text-faint hover:text-content hover:bg-hover transition-colors"
+              >
+                <Icon name="close" className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={dismissReadyToast}
-              aria-label="稍后提醒"
-              className="p-0.5 rounded text-faint hover:text-content hover:bg-hover transition-colors"
-            >
-              <Icon name="close" className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <p className="mt-1.5 text-xs text-muted leading-relaxed">
-            {status.canSelfUpdate
-              ? '安装包已在后台闲时下载完成，点击即可自动更新并重启（保留全部配置）。'
-              : '发现新版本，点击查看更新内容并下载安装。'}
-          </p>
-          <div className="mt-2.5 flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={dismissReadyToast}
-              className="px-2 py-1 rounded-md text-xs text-muted hover:text-content hover:bg-hover transition-colors"
-            >
-              稍后再说
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                dismissReadyToast();
-                setDialogOpen(true);
-              }}
-              className="px-2.5 py-1 rounded-md text-xs bg-chip text-content hover:bg-hover transition-colors"
-            >
-              查看详情
-            </button>
-            {status.canSelfUpdate && (
+            <p className="mt-1.5 text-xs text-muted leading-relaxed">
+              {status.canSelfUpdate
+                ? '安装包已在后台闲时下载完成，点击即可自动更新并重启（保留全部配置）。'
+                : '发现新版本，点击查看更新内容并下载安装。'}
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={dismissReadyToast}
+                className="px-2 py-1 rounded-md text-xs text-muted hover:text-content hover:bg-hover transition-colors"
+              >
+                稍后再说
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   dismissReadyToast();
                   setDialogOpen(true);
-                  void handleApply();
                 }}
-                className="px-2.5 py-1 rounded-md text-xs font-medium bg-accent text-on-accent hover:bg-accent-hover transition-colors"
+                className="px-2.5 py-1 rounded-md text-xs bg-chip text-content hover:bg-hover transition-colors"
               >
-                立即更新
+                查看详情
               </button>
-            )}
-          </div>
-        </div>
-      )}
+              {status.canSelfUpdate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissReadyToast();
+                    setDialogOpen(true);
+                    void handleApply();
+                  }}
+                  className="px-2.5 py-1 rounded-md text-xs font-medium bg-accent text-on-accent hover:bg-accent-hover transition-colors"
+                >
+                  立即更新
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
 
-      {dialogOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="发现新版本"
-          className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !applying) setDialogOpen(false);
-          }}
-        >
+      {dialogOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="发现新版本"
+            className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !applying) setDialogOpen(false);
+            }}
+          >
           <div className="w-full max-w-md rounded-2xl border border-line bg-surface-raised shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-line">
               <div className="flex items-center gap-2 min-w-0">
@@ -359,8 +365,36 @@ export function HeaderUpdatePill() {
               )}
 
               {status.releaseNotes && (
-                <div className="max-h-48 overflow-y-auto scrollbar-thin rounded-xl bg-card border border-line/60 p-3 text-muted leading-relaxed whitespace-pre-line">
-                  {status.releaseNotes}
+                <div className="max-h-52 overflow-y-auto scrollbar-thin rounded-xl bg-card border border-line/60 p-3 text-muted leading-relaxed space-y-1.5">
+                  {status.releaseNotes
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .map((line, idx) => {
+                      const heading = line.replace(/^#{1,4}\s+/, '');
+                      if (heading !== line) {
+                        return (
+                          <div key={idx} className="font-semibold text-content text-xs pt-0.5">
+                            {heading}
+                          </div>
+                        );
+                      }
+                      const clean = line.replace(/^[-*]\s+/, '• ');
+                      const parts = clean.split(/(\*\*[^*]+\*\*)/g);
+                      return (
+                        <p key={idx} className="text-xs leading-relaxed">
+                          {parts.map((p, i) =>
+                            p.startsWith('**') && p.endsWith('**') ? (
+                              <strong key={i} className="text-content font-semibold">
+                                {p.slice(2, -2)}
+                              </strong>
+                            ) : (
+                              <span key={i}>{p}</span>
+                            )
+                          )}
+                        </p>
+                      );
+                    })}
                 </div>
               )}
 
@@ -423,7 +457,8 @@ export function HeaderUpdatePill() {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

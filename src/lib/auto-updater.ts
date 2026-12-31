@@ -576,30 +576,81 @@ $p.WaitForExit()
 Remove-Item -Force -LiteralPath $ScriptPath -ErrorAction SilentlyContinue
 `;
     await fsp.writeFile(scriptPath, script, 'utf8');
-    const child = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        scriptPath,
-        '-PkgPath',
-        pkgPath,
-        '-RootPath',
-        rootPath,
-        '-ScriptPath',
-        scriptPath,
-        '-NodePid',
-        String(process.pid),
-        '-LogPath',
-        logPath,
-      ],
-      { detached: true, stdio: 'ignore' }
-    );
-    child.unref();
+    const psArgs = [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-WindowStyle',
+      'Hidden',
+      '-File',
+      scriptPath,
+      '-PkgPath',
+      pkgPath,
+      '-RootPath',
+      rootPath,
+      '-ScriptPath',
+      scriptPath,
+      '-NodePid',
+      String(process.pid),
+      '-LogPath',
+      logPath,
+    ];
+    const quoteWinArg = (s: string) => (/[ \t"&()^<>|]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s);
+    const updaterCmdLine = ['powershell.exe', ...psArgs].map(quoteWinArg).join(' ');
+
+    // 通过 WMI Win32_Process.Create 由系统 WmiPrvSE 服务拉起更新脚本，彻底脱离旧版启动器的 Job Object，
+    // 避免 libuv detached:true (CREATE_BREAKAWAY_FROM_JOB) 返回 EACCES 或杀旧进程时连带杀死安装器。
+    const launchedViaWmi = await new Promise<boolean>((resolve) => {
+      const helper = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:LUMINA_UPDATER_CMD }; if ($r.ReturnValue -eq 0) { exit 0 } else { exit 1 }',
+        ],
+        {
+          stdio: 'ignore',
+          windowsHide: true,
+          env: { ...process.env, LUMINA_UPDATER_CMD: updaterCmdLine },
+        }
+      );
+      const timer = setTimeout(() => {
+        try { helper.kill(); } catch { /* ignore */ }
+        resolve(false);
+      }, 8000);
+      helper.on('error', () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+      helper.on('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code === 0);
+      });
+    });
+
+    if (!launchedViaWmi) {
+      const detachedOk = await new Promise<boolean>((resolve) => {
+        const child = spawn('powershell.exe', psArgs, {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.once('error', () => resolve(false));
+        child.once('spawn', () => {
+          child.unref();
+          resolve(true);
+        });
+      });
+      if (!detachedOk) {
+        inst.status = { ...inst.status, state: 'ready' };
+        return {
+          ok: false,
+          message: '无法启动自动更新进程，请点击「前往 GitHub 下载」手动覆盖安装。',
+        };
+      }
+    }
     return { ok: true, message: '正在静默安装新版本并重启 LuminaTV...' };
   }
 

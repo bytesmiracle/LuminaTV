@@ -38,6 +38,7 @@ var (
 
 const (
 	jobInfoExtendedLimit = 9
+	jobLimitBreakawayOk  = 0x00000800
 	jobLimitKillOnClose  = 0x00002000
 	procSetQuota         = 0x0100
 	procTerminate        = 0x0001
@@ -121,7 +122,8 @@ func attachJob(pid int, cmd *exec.Cmd) {
 	}
 	jobKeep = syscall.Handle(jh)
 	var info jobExtendedLimit
-	info.BasicLimitInformation.LimitFlags = jobLimitKillOnClose
+	// 允许显式 detached 的自更新子进程脱离任务对象，同时仍确保主服务随启动器一起退出
+	info.BasicLimitInformation.LimitFlags = jobLimitKillOnClose | jobLimitBreakawayOk
 	procSetInfoJob.Call(jh, jobInfoExtendedLimit, uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Sizeof(info)))
 	hp, err := syscall.OpenProcess(procSetQuota|procTerminate, false, uint32(pid))
 	if err != nil {
