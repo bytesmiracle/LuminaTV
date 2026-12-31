@@ -423,7 +423,11 @@ func (a *nativeWinApp) openOrUpdatePopup(cmd popupCommand) {
 
 	exStyle := uintptr(0)
 	if topmost {
-		exStyle = wsExTopmost
+		exStyle |= wsExTopmost
+	}
+	if id == "music" {
+		// 独立音乐悬浮条不占用 Windows 任务栏图标
+		exStyle |= wsExToolWindow
 	}
 	clsPtr, _ := syscall.UTF16PtrFromString(popupWindowClassName)
 	titlePtr, _ := syscall.UTF16PtrFromString(title)
