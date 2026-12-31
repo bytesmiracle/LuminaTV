@@ -69,6 +69,24 @@
 html,
 body {
   @apply bg-page text-content antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* 输入框、代码块与显式声明 .select-text 的区域保留文本选择与复制 */
+input,
+textarea,
+[contenteditable='true'],
+pre,
+code,
+.select-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+img {
+  -webkit-user-drag: none;
 }
 
 /* 暗色主题：模拟旧版 .page-bg 的深蓝黑纵向渐变 */

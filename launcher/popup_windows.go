@@ -48,6 +48,7 @@ type popupCommand struct {
 	ID      string `json:"id"`
 	URL     string `json:"url"`
 	Title   string `json:"title"`
+	Edge    string `json:"edge"`
 	Width   int    `json:"width"`
 	Height  int    `json:"height"`
 	Topmost *bool  `json:"topmost"`
@@ -103,23 +104,11 @@ func (pw *nativePopupWin) syncChildBounds() {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	inset := 0
-	isZoomed, _, _ := procIsZoomed.Call(pw.hwnd)
-	if !pw.fullscreen && isZoomed == 0 {
-		// 仅保留 3px 实心暗色缩放热区，既支持四边/四角拖拽缩放又不露白边
-		inset = scalePx(3, windowDPI(pw.hwnd))
-	}
-	cw := w - inset*2
-	ch := h - inset*2
-	if cw < 1 {
-		cw = 1
-	}
-	if ch < 1 {
-		ch = 1
-	}
+	// 子宿主铺满整个客户区（0 像素外框），彻底消除弹出视频/音乐窗四周的黑边；
+	// 视频类弹窗的四边/四角缩放由 WebView2 注入的边缘指针热区转发原生 WM_NCLBUTTONDOWN 实现
 	procSetWindowPos.Call(
 		pw.webHostHwnd, 0,
-		uintptr(inset), uintptr(inset), uintptr(cw), uintptr(ch),
+		0, 0, uintptr(w), uintptr(h),
 		swpNoZOrder|swpNoActivate,
 	)
 	if pw.chromium != nil {
@@ -152,7 +141,7 @@ func nativePopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			return 0
 		}
 	case wmNcHitTest:
-		if pw.fullscreen {
+		if pw.fullscreen || pw.id == "music" {
 			return htClient
 		}
 		var rc winRect
@@ -327,6 +316,8 @@ func (a *nativeWinApp) drainPopupCmds() {
 			a.closePopup(cmd.ID)
 		case "drag_popup":
 			a.dragPopup(cmd.ID)
+		case "resize_edge":
+			a.resizeEdgePopup(cmd.ID, cmd.Edge)
 		case "min_popup":
 			a.minPopup(cmd.ID)
 		case "toggle_max_popup":
@@ -456,7 +447,7 @@ func (a *nativeWinApp) openOrUpdatePopup(cmd popupCommand) {
 		uintptr(unsafe.Pointer(hostClsPtr)),
 		uintptr(unsafe.Pointer(emptyPtr)),
 		wsChild|wsVisible|wsClipChildren,
-		4, 4, uintptr(winW-8), uintptr(winH-8),
+		0, 0, uintptr(winW), uintptr(winH),
 		hwnd, 0, 0, 0,
 	)
 	if webHost == 0 {
@@ -493,7 +484,11 @@ func (a *nativeWinApp) openOrUpdatePopup(cmd popupCommand) {
 
 	if ctrl := chromium.GetController(); ctrl != nil {
 		if ctrl2 := ctrl.GetICoreWebView2Controller2(); ctrl2 != nil {
-			_ = ctrl2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 11, G: 14, B: 20})
+			if id == "music" {
+				_ = ctrl2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 20, G: 28, B: 41})
+			} else {
+				_ = ctrl2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 11, G: 14, B: 20})
+			}
 		}
 	}
 	if settings, err := chromium.GetSettings(); err == nil && settings != nil {
@@ -505,16 +500,62 @@ func (a *nativeWinApp) openOrUpdatePopup(cmd popupCommand) {
 	chromium.Init(fmt.Sprintf(`(function(){
 		window.__luminaDesktop = true;
 		window.__luminaPopupId = %s;
-		if (window.__luminaWinFsBound) return;
-		window.__luminaWinFsBound = true;
-		document.addEventListener('fullscreenchange', function () {
-			try {
-				window.chrome.webview.postMessage(JSON.stringify({
-					type: 'fullscreen',
-					value: Boolean(document.fullscreenElement)
-				}));
-			} catch (e) {}
-		});
+		if (!window.__luminaWinFsBound) {
+			window.__luminaWinFsBound = true;
+			document.addEventListener('fullscreenchange', function () {
+				try {
+					window.chrome.webview.postMessage(JSON.stringify({
+						type: 'fullscreen',
+						value: Boolean(document.fullscreenElement)
+					}));
+				} catch (e) {}
+			});
+		}
+		if (window.__luminaPopupId !== 'music' && !window.__luminaEdgeResizeBound) {
+			window.__luminaEdgeResizeBound = true;
+			var B = 6;
+			var CUR = {
+				topleft: 'nwse-resize', bottomright: 'nwse-resize',
+				topright: 'nesw-resize', bottomleft: 'nesw-resize',
+				left: 'ew-resize', right: 'ew-resize',
+				top: 'ns-resize', bottom: 'ns-resize'
+			};
+			function hitEdge(x, y) {
+				if (document.fullscreenElement) return '';
+				var w = window.innerWidth, h = window.innerHeight;
+				var l = x < B, r = x >= w - B, t = y < B, b = y >= h - B;
+				if (t && l) return 'topleft';
+				if (t && r) return 'topright';
+				if (b && l) return 'bottomleft';
+				if (b && r) return 'bottomright';
+				if (l) return 'left';
+				if (r) return 'right';
+				if (t) return 'top';
+				if (b) return 'bottom';
+				return '';
+			}
+			window.addEventListener('pointermove', function (e) {
+				var edge = hitEdge(e.clientX, e.clientY);
+				var next = edge ? CUR[edge] : '';
+				if (document.documentElement.style.cursor !== next) {
+					document.documentElement.style.cursor = next;
+				}
+			}, true);
+			window.addEventListener('pointerdown', function (e) {
+				if (e.button !== 0) return;
+				var edge = hitEdge(e.clientX, e.clientY);
+				if (!edge) return;
+				e.preventDefault();
+				e.stopPropagation();
+				try {
+					window.chrome.webview.postMessage(JSON.stringify({
+						type: 'resize_edge',
+						id: window.__luminaPopupId,
+						edge: edge
+					}));
+				} catch (err) {}
+			}, true);
+		}
 	})();`, string(idJSON)))
 
 	pw.syncChildBounds()
@@ -614,6 +655,41 @@ func (a *nativeWinApp) dragPopup(id string) {
 	}
 }
 
+func (a *nativeWinApp) resizeEdgePopup(id, edge string) {
+	popupMu.Lock()
+	pw := popupByID[normalizePopupTypeID(id)]
+	popupMu.Unlock()
+	if pw == nil || pw.hwnd == 0 || pw.fullscreen || pw.id == "music" {
+		return
+	}
+	var ht uintptr
+	switch edge {
+	case "left":
+		ht = htLeft
+	case "right":
+		ht = htRight
+	case "top":
+		ht = htTop
+	case "bottom":
+		ht = htBottom
+	case "topleft":
+		ht = htTopLeft
+	case "topright":
+		ht = htTopRight
+	case "bottomleft":
+		ht = htBottomLeft
+	case "bottomright":
+		ht = htBottomRight
+	default:
+		return
+	}
+	var pt winPoint
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	pos := uintptr(uint16(pt.X)) | uintptr(uint16(pt.Y))<<16
+	procReleaseCapture.Call()
+	procSendMessageW.Call(pw.hwnd, wmNcLButtonDown, ht, pos)
+}
+
 func (a *nativeWinApp) minPopup(id string) {
 	popupMu.Lock()
 	pw := popupByID[normalizePopupTypeID(id)]
@@ -671,7 +747,7 @@ func (a *nativeWinApp) handleWebMessage(raw string, senderHwnd uintptr) {
 		} else {
 			procPostMessageW.Call(senderHwnd, wmAppPopupFullscreen, wp, 0)
 		}
-	case "open_popup", "resize_popup", "set_topmost", "close_popup", "drag_popup", "min_popup", "toggle_max_popup", "focus_main":
+	case "open_popup", "resize_popup", "set_topmost", "close_popup", "drag_popup", "resize_edge", "min_popup", "toggle_max_popup", "focus_main":
 		var cmd popupCommand
 		if err := json.Unmarshal([]byte(raw), &cmd); err == nil {
 			a.enqueuePopupCmd(cmd)
