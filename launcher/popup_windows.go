@@ -22,6 +22,11 @@ const (
 	wsMinimizeBox        = 0x00020000
 	wsMaximizeBox        = 0x00010000
 	wsPopupFrameless     = wsPopup | wsThickFrame | wsMinimizeBox | wsMaximizeBox | wsClipChildren
+	// 音乐条不参与 Windows Aero Snap（拖到屏幕边缘/顶部绝不自动最大化或半屏拉伸变形）
+	wsPopupMusic         = wsPopup | wsMinimizeBox | wsClipChildren
+	wmSysCommand         = 0x0112
+	scSize               = 0xF000
+	scMaximize           = 0xF030
 	wmNcLButtonDown      = 0x00A1
 	wmNcPaint            = 0x0085
 	wmNcActivate         = 0x0086
@@ -222,6 +227,14 @@ func nativePopupWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintpt
 			}
 			return 1
 		}
+	case wmSysCommand:
+		// 音乐条禁止系统最大化/手动拉伸（防止 Win+Up 或拖到顶边触发 Aero Snap 变形）
+		if pw.id == "music" {
+			sc := wParam & 0xFFF0
+			if sc == scMaximize || sc == scSize {
+				return 0
+			}
+		}
 	case wmSize:
 		pw.syncChildBounds()
 		return 0
@@ -414,12 +427,16 @@ func (a *nativeWinApp) openOrUpdatePopup(cmd popupCommand) {
 	}
 	clsPtr, _ := syscall.UTF16PtrFromString(popupWindowClassName)
 	titlePtr, _ := syscall.UTF16PtrFromString(title)
+	winStyle := uintptr(wsPopupFrameless)
+	if id == "music" {
+		winStyle = uintptr(wsPopupMusic)
+	}
 	// hwndParent=0 + 无系统标题栏：顶级独立无头窗体，不随主界面最小化/隐藏到托盘而消失
 	hwnd, _, _ := procCreateWindowExW.Call(
 		exStyle,
 		uintptr(unsafe.Pointer(clsPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
-		wsPopupFrameless,
+		winStyle,
 		uintptr(x), uintptr(y), uintptr(winW), uintptr(winH),
 		0, 0, 0, 0,
 	)
@@ -703,7 +720,7 @@ func (a *nativeWinApp) toggleMaxPopup(id string) {
 	popupMu.Lock()
 	pw := popupByID[normalizePopupTypeID(id)]
 	popupMu.Unlock()
-	if pw == nil || pw.hwnd == 0 {
+	if pw == nil || pw.hwnd == 0 || pw.id == "music" {
 		return
 	}
 	if isZoomed, _, _ := procIsZoomed.Call(pw.hwnd); isZoomed != 0 {
