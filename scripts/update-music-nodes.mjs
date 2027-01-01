@@ -164,21 +164,31 @@ async function main() {
 
   aliveRadios.sort((a, b) => a.latency - b.latency);
   const seedUrls = new Set(SEED_RADIO_STATIONS.map((s) => s.directUrl));
-  // 精选种子台优先排前面，其余新发现台按延迟补足至 30 个
-  const sortedFinalRadios = [
-    ...aliveRadios.filter((r) => seedUrls.has(r.station.directUrl)),
-    ...aliveRadios.filter((r) => !seedUrls.has(r.station.directUrl)),
-  ]
-    .slice(0, 30)
-    .map((r) => ({
-      id: r.station.id,
-      name: r.station.name,
-      artist: r.station.artist || '在线电台',
-      album: r.station.album || '在线广播',
-      directUrl: r.station.directUrl,
+  const aliveSeedUrls = new Set(
+    aliveRadios.filter((r) => seedUrls.has(r.station.directUrl)).map((r) => r.station.directUrl)
+  );
+  // 精选种子台（含国内蜻蜓 FM / 中央广播电台等）始终保底保留，避免 GitHub 海外机房因地域超时误删国内常用台：
+  // 实测通过的种子台排最前 → 其余保底种子台紧随其后 → 新发现且测活通过的扩展台按延迟补足至 36 个
+  const retainedSeeds = [
+    ...aliveRadios.filter((r) => seedUrls.has(r.station.directUrl)).map((r) => r.station),
+    ...SEED_RADIO_STATIONS.filter((s) => !aliveSeedUrls.has(s.directUrl)),
+  ];
+  const extraVerified = aliveRadios
+    .filter((r) => !seedUrls.has(r.station.directUrl))
+    .map((r) => r.station);
+  const sortedFinalRadios = [...retainedSeeds, ...extraVerified]
+    .slice(0, 36)
+    .map((st) => ({
+      id: st.id,
+      name: st.name,
+      artist: st.artist || '在线电台',
+      album: st.album || '在线广播',
+      directUrl: st.directUrl,
     }));
 
-  console.log(`[radio] verified ${aliveRadios.length}/${allRadioCandidates.length} alive, kept ${sortedFinalRadios.length}`);
+  console.log(
+    `[radio] verified ${aliveRadios.length}/${allRadioCandidates.length} alive, kept ${sortedFinalRadios.length} (seeds=${retainedSeeds.length}, extra=${Math.max(0, sortedFinalRadios.length - retainedSeeds.length)})`
+  );
 
   const nextMeting = aliveMeting.length > 0 ? aliveMeting.map((a) => a.base) : existing.metingNodes;
   const nextRadios = sortedFinalRadios.length >= 5 ? sortedFinalRadios : (existing.radioStations || SEED_RADIO_STATIONS);
