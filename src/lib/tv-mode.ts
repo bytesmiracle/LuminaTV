@@ -161,19 +161,33 @@ export function getCurrentTvFocused(): HTMLElement | null {
   return null;
 }
 
-export function focusElementForTv(el: HTMLElement | null): boolean {
-  if (!el) return false;
+export function markTvFocusElement(el: HTMLElement | null): void {
+  if (!el || el === document.body || el === document.documentElement) return;
   if (currentTvFocusedEl && currentTvFocusedEl !== el) {
     currentTvFocusedEl.removeAttribute('data-tv-focused');
+    currentTvFocusedEl.removeAttribute('data-tv-has-img');
   }
   if (typeof document !== 'undefined') {
     const stale = document.querySelectorAll<HTMLElement>('[data-tv-focused="1"]');
     for (const node of stale) {
-      if (node !== el) node.removeAttribute('data-tv-focused');
+      if (node !== el) {
+        node.removeAttribute('data-tv-focused');
+        node.removeAttribute('data-tv-has-img');
+      }
     }
   }
   el.setAttribute('data-tv-focused', '1');
+  if (el.querySelector('img')) {
+    el.setAttribute('data-tv-has-img', '1');
+  } else {
+    el.removeAttribute('data-tv-has-img');
+  }
   currentTvFocusedEl = el;
+}
+
+export function focusElementForTv(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  markTvFocusElement(el);
   if (!el.hasAttribute('tabindex') && el.tabIndex < 0) {
     el.setAttribute('tabindex', '0');
   }

@@ -10,6 +10,7 @@ import {
   focusElementForTv,
   getCurrentTvFocused,
   isNativeTvDevice,
+  markTvFocusElement,
   readTvQueryParam,
   resolveTvMode,
   type NavDirection,
@@ -178,8 +179,19 @@ export function TvShell() {
       }
     };
 
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (target instanceof HTMLElement && target !== document.body && target !== document.documentElement) {
+        markTvFocusElement(target);
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusin', onFocusIn, true);
+    };
   }, [tvActive]);
 
   // TV 模式进入或切换页面时立即聚焦左侧激活菜单（或首个可操作元素），确保一进页面就能清楚看到高亮光标

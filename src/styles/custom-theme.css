@@ -193,7 +193,7 @@ html[data-tv='1'] .card .text-xs {
   line-height: 1.35;
 }
 
-/* TV 模式全站统一高对比金色内描边聚焦态（显式 data-tv-focused 属性驱动，不依赖老 WebView 易丢的 :focus 伪类） */
+/* TV 模式全站统一超醒目高对比双层焦点框（纯白 4px + 鎏金 4px + 外发光，3~4 米客厅一眼看清光标位置） */
 html[data-tv='1'] [data-tv-focused='1'],
 html[data-tv='1'] button:focus,
 html[data-tv='1'] button:focus-visible,
@@ -205,19 +205,23 @@ html[data-tv='1'] [tabindex]:focus-visible {
   outline: none !important;
   outline-offset: 0 !important;
   transform: none !important;
+  z-index: 20;
   box-shadow:
-    inset 0 0 0 3px #fbbf24,
-    0 0 0 2px rgba(251, 191, 36, 0.55) !important;
+    inset 0 0 0 4px #ffffff,
+    inset 0 0 0 7px #f59e0b,
+    0 0 0 3px #f59e0b,
+    0 0 20px 2px rgba(251, 191, 36, 0.78) !important;
 }
 
-/* 左侧导航与普通按钮获得 TV 焦点时叠加柔和金底，3 米外一眼锁定光标位置 */
-html[data-tv='1'] [data-tv-rail='1'] [data-tv-focused='1']:not([data-tv-rail-active='1']) {
-  background-color: rgba(245, 158, 11, 0.24) !important;
-  border-color: #fbbf24 !important;
+/* 左侧导航与普通按钮获得 TV 焦点时叠加高亮金底 + 纯白字，3 米外一眼锁定光标位置 */
+html[data-tv='1'] [data-tv-rail='1'] [data-tv-focused='1']:not([data-tv-rail-active='1']),
+html[data-tv='1'] button[data-tv-focused='1']:not(.bg-accent):not(.btn-primary):not([data-tv-has-img='1']) {
+  background-color: rgba(245, 158, 11, 0.34) !important;
+  border-color: #ffffff !important;
   color: #ffffff !important;
 }
 
-/* 全站所有金色/黄色背景按钮（bg-accent / btn-primary / 激活态标签）获得焦点时，统一改用高对比白色+暗线双层内描边，绝不与黄底融为一体 */
+/* 全站所有金色/黄色背景按钮（bg-accent / btn-primary / 激活态标签）获得焦点时，改用纯白 4px + 深曜石 4px + 外白框三重强对比，绝不与黄底融为一体 */
 html[data-tv='1'] .bg-accent[data-tv-focused='1'],
 html[data-tv='1'] .bg-accent:focus,
 html[data-tv='1'] .bg-accent:focus-visible,
@@ -228,21 +232,25 @@ html[data-tv='1'] [data-tv-rail-active='1'][data-tv-focused='1'],
 html[data-tv='1'] [data-tv-rail-active='1']:focus,
 html[data-tv='1'] [data-tv-rail-active='1']:focus-visible {
   box-shadow:
-    inset 0 0 0 3px rgba(255, 255, 255, 0.98),
-    inset 0 0 0 5px rgba(11, 14, 20, 0.65) !important;
+    inset 0 0 0 4px #ffffff,
+    inset 0 0 0 8px #0c0b0e,
+    0 0 0 3px #ffffff,
+    0 0 22px 2px rgba(255, 255, 255, 0.75) !important;
 }
 
-/* 海报/视频卡片（内部有 <img> 覆盖背景）：用 ::after 内框层叠在图片最上方，四边完整无裁切 */
+/* 海报/视频/MV/短剧卡片（任意含 <img> 的可聚焦卡片）：用 ::after 粗白金双框层叠在图片最上方（z-40），四边完整绝不被图片遮挡或裁切 */
 html[data-tv='1'] .card[data-tv-focused='1'],
 html[data-tv='1'] .card:focus,
-html[data-tv='1'] .card:focus-visible {
+html[data-tv='1'] .card:focus-visible,
+html[data-tv='1'] [data-tv-focused='1'][data-tv-has-img='1'] {
   position: relative;
-  z-index: 10;
+  z-index: 25;
 }
 
 html[data-tv='1'] .card[data-tv-focused='1']::after,
 html[data-tv='1'] .card:focus::after,
-html[data-tv='1'] .card:focus-visible::after {
+html[data-tv='1'] .card:focus-visible::after,
+html[data-tv='1'] [data-tv-focused='1'][data-tv-has-img='1']::after {
   content: '';
   position: absolute;
   top: 0;
@@ -250,10 +258,12 @@ html[data-tv='1'] .card:focus-visible::after {
   bottom: 0;
   left: 0;
   border-radius: inherit;
-  border: 2.5px solid rgb(var(--c-accent));
-  box-shadow: inset 0 0 12px rgb(var(--c-accent) / 0.25);
+  border: 5px solid #ffffff;
+  box-shadow:
+    inset 0 0 0 4px #f59e0b,
+    inset 0 0 24px rgba(251, 191, 36, 0.45);
   pointer-events: none;
-  z-index: 30;
+  z-index: 40;
 }
 
 html[data-tv='1'] .grid.xl\:grid-cols-7 {
