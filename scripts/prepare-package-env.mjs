@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 打包前清理 app/.env：把密码换成占位符（首次启动时每台机器各自生成），并去掉签名密钥。
+ * 打包前清理 app/.env：将密码统一重置为默认初始密码 123456，并去掉开发机签名密钥。
  * 用法：node scripts/prepare-package-env.mjs <app 目录>
  * Windows / macOS 打包脚本会自动调用；手动制作 Linux 或便携包时，请先执行本脚本。
  */
@@ -25,5 +25,5 @@ const kept = raw
       .split(/\r?\n/)
       .filter((line) => !/^\s*(export\s+)?(PASSWORD|PASSWORD_AUTO_GENERATED|PROXY_SECRET)\s*=/.test(line))
   : [];
-fs.writeFileSync(file, ['PASSWORD=auto-generate', ...kept].join('\n').replace(/\n*$/, '\n'));
+fs.writeFileSync(file, ['PASSWORD=123456', ...kept].join('\n').replace(/\n*$/, '\n'));
 console.log(`已清理 ${file}`);

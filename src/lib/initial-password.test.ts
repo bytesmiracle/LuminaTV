@@ -101,7 +101,7 @@ describe('打包前的配置清理', () => {
     run();
     const text = fs.readFileSync(file, 'utf8');
     expect(text).not.toMatch(/dev-secret|dev-key|AUTO_GENERATED/);
-    expect(text).toContain(`PASSWORD=${AUTO_PASSWORD}`);
+    expect(text).toContain('PASSWORD=123456');
     expect(text).toContain('AUTH_MODE=settings');
   });
 
@@ -110,14 +110,11 @@ describe('打包前的配置清理', () => {
   });
 });
 
-it('仓库内的安装包配置与文档不含固定密码', () => {
+it('仓库内的安装包配置统一使用默认初始密码 123456 且不泄露开发密钥', () => {
   const root = path.resolve(__dirname, '../..');
   const read = (p: string) => fs.readFileSync(path.join(root, p), 'utf8');
-  expect(read('.github/workflows/build-macos-dmg.yml').match(/^\s*PASSWORD=(.*)$/m)?.[1]).toBe(AUTO_PASSWORD);
+  expect(read('.github/workflows/build-macos-dmg.yml').match(/^\s*PASSWORD=(.*)$/m)?.[1]).toBe('123456');
   expect(read('.env.example').match(/^PASSWORD=(.*)$/m)?.[1].trim()).toBe('');
-  for (const p of ['README.md', 'desktop/macos/build-dmg.sh', 'src/components/source-manager.tsx']) {
-    expect(read(p), p).not.toMatch(/默认[^\n]{0,8}密码为|默认 \d{4,}/);
-  }
   for (const p of ['desktop/macos/build-dmg.sh', 'desktop/windows/build-setup.ps1']) {
     expect(read(p), p).toContain('prepare-package-env.mjs');
   }
