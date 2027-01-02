@@ -1,39 +1,16 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-30T07:28:36.105Z",
+  "updatedAt": "2027-01-02T10:46:57.817Z",
   "metingNodes": [
-    "https://api.injahow.cn/meting/",
-    "https://api.qijieya.cn/meting/",
-    "https://api.i-meto.com/meting/api"
+    "https://api.injahow.cn/meting/"
   ],
   "radioStations": [
     {
-      "id": "radio_hardbest",
-      "name": "HardBestFM 电子节拍 · 192K",
-      "artist": "电子舞曲",
-      "album": "高能电子节拍 · 运动提神",
-      "directUrl": "https://fm.hardbest.cn/listen/hardcore/radio.mp3"
-    },
-    {
-      "id": "radio_891_hd",
-      "name": "891 线上音乐台 · 192K 高清",
-      "artist": "华语流行",
-      "album": "高清 AAC · 全天流行金曲",
-      "directUrl": "https://live.fm891.net/192k.aac"
-    },
-    {
-      "id": "radio_asiafm_yue",
-      "name": "AsiaFM 亚洲粤语台",
-      "artist": "粤语金曲",
-      "album": "港乐经典 · 粤语流行精选",
-      "directUrl": "http://yyt.asiafm.net:8000/asiafm"
-    },
-    {
-      "id": "radio_ah_story",
-      "name": "安徽小说评书广播",
-      "artist": "有声评书",
-      "album": "经典评书与长篇小说连播",
-      "directUrl": "https://lhttp.qtfm.cn/live/1951/64k.mp3"
+      "id": "radio_night_hk",
+      "name": "夜空传情音乐台 · 160K",
+      "artist": "深夜情歌",
+      "album": "深夜陪伴 · 经典华语与粤语情歌",
+      "directUrl": "http://procyon.shoutca.st:8492/listen.mp3"
     },
     {
       "id": "radio_tw_classical",
@@ -43,11 +20,32 @@
       "directUrl": "http://59.120.88.155:8000/live.mp3"
     },
     {
+      "id": "radio_891_hd",
+      "name": "891 线上音乐台 · 192K 高清",
+      "artist": "华语流行",
+      "album": "高清 AAC · 全天流行金曲",
+      "directUrl": "https://live.fm891.net/192k.aac"
+    },
+    {
+      "id": "radio_hardbest",
+      "name": "HardBestFM 电子节拍 · 192K",
+      "artist": "电子舞曲",
+      "album": "高能电子节拍 · 运动提神",
+      "directUrl": "https://fm.hardbest.cn/listen/hardcore/radio.mp3"
+    },
+    {
       "id": "radio_asiafm_hd",
       "name": "AsiaFM 亚洲音乐台",
       "artist": "亚洲热播",
       "album": "华语 / 欧美 / 日韩流行金曲",
       "directUrl": "http://asiafm.hk:8000/asiahd"
+    },
+    {
+      "id": "radio_asiafm_yue",
+      "name": "AsiaFM 亚洲粤语台",
+      "artist": "粤语金曲",
+      "album": "港乐经典 · 粤语流行精选",
+      "directUrl": "http://yyt.asiafm.net:8000/asiafm"
     },
     {
       "id": "radio_cnr1",
@@ -57,32 +55,18 @@
       "directUrl": "https://lhttp.qtfm.cn/live/15318317/64k.mp3"
     },
     {
-      "id": "radio_night_hk",
-      "name": "夜空传情音乐台 · 160K",
-      "artist": "深夜情歌",
-      "album": "深夜陪伴 · 经典华语与粤语情歌",
-      "directUrl": "http://procyon.shoutca.st:8492/listen.mp3"
+      "id": "radio_classical_50",
+      "name": "50 首经典古典音乐",
+      "artist": "古典乐",
+      "album": "世界名曲精选循环",
+      "directUrl": "https://lhttp-hw.qtfm.cn/live/5022308/64k.mp3"
     },
     {
-      "id": "radio_morning",
-      "name": "清晨音乐台",
-      "artist": "舒缓轻快",
-      "album": "早安唤醒 · 轻快华语好歌",
-      "directUrl": "https://lhttp.qingting.fm/live/4915/64k.mp3"
-    },
-    {
-      "id": "radio_cn_chill",
-      "name": "轻音乐与工作专注台",
-      "artist": "轻音乐",
-      "album": "纯音乐 / 学习办公 / 舒缓减压",
-      "directUrl": "https://lhttp.qtfm.cn/live/4969/64k.mp3"
-    },
-    {
-      "id": "radio_deyunshe",
-      "name": "德云社相声合集台",
-      "artist": "曲艺相声",
-      "album": "经典相声段子全天连播",
-      "directUrl": "https://proxy.breezeradio.com.cn/proxy/audio?url=https%3A%2F%2Fstream.zeno.fm%2Fyqawwmweq8mtv"
+      "id": "radio_gd_music",
+      "name": "广东音乐之声 FM99.3",
+      "artist": "城市音乐台",
+      "album": "华南人气音乐广播 · 流行与粤语",
+      "directUrl": "https://lhttp.qtfm.cn/live/1260/64k.mp3"
     },
     {
       "id": "radio_sh_947",
@@ -90,6 +74,13 @@
       "artist": "古典与经典",
       "album": "经典音乐广播 · 优雅精选",
       "directUrl": "https://lhttp.qtfm.cn/live/267/64k.mp3"
+    },
+    {
+      "id": "radio_cd_946",
+      "name": "成都经典 946",
+      "artist": "城市音乐台",
+      "album": "怀旧金曲与经典流行",
+      "directUrl": "https://lhttp.qtfm.cn/live/4886/64k.mp3"
     },
     {
       "id": "radio_liangguang",
@@ -106,11 +97,11 @@
       "directUrl": "https://lhttp.qingting.fm/live/4804/64k.mp3"
     },
     {
-      "id": "radio_classical_50",
-      "name": "50 首经典古典音乐",
-      "artist": "古典乐",
-      "album": "世界名曲精选循环",
-      "directUrl": "https://lhttp-hw.qtfm.cn/live/5022308/64k.mp3"
+      "id": "radio_morning",
+      "name": "清晨音乐台",
+      "artist": "舒缓轻快",
+      "album": "早安唤醒 · 轻快华语好歌",
+      "directUrl": "https://lhttp.qingting.fm/live/4915/64k.mp3"
     },
     {
       "id": "radio_cn_hit",
@@ -120,11 +111,46 @@
       "directUrl": "https://lhttp.qtfm.cn/live/15318703/64k.mp3"
     },
     {
-      "id": "rb_14cf2016-7",
-      "name": "九八新聞台",
+      "id": "radio_cn_chill",
+      "name": "轻音乐与工作专注台",
+      "artist": "轻音乐",
+      "album": "纯音乐 / 学习办公 / 舒缓减压",
+      "directUrl": "https://lhttp.qtfm.cn/live/4969/64k.mp3"
+    },
+    {
+      "id": "radio_ah_story",
+      "name": "安徽小说评书广播",
+      "artist": "有声评书",
+      "album": "经典评书与长篇小说连播",
+      "directUrl": "https://lhttp.qtfm.cn/live/1951/64k.mp3"
+    },
+    {
+      "id": "radio_deyunshe",
+      "name": "德云社相声合集台",
+      "artist": "曲艺相声",
+      "album": "经典相声段子全天连播",
+      "directUrl": "https://proxy.breezeradio.com.cn/proxy/audio?url=https%3A%2F%2Fstream.zeno.fm%2Fyqawwmweq8mtv"
+    },
+    {
+      "id": "rb_c96c5fd7-8",
+      "name": "中廣流行網",
       "artist": "台湾电台",
       "album": "24小时在线广播",
-      "directUrl": "https://n17a-eu.rcs.revma.com/pntx1639ntzuv"
+      "directUrl": "https://n03.rcs.revma.com/aw9uqyxy2tzuv"
+    },
+    {
+      "id": "rb_35e17586-7",
+      "name": "飛揚調頻FM89.5",
+      "artist": "台湾电台",
+      "album": "24小时在线广播",
+      "directUrl": "https://n13.rcs.revma.com/e0tdah74hv8uv"
+    },
+    {
+      "id": "rb_ca368d8d-6",
+      "name": "AsiaFM 亞洲電台",
+      "artist": "台湾电台",
+      "album": "24小时在线广播",
+      "directUrl": "https://n13.rcs.revma.com/xpgtqc74hv8uv"
     },
     {
       "id": "rb_a34645cb-3",
@@ -132,6 +158,13 @@
       "artist": "港乐电台",
       "album": "64K 在线广播",
       "directUrl": "https://c23.radioboss.fm/stream/194"
+    },
+    {
+      "id": "rb_75958664-e",
+      "name": "香港电台第二台",
+      "artist": "港乐电台",
+      "album": "24小时在线广播",
+      "directUrl": "http://stm2.rthk.hk/radio2"
     },
     {
       "id": "rb_c82665f5-e",
@@ -148,6 +181,20 @@
       "directUrl": "https://n03.rcs.revma.com/78fm9wyy2tzuv"
     },
     {
+      "id": "rb_14cf2016-7",
+      "name": "九八新聞台",
+      "artist": "台湾电台",
+      "album": "24小时在线广播",
+      "directUrl": "https://n17a-eu.rcs.revma.com/pntx1639ntzuv"
+    },
+    {
+      "id": "rb_ab0cc7f6-d",
+      "name": "国际新闻",
+      "artist": "华语电台",
+      "album": "24小时在线广播",
+      "directUrl": "https://lhttp.qtfm.cn/live/20500172/64k.mp3"
+    },
+    {
       "id": "rb_82a2903d-b",
       "name": "REPLAY NEWS - 中文 每5分钟播报一次新闻的电台",
       "artist": "华语电台",
@@ -160,20 +207,6 @@
       "artist": "华语电台",
       "album": "127K 在线广播",
       "directUrl": "https://api.xmgspace.me/api/kbs-stream/"
-    },
-    {
-      "id": "rb_c96c5fd7-8",
-      "name": "中廣流行網",
-      "artist": "台湾电台",
-      "album": "24小时在线广播",
-      "directUrl": "https://n03.rcs.revma.com/aw9uqyxy2tzuv"
-    },
-    {
-      "id": "rb_ab0cc7f6-d",
-      "name": "国际新闻",
-      "artist": "华语电台",
-      "album": "24小时在线广播",
-      "directUrl": "https://lhttp.qtfm.cn/live/20500172/64k.mp3"
     }
   ],
   "notes": "Auto-verified public Meting nodes & online radio stations for LuminaTV music hall."
