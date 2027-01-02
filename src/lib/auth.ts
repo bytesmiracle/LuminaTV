@@ -10,7 +10,8 @@ import crypto from 'node:crypto';
  */
 
 export const SESSION_COOKIE = 'ltv_session';
-const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 天
+const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 全站登录模式：90 天
+export const SETTINGS_SESSION_TTL_MS = 10 * 60 * 1000; // 仅设置密码模式：10 分钟短时免密
 
 /** 安装包 .env 中的占位符，首次启动时替换为随机密码（见 initial-password.ts） */
 export const AUTO_PASSWORD = 'auto-generate';
@@ -41,25 +42,31 @@ function hmac(payload: string): string {
 
 /** 生成签名会话 token：`<expiresAtMs>.<hmac>` */
 export function signSession(): { token: string; expiresAt: number } {
-  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const ttl = isSettingsOnlyAuth() ? SETTINGS_SESSION_TTL_MS : SESSION_TTL_MS;
+  const expiresAt = Date.now() + ttl;
   const payload = String(expiresAt);
   return { token: `${payload}.${hmac(payload)}`, expiresAt };
 }
 
-/** 校验会话 token 的签名与有效期 */
-export function verifySession(token: string | undefined | null): boolean {
-  if (!token) return false;
+/** 校验会话 token 并返回过期时间戳（无效返回 null） */
+export function getSessionExpiresAt(token: string | undefined | null): number | null {
+  if (!token) return null;
   const dot = token.lastIndexOf('.');
-  if (dot <= 0) return false;
+  if (dot <= 0) return null;
   const payload = token.slice(0, dot);
   const sig = token.slice(dot + 1);
   const expected = hmac(payload);
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   const expiresAt = parseInt(payload, 10);
-  if (!Number.isFinite(expiresAt)) return false;
-  return Date.now() < expiresAt;
+  if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) return null;
+  return expiresAt;
+}
+
+/** 校验会话 token 的签名与有效期 */
+export function verifySession(token: string | undefined | null): boolean {
+  return getSessionExpiresAt(token) !== null;
 }
 
 /** 恒定时间比较密码（比较 sha256 摘要避免长度泄漏） */
@@ -71,19 +78,24 @@ export function checkPassword(input: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-/** 从请求 Cookie 中解析会话 */
-export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
-  if (!cookieHeader) return false;
+/** 从请求 Cookie 中解析会话过期时间（未登录返回 null） */
+export function sessionExpiresAtFromCookieHeader(cookieHeader: string | null): number | null {
+  if (!cookieHeader) return null;
   const cookies = cookieHeader.split(';');
   for (const c of cookies) {
     const eq = c.indexOf('=');
     if (eq === -1) continue;
     const name = c.slice(0, eq).trim();
     if (name === SESSION_COOKIE) {
-      return verifySession(decodeURIComponent(c.slice(eq + 1).trim()));
+      return getSessionExpiresAt(decodeURIComponent(c.slice(eq + 1).trim()));
     }
   }
-  return false;
+  return null;
+}
+
+/** 从请求 Cookie 中解析会话 */
+export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
+  return sessionExpiresAtFromCookieHeader(cookieHeader) !== null;
 }
 
 // —— 登录速率限制（内存实现，单实例部署足够；多实例可换 Redis） ——

@@ -162,6 +162,14 @@ export interface AuthStatusResponse {
   defaultRecommendSource: 'douban' | 'bangumi' | 'hot-list' | null;
   /** 部署者通过 DEFAULT_IMAGE_MODE 环境变量指定的封面图加载方式默认值（未配置时为 null） */
   defaultImageMode: 'direct' | 'proxy' | null;
+  /** 会话过期时间戳（毫秒，仅已验证时下发，用于 10 分钟短时免密自动上锁） */
+  sessionExpiresAt?: number;
+  /** 当前请求是否来自运行本服务的本机（127.0.0.1 / localhost） */
+  isLocal?: boolean;
+  /** 局域网非管理员访客是否隐藏设置入口 */
+  hideLanGuestSettings?: boolean;
+  /** 服务端持久化共享配置（存在时局域网设备启动自动套用） */
+  serverSettings?: Record<string, unknown> | null;
 }
 
 // —— 直播 / IPTV ——

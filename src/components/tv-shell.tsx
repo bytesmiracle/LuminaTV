@@ -16,6 +16,7 @@ import {
   type NavDirection,
 } from '@/lib/tv-mode';
 import { Icon, type IconName } from './icon';
+import { useAuth } from './auth';
 import { TvSearchModal, type TvSearchScope } from './tv-search-modal';
 import { closePlayerWindow } from '@/lib/desktop-window';
 import { useMiniPlayerStore } from '@/lib/mini-player';
@@ -66,6 +67,7 @@ const ARROW_KEYS = new Set<NavDirection>(['ArrowUp', 'ArrowDown', 'ArrowLeft', '
 
 export function TvShell() {
   const tvActive = useTvMode();
+  const { canOpenSettings } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -333,7 +335,7 @@ export function TvShell() {
           </nav>
 
           <div className="pt-3 mt-3 border-t border-white/10 space-y-1.5">
-            <div className="grid grid-cols-3 gap-1">
+            <div className={cn('grid gap-1', canOpenSettings ? 'grid-cols-3' : 'grid-cols-2')}>
               <button
                 type="button"
                 data-tv-focus="1"
@@ -352,15 +354,17 @@ export function TvShell() {
               >
                 历史
               </button>
-              <button
-                type="button"
-                data-tv-focus="1"
-                onClick={() => window.dispatchEvent(new Event('lumina:open-settings'))}
-                className="py-2 rounded-lg text-xs bg-[#1a1822] text-[#e5e2dc] border border-white/10 outline-none"
-                title="设置"
-              >
-                设置
-              </button>
+              {canOpenSettings && (
+                <button
+                  type="button"
+                  data-tv-focus="1"
+                  onClick={() => window.dispatchEvent(new Event('lumina:open-settings'))}
+                  className="py-2 rounded-lg text-xs bg-[#1a1822] text-[#e5e2dc] border border-white/10 outline-none"
+                  title="设置"
+                >
+                  设置
+                </button>
+              )}
             </div>
             {!isNativeTvDevice() && (
               <button

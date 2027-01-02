@@ -49,6 +49,11 @@ import type { UpdaterStatus } from '@/lib/auto-updater';
 import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from './auth';
 import { api } from '@/lib/client-api';
+import {
+  flushServerSettingsSync,
+  pushServerSettings,
+  scheduleServerSettingsSync,
+} from '@/lib/server-settings-client';
 import { AUTO_REFRESH_MAX_FAIL_STREAK, syncSourceSubscription } from '@/lib/subscription-sync';
 import {
   DOUBAN_NAME_MAX_LENGTH,
@@ -103,9 +108,25 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
   const [activeTab, setActiveTab] = useState<SettingsTab>('subs');
   const panelRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const { settingsOnlyAuth, passwordRequired, verified, logout } = useAuth();
 
   useBodyScrollLock(open);
   useFocusTrap(open, panelRef, { onEscape: onClose });
+
+  // 管理员打开设置中心期间，自动将所有配置改动防抖同步到服务端（供局域网手机/平板/电视直接套用），关闭时立即落盘
+  useEffect(() => {
+    if (!open) return;
+    if (passwordRequired && !verified) return;
+    // 打开后立刻确保当前配置已同步一次（避免用户之前已调好但未写入过服务端文件）
+    scheduleServerSettingsSync(400);
+    const unsub = useAppStore.subscribe(() => {
+      scheduleServerSettingsSync(600);
+    });
+    return () => {
+      unsub();
+      flushServerSettingsSync();
+    };
+  }, [open, passwordRequired, verified]);
 
   // 挂载后读取上次所在设置分栏
   useEffect(() => {
@@ -162,14 +183,30 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
               <p className="text-xs text-muted truncate hidden sm:block">源订阅、播放缓冲、界面显示与安全密码一站管理</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭设置"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-content hover:bg-hover transition-colors"
-          >
-            <Icon name="close" className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {settingsOnlyAuth && passwordRequired && verified && (
+              <button
+                type="button"
+                onClick={async () => {
+                  flushServerSettingsSync();
+                  await logout();
+                  onClose();
+                }}
+                title="10 分钟无操作自动上锁，点此可立即重新锁定设置"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 border border-amber-500/30 transition-colors"
+              >
+                <span>🔒 立即锁定</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭设置"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-muted hover:text-content hover:bg-hover transition-colors"
+            >
+              <Icon name="close" className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* 主体双栏 */}
@@ -238,14 +275,15 @@ export function SourceManagerDrawer({ open, onClose }: { open: boolean; onClose:
   );
 }
 
-/** 安全与密码面板：在线修改访问密码并持久化至 .env，支持一键重新锁定设置 */
+/** 安全与密码面板：在线修改访问密码并持久化至 .env，支持 10 分钟短时免密、一键锁定与局域网共享访客权限 */
 function SecurityPanel({ onLocked }: { onLocked: () => void }) {
-  const { settingsOnlyAuth, verified, logout } = useAuth();
+  const { settingsOnlyAuth, verified, hideLanGuestSettings, setHideLanGuestSettings, logout } = useAuth();
   const { toast } = useToast();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [syncingServer, setSyncingServer] = useState(false);
   const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -287,11 +325,11 @@ function SecurityPanel({ onLocked }: { onLocked: () => void }) {
       <div className="rounded-xl border border-line bg-surface/50 p-4 flex items-start justify-between gap-3">
         <div>
           <div className="text-sm font-medium text-content">
-            当前保护模式：{settingsOnlyAuth ? '观影免登录 · 仅设置需密码' : '全站密码保护'}
+            当前保护模式：{settingsOnlyAuth ? '观影免登录 · 仅设置需密码（10 分钟短时免密）' : '全站密码保护'}
           </div>
           <p className="text-xs text-muted mt-1 leading-relaxed">
             {settingsOnlyAuth
-              ? '日常打开软件即可直接搜片、点播与看电视直播；只有进入「设置中心」或执行配置发布时需要验证密码。'
+              ? '日常打开即可直接观影与看直播；输入密码解锁设置后 10 分钟内可连续调整，超时自动重新上锁，也可随时点右上角「🔒 立即锁定」。'
               : '访问站点与设置均需验证密码。'}
           </p>
         </div>
@@ -300,6 +338,7 @@ function SecurityPanel({ onLocked }: { onLocked: () => void }) {
             type="button"
             className="btn-ghost btn-sm shrink-0 text-xs"
             onClick={async () => {
+              flushServerSettingsSync();
               await logout();
               onLocked();
             }}
@@ -308,6 +347,54 @@ function SecurityPanel({ onLocked }: { onLocked: () => void }) {
           </button>
         )}
       </div>
+
+      {process.env.NEXT_PUBLIC_ANDROID_EXPORT !== '1' && (
+        <div className="rounded-xl border border-line bg-surface/50 p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="text-sm font-medium text-content">局域网共享与访客权限</div>
+              <p className="text-xs text-muted mt-1 leading-relaxed">
+                你在本机/管理端调整的源、订阅、成人过滤、广告过滤与播放偏好会自动保存到服务端，手机/平板/电视通过局域网访问时自动套用，无需重新设置。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={syncingServer}
+              className="btn-ghost btn-sm shrink-0 text-xs"
+              onClick={async () => {
+                setSyncingServer(true);
+                try {
+                  const ok = await pushServerSettings({ hideLanGuestSettings });
+                  toast(ok ? '已同步当前设置到服务端，局域网设备刷新即生效' : '同步失败，请检查管理员登录状态', ok ? 'success' : 'error');
+                } finally {
+                  setSyncingServer(false);
+                }
+              }}
+            >
+              {syncingServer ? '同步中…' : '立即同步到服务端'}
+            </button>
+          </div>
+          <div className="pt-2 border-t border-line/60">
+            <ToggleRow
+              label="局域网共享访客隐藏「设置」入口"
+              description="开启后，非本机且未登录的局域网设备将隐藏设置按钮并严格按服务端配置运行；Docker/NAS 管理员远程访问时，在网址后加 ?admin=1 即可呼出管理员登录。"
+              checked={hideLanGuestSettings}
+              onChange={async (next) => {
+                setHideLanGuestSettings(next);
+                const ok = await pushServerSettings({ hideLanGuestSettings: next });
+                toast(
+                  ok
+                    ? next
+                      ? '已开启：局域网共享访客将隐藏设置入口'
+                      : '已关闭：局域网访客可看到设置入口（仍需密码验证）'
+                    : '保存失败，请检查管理员登录状态',
+                  ok ? 'success' : 'error'
+                );
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-4 rounded-xl border border-line bg-surface/40 p-4 sm:p-5">
         <SectionTitle title="修改访问密码" />

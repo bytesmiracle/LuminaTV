@@ -12,3 +12,6 @@ vitest-results.json
 .zcode/
 .codebuddy/
 generated-images/
+
+# Runtime shared server settings
+data/server-settings.json

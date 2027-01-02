@@ -3,6 +3,7 @@
 import { ApiError, api } from './client-api';
 import { normalizeSubscriptionUrl } from './source-list';
 import { useAppStore, type SourceSubscription } from './store';
+import { applyServerSettingsToStore } from './server-settings-client';
 import { describeParseStats } from './tvbox-parser';
 import type { AuthStatusResponse, SubscriptionParseStats } from './types';
 
@@ -216,6 +217,10 @@ export async function applyEnvPresets(
   }
   if (Array.isArray(status.defaultLiveSources)) {
     useAppStore.getState().setLiveEnvSources(status.defaultLiveSources);
+  }
+  // 服务端管理员保存的共享配置：局域网手机/平板/电视（以及新浏览器）自动直接套用，免去重复设置
+  if (status.serverSettings && typeof status.serverSettings === 'object') {
+    applyServerSettingsToStore(status.serverSettings);
   }
   if (Array.isArray(status.defaultSubscriptions) && status.defaultSubscriptions.length > 0) {
     await syncEnvSubscriptions(status.defaultSubscriptions);

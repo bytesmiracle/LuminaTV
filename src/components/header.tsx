@@ -42,9 +42,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [watchlistOpen, setWatchlistOpen] = useState(false);
   const watchlistCount = useWatchlistStore((s) => s.items.length);
-  const { settingsOnlyAuth, passwordRequired, verified, openLogin } = useAuth();
+  const { settingsOnlyAuth, passwordRequired, verified, canOpenSettings, openLogin } = useAuth();
   const handleOpenSettings = () => {
     closeMenu();
+    if (!canOpenSettings) return;
     if (settingsOnlyAuth && passwordRequired && !verified) {
       openLogin(() => setSettingsOpen(true));
       return;
@@ -55,6 +56,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   // 允许 TV 左侧大屏导航栏直接唤出设置 / 观看历史 / 收藏抽屉
   useEffect(() => {
     const onSettings = () => {
+      if (!canOpenSettings) return;
       if (settingsOnlyAuth && passwordRequired && !verified) {
         openLogin(() => setSettingsOpen(true));
       } else {
@@ -71,7 +73,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
       window.removeEventListener('lumina:open-history', onHistory);
       window.removeEventListener('lumina:open-watchlist', onWatchlist);
     };
-  }, [settingsOnlyAuth, passwordRequired, verified, openLogin]);
+  }, [canOpenSettings, settingsOnlyAuth, passwordRequired, verified, openLogin]);
   /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -241,20 +243,24 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             <IconButton label="下载管理" onClick={requestShowDownloadManager}>
               <Icon name="download" />
             </IconButton>
-            <IconButton label="设置" onClick={handleOpenSettings}>
-              <Icon name="gear" />
-            </IconButton>
+            {canOpenSettings && (
+              <IconButton label="设置" onClick={handleOpenSettings}>
+                <Icon name="gear" />
+              </IconButton>
+            )}
           </nav>
 
-          {/* 手机：设置直接露出（最常用），其余收进汉堡菜单 */}
+          {/* 手机：设置直接露出（仅管理员/本机可见，局域网共享访客自动隐藏），其余收进汉堡菜单 */}
           <div className="sm:hidden flex items-center gap-1 shrink-0">
             {/* 与菜单项一致：打开抽屉前先收起菜单，否则关掉设置后汉堡菜单还摊在那儿 */}
-            <IconButton
-              label="设置"
-              onClick={handleOpenSettings}
-            >
-              <Icon name="gear" />
-            </IconButton>
+            {canOpenSettings && (
+              <IconButton
+                label="设置"
+                onClick={handleOpenSettings}
+              >
+                <Icon name="gear" />
+              </IconButton>
+            )}
             <IconButton
               label={menuOpen ? '关闭菜单' : '打开菜单'}
               expanded={menuOpen}
